@@ -1,0 +1,1415 @@
+#!/usr/bin/env python3
+# UE-DT-LAUNCHER-CLI-MANAGED
+"""UE-DT Linux portable launcher short command (uedt-linux)."""
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+
+SCHEMA_VERSION = 1
+LAUNCHER_NAMES = ("UeDtLauncher", "UeDtLauncher.Developer")
+ENROLLMENT_STATE = ".linux-enrollment.json"
+ENROLLMENT_PROFILE = "company-enrollment.json"
+ENROLLMENT_SESSION = "enrollment-session.json"
+SLOT_DIR_RE = re.compile(r"^[0-9]+[.][0-9]+[.][0-9]+-[a-fA-F0-9]{64}$")
+DIGEST_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+
+
+class CliError(Exception):
+    def __init__(self, text, code=1):
+        super().__init__(text)
+        self.text = text
+        self.code = code
+
+
+def eprint(text):
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
+def oprint(text):
+    sys.stdout.write(text + "\n")
+    sys.stdout.flush()
+
+
+def account_home():
+    return Path(pwd.getpwuid(os.geteuid()).pw_dir)
+
+
+def state_dir():
+    return account_home() / ".uedt-linux"
+
+
+def state_file():
+    return state_dir() / "install.json"
+
+
+def legacy_values_file():
+    return account_home() / "uedt-linux-values.json"
+
+
+def wrapper_path():
+    return account_home() / "bin" / "uedt-linux"
+
+
+def format_mode(mode):
+    return "{:04o}".format(stat.S_IMODE(mode))
+
+
+def chmod_flag(bits):
+    if (bits & 0o022) == 0o022:
+        return "go-w"
+    if bits & 0o020:
+        return "g-w"
+    return "o-w"
+
+
+def check_dir_ancestors(target_dir, require_leaf_owner=True):
+    """Verify every ancestor directory and target_dir itself for safety."""
+    path = Path(target_dir)
+    if not path.is_absolute() or ".." in path.parts:
+        raise CliError("절대 경로가 아닙니다: {}".format(target_dir), 4)
+    uid = os.geteuid()
+    chain = list(reversed(path.parents)) + [path]
+    for item in chain:
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            raise CliError("폴더를 찾을 수 없습니다: {}".format(item), 4)
+        except OSError as exc:
+            raise CliError("폴더에 접근할 수 없습니다: {} ({})".format(item, exc), 4)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise CliError("심볼릭 링크이거나 폴더가 아닙니다: {}".format(item), 4)
+        is_leaf = (item == path)
+        quoted = shlex.quote(str(item))
+        mode_text = format_mode(info.st_mode)
+        writable = info.st_mode & 0o022
+        sticky_root = (info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX))
+        if is_leaf and require_leaf_owner:
+            if info.st_uid != uid:
+                if writable:
+                    raise CliError(
+                        "공유 쓰기 권한이 있는 타인 소유 폴더입니다: {} (현재 {}, 소유자 UID {}) · "
+                        "관리자에게 그룹·기타 쓰기 권한 제거를 요청하세요.".format(item, mode_text, info.st_uid), 4)
+                raise CliError(
+                    "현재 계정이 소유하지 않은 폴더입니다: {} (현재 {}, 소유자 UID {}) · "
+                    "관리자에게 소유자와 권한 확인을 요청하세요.".format(item, mode_text, info.st_uid), 4)
+            if writable:
+                raise CliError(
+                    "공유 쓰기 권한이 있는 폴더입니다: {} (현재 {}) · chmod {} -- {}".format(
+                        item, mode_text, chmod_flag(writable), quoted), 4)
+        else:
+            if info.st_uid not in (0, uid):
+                if writable:
+                    raise CliError(
+                        "공유 쓰기 권한이 있는 타인 소유 상위 폴더입니다: {} (현재 {}, 소유자 UID {}) · "
+                        "관리자에게 그룹·기타 쓰기 권한 제거를 요청하세요.".format(item, mode_text, info.st_uid), 4)
+                raise CliError(
+                    "현재 계정이 소유하지 않은 상위 폴더입니다: {} (현재 {}, 소유자 UID {}) · "
+                    "관리자에게 소유자와 권한 확인을 요청하세요.".format(item, mode_text, info.st_uid), 4)
+            if writable and not sticky_root:
+                if info.st_uid != uid:
+                    raise CliError(
+                        "공유 쓰기 권한이 있는 상위 폴더입니다: {} (현재 {}, 소유자 UID {}) · "
+                        "관리자에게 그룹·기타 쓰기 권한 제거를 요청하세요.".format(item, mode_text, info.st_uid), 4)
+                raise CliError(
+                    "공유 쓰기 권한이 있는 상위 폴더입니다: {} (현재 {}) · chmod {} -- {}".format(
+                        item, mode_text, chmod_flag(writable), quoted), 4)
+
+
+def check_regular_file(path, require_exec=False, allow_missing=False, auto_fix_group_write=False):
+    target = Path(path)
+    if not target.is_absolute() or ".." in target.parts:
+        raise CliError("절대 경로가 아닙니다: {}".format(path), 4)
+    check_dir_ancestors(target.parent, require_leaf_owner=True)
+    if allow_missing and not os.path.lexists(str(target)):
+        return None
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        raise CliError("파일을 찾을 수 없습니다: {}".format(target), 4)
+    except OSError as exc:
+        raise CliError("파일에 접근할 수 없습니다: {} ({})".format(target, exc), 4)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise CliError("현재 계정이 소유한 링크 없는 일반 파일이 필요합니다: {}".format(target), 4)
+    uid = os.geteuid()
+    mode_text = format_mode(info.st_mode)
+    quoted = shlex.quote(str(target))
+    if info.st_uid != uid:
+        raise CliError(
+            "현재 계정이 소유하지 않은 파일입니다: {} (현재 {}, 소유자 UID {}) · "
+            "관리자에게 소유자와 권한 확인을 요청하세요.".format(target, mode_text, info.st_uid), 4)
+    writable = info.st_mode & 0o022
+    if writable and auto_fix_group_write:
+        fd = os.open(str(target), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            bound = os.fstat(fd)
+            if (stat.S_ISREG(bound.st_mode) and bound.st_nlink == 1 and
+                    bound.st_uid == uid and (bound.st_mode & 0o022)):
+                old_m = stat.S_IMODE(bound.st_mode)
+                new_m = old_m & ~0o022
+                os.fchmod(fd, new_m)
+                oprint("권한 정리 · {} ({:04o} → {:04o})".format(target, old_m, new_m))
+                info = os.fstat(fd)
+                writable = info.st_mode & 0o022
+        finally:
+            os.close(fd)
+    if writable:
+        raise CliError(
+            "공유 쓰기 권한이 있는 파일입니다: {} (현재 {}) · chmod {} -- {}".format(
+                target, mode_text, chmod_flag(writable), quoted), 4)
+    if require_exec and not os.access(str(target), os.X_OK):
+        raise CliError("실행 권한이 없습니다: {} · chmod u+x -- {}".format(target, quoted), 4)
+    return info
+
+
+def read_safe_json(path, limit=1024 * 1024):
+    check_regular_file(path)
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                info.st_uid != os.geteuid() or (info.st_mode & 0o022) or info.st_size > limit):
+            raise CliError("파일의 소유자, 권한 또는 크기를 확인하세요: {}".format(path), 4)
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            raw = stream.read(limit + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > limit:
+        raise CliError("설정 파일이 너무 큽니다: {}".format(path), 4)
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise CliError("JSON 형식이 올바르지 않습니다: {} ({})".format(path, exc), 4)
+    if not isinstance(data, dict):
+        raise CliError("JSON 객체 형식이 아닙니다: {}".format(path), 4)
+    return data
+
+
+def ensure_private_dir(path):
+    target = Path(path)
+    home = account_home()
+    check_dir_ancestors(home, require_leaf_owner=True)
+    rel = os.path.relpath(str(target), str(home))
+    if rel == "." or rel.startswith(".."):
+        raise CliError("홈 경로 아래가 아닙니다: {}".format(target), 4)
+    current = home
+    for part in Path(rel).parts:
+        current = current / part
+        if not os.path.lexists(str(current)):
+            os.mkdir(str(current), 0o700)
+        info = current.lstat()
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise CliError("안전한 폴더가 아닙니다: {}".format(current), 4)
+        if info.st_uid != os.geteuid() or (info.st_mode & 0o022):
+            check_dir_ancestors(current, require_leaf_owner=True)
+
+
+def write_private_json(path, payload):
+    target = Path(path)
+    if os.path.lexists(str(target.parent)):
+        check_dir_ancestors(target.parent, require_leaf_owner=True)
+    else:
+        ensure_private_dir(target.parent)
+    data = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".uedt-linux-", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            fd = -1
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, str(target))
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def load_saved_state():
+    path = state_file()
+    if not os.path.lexists(str(path)):
+        return None
+    data = read_safe_json(path)
+    if data.get("schema") != SCHEMA_VERSION or not isinstance(data.get("installations"), list):
+        raise CliError("저장된 uedt-linux 설정이 손상되었습니다: {} · uedt-linux setup으로 다시 지정하세요.".format(path), 4)
+    valid = []
+    for item in data["installations"]:
+        if not isinstance(item, dict) or not isinstance(item.get("launcher"), str) or not isinstance(item.get("config"), str):
+            raise CliError("저장된 uedt-linux 등록을 읽을 수 없어 보존했습니다: {}".format(path), 4)
+        valid.append(dict(item))
+    active = data.get("active", 0)
+    if not isinstance(active, int) or active < 0 or active >= len(valid):
+        active = 0
+    wrapper_sha = data.get("wrapperSha256")
+    if not isinstance(wrapper_sha, str) or not DIGEST_RE.fullmatch(wrapper_sha):
+        wrapper_sha = None
+    return dict(data, active=active, installations=valid, wrapperSha256=wrapper_sha)
+
+
+def save_state(installations, active_index=0, wrapper_sha256=None):
+    prior = load_saved_state() or {}
+    if wrapper_sha256 is None:
+        wrapper_sha256 = prior.get("wrapperSha256")
+    prior_entries = {(os.path.normpath(item["launcher"]), os.path.normpath(item["config"])): item
+                     for item in prior.get("installations", [])}
+    target_key = None
+    if installations and 0 <= active_index < len(installations):
+        chosen = installations[active_index]
+        target_key = (os.path.normpath(chosen["launcher"]), os.path.normpath(chosen["config"]))
+    deduped = []
+    seen = set()
+    for item in installations:
+        key = (os.path.normpath(item["launcher"]), os.path.normpath(item["config"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = dict(prior_entries.get(key, {}))
+        entry.update(launcher=key[0], config=key[1])
+        if isinstance(item.get("installDir"), str) and item["installDir"]:
+            entry["installDir"] = item["installDir"]
+        if isinstance(entry.get("installDir"), str) and entry["installDir"]:
+            entry["installDir"] = os.path.normpath(entry["installDir"])
+        deduped.append(entry)
+    new_active = 0
+    if target_key is not None:
+        for idx, item in enumerate(deduped):
+            if (item["launcher"], item["config"]) == target_key:
+                new_active = idx
+                break
+    payload = dict(prior, schema=SCHEMA_VERSION, active=new_active, installations=deduped)
+    if wrapper_sha256:
+        payload["wrapperSha256"] = wrapper_sha256
+    else:
+        payload.pop("wrapperSha256", None)
+    write_private_json(state_file(), payload)
+    return deduped, new_active
+
+
+def standard_candidate_dirs():
+    home = account_home()
+    return [
+        home / "uedt-launcher",
+        home / ".local" / "share" / "ue-dt-launcher",
+        home / "ue-dt-launcher",
+    ]
+
+
+def read_legacy_values():
+    """Read ~/uedt-linux-values.json in the real 1.2.0~1.2.2 guide format (or flat fallback)."""
+    legacy = legacy_values_file()
+    if not os.path.lexists(str(legacy)):
+        return None
+    values = read_safe_json(legacy)
+    current_user = pwd.getpwuid(os.geteuid()).pw_name
+    if "schemaVersion" in values:
+        if values.get("schemaVersion") != 1:
+            return None
+        linux = values.get("linux")
+        if not isinstance(linux, dict):
+            return None
+        account = linux.get("account")
+        if account is not None and account != current_user:
+            return None
+        lp = linux.get("launcher")
+        cp = linux.get("config")
+    else:
+        lp = values.get("launcher")
+        cp = values.get("config")
+    if isinstance(lp, str) and isinstance(cp, str) and lp.startswith("/") and cp.startswith("/"):
+        return lp, cp
+    return None
+
+
+def is_safe_existing_pair(launcher, config, allow_missing_config=False):
+    try:
+        lp = Path(launcher)
+        if lp.name not in LAUNCHER_NAMES:
+            return False
+        check_regular_file(lp, require_exec=True)
+        if allow_missing_config and not os.path.lexists(str(config)):
+            return os.path.lexists(str(lp.parent / ENROLLMENT_STATE))
+        check_regular_file(config)
+        return True
+    except CliError:
+        return False
+
+
+def discover_candidates(allow_missing_config=False):
+    """Discover (launcher, config) candidates in strict priority order without broad disk scans."""
+    found = []
+    seen = set()
+
+    def add(launcher, config, source):
+        key = (os.path.normpath(str(launcher)), os.path.normpath(str(config)))
+        if key in seen:
+            return
+        seen.add(key)
+        found.append({"launcher": key[0], "config": key[1], "source": source})
+
+    # 1. Saved state
+    saved = load_saved_state()
+    if saved and saved["installations"]:
+        for item in saved["installations"]:
+            lp = Path(item["launcher"])
+            cp = Path(item["config"])
+            if os.path.lexists(str(lp)) and (os.path.lexists(str(cp)) or (allow_missing_config and os.path.lexists(str(lp.parent / ENROLLMENT_STATE)))):
+                add(lp, cp, "saved")
+
+    # 2. Legacy ~/uedt-linux-values.json (real 1.2.0~1.2.2 guide format)
+    try:
+        pair = read_legacy_values()
+        if pair is not None:
+            lp, cp = pair
+            if os.path.lexists(lp) and (os.path.lexists(cp) or allow_missing_config):
+                add(lp, cp, "legacy-values")
+    except CliError:
+        pass
+
+    # 3. Standard locations
+    for folder in standard_candidate_dirs():
+        if not os.path.lexists(str(folder)):
+            continue
+        try:
+            info = folder.lstat()
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                continue
+        except OSError:
+            continue
+        for name in LAUNCHER_NAMES:
+            lp = folder / name
+            if not os.path.lexists(str(lp)):
+                continue
+            for cfg in (folder / "launcher.config.json", folder / "config" / "launcher.config.json"):
+                if os.path.lexists(str(cfg)):
+                    add(lp, cfg, "standard")
+            if allow_missing_config and os.path.lexists(str(folder / ENROLLMENT_STATE)):
+                try:
+                    st = read_safe_json(folder / ENROLLMENT_STATE, limit=2 * 1024 * 1024)
+                    cfg_str = st.get("config")
+                    if isinstance(cfg_str, str) and cfg_str.startswith("/"):
+                        add(lp, Path(cfg_str), "standard-enrollment")
+                except CliError:
+                    pass
+
+    return found
+
+
+def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_config=False, save_if_single=True, auto_fix_config_mode=False):
+    """Resolve (launcher, config) without asking for manual input when unambiguous."""
+    if explicit_launcher or explicit_config:
+        if not explicit_launcher or not explicit_config:
+            raise CliError("--launcher와 --config를 함께 지정하세요.", 2)
+        lp = Path(explicit_launcher)
+        cp = Path(explicit_config)
+        if lp.name not in LAUNCHER_NAMES:
+            raise CliError("기본 런처 파일 이름을 확인하세요: {}".format(lp), 2)
+        check_regular_file(lp, require_exec=True)
+        check_regular_file(cp, allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
+        return str(lp), str(cp)
+
+    # Check saved state first
+    saved = load_saved_state()
+    if saved and saved["installations"]:
+        idx = saved["active"]
+        entry = saved["installations"][idx]
+        lp = Path(entry["launcher"])
+        cp = Path(entry["config"])
+        if os.path.lexists(str(lp)) and (os.path.lexists(str(cp)) or (allow_missing_config and os.path.lexists(str(lp.parent / ENROLLMENT_STATE)))):
+            check_regular_file(lp, require_exec=True)
+            check_regular_file(cp, allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
+            return str(lp), str(cp)
+
+    # Check legacy ~/uedt-linux-values.json next
+    pair = read_legacy_values()
+    if pair is not None:
+        lp_s, cp_s = pair
+        if os.path.lexists(lp_s) and (os.path.lexists(cp_s) or allow_missing_config):
+            check_regular_file(lp_s, require_exec=True)
+            check_regular_file(cp_s, allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
+            if save_if_single:
+                try:
+                    save_state([{"launcher": lp_s, "config": cp_s}], 0)
+                except CliError:
+                    pass
+            return lp_s, cp_s
+
+    # Standard locations
+    candidates = discover_candidates(allow_missing_config=allow_missing_config)
+    if not candidates:
+        raise CliError(
+            "런처와 등록 설정을 자동으로 찾지 못했습니다.\n"
+            "다음 명령으로 경로를 한 번 지정하세요:\n"
+            "  uedt-linux setup --launcher <기본 런처 경로> --config <등록 설정 경로>", 1)
+
+    if len(candidates) == 1:
+        chosen = candidates[0]
+        check_regular_file(chosen["launcher"], require_exec=True)
+        check_regular_file(chosen["config"], allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
+        if save_if_single:
+            try:
+                save_state([chosen], 0)
+            except CliError:
+                pass
+        return chosen["launcher"], chosen["config"]
+
+    # Multiple candidates found
+    if not sys.stdin.isatty():
+        eprint("등록된 런처가 여러 개 있습니다. 'uedt-linux setup'으로 사용할 대상을 선택하세요:")
+        for i, item in enumerate(candidates, 1):
+            eprint("  {}) {} ({})".format(i, item["launcher"], item["config"]))
+        raise CliError("여러 등록 중 하나를 선택해야 합니다.", 2)
+
+    oprint("등록된 런처가 여러 개 있습니다. 사용할 번호를 선택하세요:")
+    for i, item in enumerate(candidates, 1):
+        oprint("  {}) {} ({})".format(i, item["launcher"], item["config"]))
+    try:
+        choice = input("번호 입력 (1-{}): ".format(len(candidates))).strip()
+    except (EOFError, KeyboardInterrupt):
+        raise CliError("취소했습니다.", 130)
+    if not choice.isdigit() or not (1 <= int(choice) <= len(candidates)):
+        raise CliError("잘못된 번호입니다.", 2)
+    idx = int(choice) - 1
+    chosen = candidates[idx]
+    check_regular_file(chosen["launcher"], require_exec=True)
+    check_regular_file(chosen["config"], allow_missing=allow_missing_config)
+    save_state(candidates, idx)
+    return chosen["launcher"], chosen["config"]
+
+
+def resolve_active_launcher(base_launcher, config_path, require_slot=False):
+    """Return verified active launcher path, or base launcher if slot is absent."""
+    base = Path(base_launcher)
+    profile = "developer" if base.name == "UeDtLauncher.Developer" else "general"
+    res = subprocess.run(
+        [str(base), "--active-launcher-path", "--config", str(config_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+    )
+    if res.returncode == 0:
+        candidate = res.stdout.decode("utf-8", errors="replace").strip()
+        if candidate and "\n" not in candidate and candidate.startswith("/"):
+            cp = Path(candidate)
+            if cp.name == base.name:
+                check_regular_file(cp, require_exec=True)
+                return str(cp), True
+        raise CliError("검증된 활성 런처 경로를 확인하지 못했습니다.", 1)
+
+    stderr_text = res.stderr.decode("utf-8", errors="replace").strip()
+    if res.returncode == 8 and not res.stdout and stderr_text == "launcher-slot-absent":
+        if require_slot:
+            raise CliError("확인된 활성 런처 슬롯이 없습니다. 먼저 'uedt-linux update'를 실행하세요.", 5)
+        return str(base), False
+
+    legacy_unknown = (
+        res.returncode == 1
+        and not res.stdout
+        and "Unknown command. Use --help to list supported commands." in stderr_text.splitlines()
+    )
+    if not legacy_unknown:
+        if stderr_text:
+            eprint(stderr_text)
+        raise CliError("활성 런처를 확인할 수 없습니다.", res.returncode if res.returncode > 0 else 1)
+
+    # Legacy 1.2.0 base binary: inspect verified slot state safely
+    state_dir_path = base.parent / "launcher-update-state"
+    marker = state_dir_path / (profile + ".json")
+    if not os.path.lexists(str(marker)):
+        if require_slot:
+            raise CliError("확인된 활성 런처 슬롯이 없습니다. 먼저 'uedt-linux update'를 실행하세요.", 5)
+        return str(base), False
+
+    state = read_safe_json(marker)
+    slot = state.get("active")
+    attempt = state.get("acceptedAttempt")
+    if (
+        type(state.get("schema")) is not int
+        or state["schema"] != 1
+        or state.get("pending") is not None
+        or state.get("trial") is not None
+        or not isinstance(attempt, str)
+        or not re.fullmatch(r"[a-f0-9]{32}", attempt)
+        or not isinstance(slot, dict)
+        or not isinstance(slot.get("version"), str)
+        or not isinstance(slot.get("manifestHash"), str)
+        or not re.fullmatch(r"[a-f0-9]{64}", slot["manifestHash"])
+    ):
+        if require_slot:
+            raise CliError("승인된 활성 슬롯이 없습니다. 'uedt-linux update'를 실행하세요.", 5)
+        return str(base), False
+
+    origin = urlsplit(slot.get("origin") or "")
+    if origin.scheme not in ("http", "https") or not origin.netloc:
+        raise CliError("활성 슬롯의 서버 출처를 확인하세요.", 5)
+
+    proof_path = state_dir_path / (attempt + ".confirmed")
+    if not os.path.lexists(str(proof_path)):
+        if require_slot:
+            raise CliError("활성 슬롯의 승인 확인 기록이 없습니다. 'uedt-linux update'를 실행하세요.", 5)
+        return str(base), False
+
+    proof = read_safe_json(proof_path, limit=4096)
+    pid = proof.get("pid")
+    if (
+        type(pid) is not int
+        or not (0 < pid <= 2147483647)
+        or proof.get("attempt") != attempt
+        or proof.get("slot") != slot
+    ):
+        raise CliError("활성 슬롯과 승인 확인 기록이 일치하지 않습니다.", 5)
+
+    candidate = base.parent / "launcher-versions" / (slot["version"] + "-" + slot["manifestHash"]) / base.name
+    check_regular_file(candidate, require_exec=True)
+    return str(candidate), True
+
+
+def read_build_info(executable):
+    res = subprocess.run(
+        [str(executable), "--build-info"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+    )
+    if res.returncode != 0:
+        return None
+    try:
+        info = json.loads(res.stdout.decode("utf-8", errors="replace"))
+        if isinstance(info, dict) and isinstance(info.get("version"), str):
+            return info
+    except ValueError:
+        pass
+    return None
+
+
+def supports_subcommand(executable, subcommand, expected_marker):
+    res = subprocess.run(
+        [str(executable), subcommand, "--help"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+    )
+    out = res.stdout.decode("utf-8", errors="replace")
+    err = res.stderr.decode("utf-8", errors="replace")
+    if res.returncode != 0 or "Unknown command" in err:
+        return False
+    return expected_marker in out
+
+
+def repair_legacy_update_directories(launcher, configuration):
+    """Safely remove group/other write bits from launcher-owned update dirs left by 1.2.0~1.2.2 umask 0002."""
+    root = os.path.dirname(launcher)
+    profile = "developer" if launcher.endswith(".Developer") else "general"
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    repairs = []
+    unowned = set()
+    open_fds = []
+
+    def mount_id(fd):
+        with open("/proc/self/fdinfo/" + str(fd), "r", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("mnt_id:"):
+                    return line
+        raise CliError("마운트 정보를 확인할 수 없습니다.", 4)
+
+    def identity(st):
+        return (st.st_dev, st.st_ino, st.st_uid, st.st_gid, st.st_mode)
+
+    def fingerprint(st):
+        return (identity(st), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+    def check_config_overlap():
+        scopes = [os.path.join(root, name) for name in ("launcher-update-state", "launcher-versions", "staging/launcher")]
+        settings = read_safe_json(configuration)
+        lowered = {k.lower(): v for k, v in settings.items()}
+        config_dir = os.path.dirname(configuration)
+        to_check = [("config", configuration)]
+        for key, default in (("installDir", "app"), ("stateRootDir", ".state"), ("logDir", "logs")):
+            val = lowered.get(key.lower(), default)
+            if isinstance(val, str) and val.strip():
+                to_check.append((key, val))
+        for field, val in to_check:
+            absolute = os.path.join(config_dir, val)
+            for cand in (os.path.normpath(absolute), str(Path(absolute).resolve())):
+                for scope in scopes:
+                    if os.path.commonpath((cand, scope)) in (cand, scope):
+                        raise CliError(
+                            "{}: {} 경로 {} · 런처 업데이트 폴더와 겹칩니다. {}".format(
+                                configuration, field, cand, scope), 4)
+        return fingerprint(os.stat(configuration, follow_symlinks=False))
+
+    def inspect_dir(parent_fd, name, path, child_pattern=None):
+        try:
+            observed = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except OSError:
+            return None
+        writable = observed.st_mode & 0o022
+        try:
+            fd = os.open(name, flags, dir_fd=parent_fd)
+        except OSError:
+            if writable:
+                raise CliError("{}: 런처 업데이트 폴더의 링크 또는 접근 권한을 확인하세요.".format(path), 4)
+            return None
+        open_fds.append(fd)
+        bound = os.fstat(fd)
+        mode = stat.S_IMODE(bound.st_mode)
+        if identity(bound) != identity(observed) or mount_id(anchor) != mount_id(fd):
+            if writable or (mode & 0o022):
+                raise CliError("{}: 런처 업데이트 폴더의 신원과 마운트를 확인하세요.".format(path), 4)
+            return None
+        if bound.st_uid != os.geteuid() or parent_fd in unowned:
+            unowned.add(fd)
+        if mode & 0o022:
+            if fd in unowned:
+                raise CliError("{}: 현재 계정이 소유한 런처 업데이트 폴더인지 확인하세요.".format(path), 4)
+            if child_pattern is not None:
+                for item in os.listdir(fd):
+                    if not child_pattern.fullmatch(item):
+                        raise CliError("{}: 런처 전용 경로인지 확인할 수 없는 파일이 있습니다.".format(path), 4)
+            repairs.append((parent_fd, name, fd, path, identity(bound), mode))
+        return fd
+
+    try:
+        anchor = os.open(root, flags)
+    except OSError:
+        return
+    open_fds.append(anchor)
+    try:
+        state_path = os.path.join(root, "launcher-update-state")
+        st_fd = inspect_dir(anchor, "launcher-update-state", state_path)
+        if st_fd is not None:
+            inspect_dir(st_fd, profile, os.path.join(state_path, profile))
+
+        versions_path = os.path.join(root, "launcher-versions")
+        ver_fd = inspect_dir(anchor, "launcher-versions", versions_path, SLOT_DIR_RE)
+        if ver_fd is not None:
+            for item in sorted(os.listdir(ver_fd)):
+                if SLOT_DIR_RE.fullmatch(item):
+                    inspect_dir(ver_fd, item, os.path.join(versions_path, item))
+
+        staging_path = os.path.join(root, "staging")
+        if os.path.lexists(os.path.join(staging_path, "launcher")):
+            staging_fd = inspect_dir(anchor, "staging", staging_path, re.compile(r"^launcher$"))
+            transfer_path = os.path.join(staging_path, "launcher")
+            cache_name = "transfer-linux-x64-" + profile
+            if staging_fd is not None:
+                tr_fd = inspect_dir(staging_fd, "launcher", transfer_path, re.compile(r"^" + re.escape(cache_name) + r"$"))
+                if tr_fd is not None:
+                    cache_path = os.path.join(transfer_path, cache_name)
+                    cache_fd = inspect_dir(tr_fd, cache_name, cache_path, DIGEST_RE)
+                    if cache_fd is not None:
+                        for item in sorted(os.listdir(cache_fd)):
+                            if DIGEST_RE.fullmatch(item):
+                                inspect_dir(cache_fd, item, os.path.join(cache_path, item))
+
+        if not repairs:
+            return
+        approved_fp = check_config_overlap()
+        if fingerprint(os.stat(configuration, follow_symlinks=False)) != approved_fp:
+            raise CliError("{}: 런처 설정이 바뀌었습니다.".format(configuration), 4)
+
+        changed = []
+        try:
+            for parent_fd, name, fd, path, bound_id, mode in repairs:
+                if identity(os.stat(name, dir_fd=parent_fd, follow_symlinks=False)) != bound_id:
+                    raise OSError("directory changed")
+                os.fchmod(fd, mode & ~0o022)
+                changed.append((fd, mode))
+        except OSError:
+            for fd, mode in reversed(changed):
+                try:
+                    os.fchmod(fd, mode)
+                except OSError:
+                    pass
+            raise CliError("런처 업데이트 폴더 권한을 안전하게 정리하지 못했습니다.", 4)
+        for _, _, _, path, _, _ in repairs:
+            oprint("런처 업데이트 폴더 쓰기 권한 정리: " + path)
+    finally:
+        for fd in reversed(open_fds):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def parse_common_flags(argv):
+    launcher = None
+    config = None
+    rest = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--launcher" and i + 1 < len(argv):
+            launcher = argv[i + 1]
+            i += 2
+        elif tok == "--config" and i + 1 < len(argv):
+            config = argv[i + 1]
+            i += 2
+        else:
+            rest.append(tok)
+            i += 1
+    return launcher, config, rest
+
+
+def cmd_update(argv):
+    launcher_arg, config_arg, extra = parse_common_flags(argv)
+    if extra:
+        raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    os.umask(0o077)
+    repair_legacy_update_directories(launcher, config)
+
+    for stage in ("1차", "2차"):
+        res = subprocess.run([launcher, "run", "--no-launch", "--config", config])
+        if res.returncode != 0:
+            raise CliError("런처 업데이트 {} 실행에 실패했습니다 (rc={}).".format(stage, res.returncode), res.returncode)
+
+    active, is_slot = resolve_active_launcher(launcher, config, require_slot=False)
+    build = read_build_info(active)
+    if not build or "+" not in build.get("version", ""):
+        raise CliError("활성 런처 버전·커밋 정보를 확인할 수 없습니다: {}".format(active), 1)
+    ver, commit = build["version"].split("+", 1)
+
+    if is_slot and supports_subcommand(active, "update-check", "update-check"):
+        chk = subprocess.run(
+            [active, "update-check", "--expect", ver, "--commit", commit, "--config", config],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        out = chk.stdout.decode("utf-8", errors="replace").strip()
+        err = chk.stderr.decode("utf-8", errors="replace").strip()
+        if err:
+            eprint(err)
+        if chk.returncode != 0:
+            if out:
+                oprint(out)
+            return chk.returncode
+        # Refresh ~/bin/uedt-linux from active launcher if it supports install-cli
+        if supports_subcommand(active, "install-cli", "install-cli"):
+            ref = subprocess.run(
+                [active, "install-cli", "--launcher", launcher, "--config", config],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if ref.returncode != 0:
+                ref_msg = (ref.stderr.decode("utf-8", errors="replace").strip() or
+                           ref.stdout.decode("utf-8", errors="replace").strip())
+                eprint("안내 · 짧은 명령 갱신을 건너뛰었습니다 ({}): {}".format(wrapper_path(), ref_msg))
+        oprint(out)
+        return 0
+
+    # Fallback when active slot is absent (already on latest base)
+    doc = subprocess.run(
+        [active, "doctor", "--online", "--config", config],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if doc.returncode != 0:
+        err = doc.stderr.decode("utf-8", errors="replace").strip()
+        if err:
+            eprint(err)
+        raise CliError("온라인 점검에 실패했습니다 (rc={}).".format(doc.returncode), doc.returncode)
+    if supports_subcommand(active, "install-cli", "install-cli"):
+        ref = subprocess.run(
+            [active, "install-cli", "--launcher", launcher, "--config", config],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if ref.returncode != 0:
+            ref_msg = (ref.stderr.decode("utf-8", errors="replace").strip() or
+                       ref.stdout.decode("utf-8", errors="replace").strip())
+            eprint("안내 · 짧은 명령 갱신을 건너뛰었습니다 ({}): {}".format(wrapper_path(), ref_msg))
+    oprint("OK active={} doctor=ok".format(ver))
+    return 0
+
+
+def cmd_status(argv):
+    launcher_arg, config_arg, extra = parse_common_flags(argv)
+    if extra:
+        raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
+    launcher, config = resolve_target(launcher_arg, config_arg)
+    base_info = read_build_info(launcher) or {}
+    active, is_slot = resolve_active_launcher(launcher, config, require_slot=False)
+    active_info = read_build_info(active) if is_slot else base_info
+    oprint("등록 설정 · {}".format(config))
+    oprint("기본 런처 · {} ({})".format(launcher, base_info.get("version", "확인 불가")))
+    if is_slot:
+        oprint("활성 런처 · {} ({})".format(active, (active_info or {}).get("version", "확인 불가")))
+    else:
+        oprint("활성 런처 · 기본 런처 사용 중")
+    res = subprocess.run([active, "doctor", "--online", "--format", "text", "--config", config])
+    return res.returncode
+
+
+def cmd_disk_status(argv):
+    launcher_arg, config_arg, extra = parse_common_flags(argv)
+    if extra:
+        raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
+    launcher, config = resolve_target(launcher_arg, config_arg)
+    active, _ = resolve_active_launcher(launcher, config, require_slot=False)
+    if not supports_subcommand(active, "installed-apps", "installed-apps"):
+        info = read_build_info(active) or {}
+        ver = info.get("version", "구버전")
+        raise CliError(
+            "현재 런처({})는 설치된 3D 앱 조회를 지원하지 않습니다. 먼저 'uedt-linux update'를 실행하세요.".format(ver), 1)
+    res = subprocess.run([active, "installed-apps", "--config", config])
+    return res.returncode
+
+
+def cmd_location(argv):
+    launcher_arg, config_arg, rest = parse_common_flags(argv)
+    launcher, config = resolve_target(launcher_arg, config_arg)
+    active, _ = resolve_active_launcher(launcher, config, require_slot=False)
+    if not rest:
+        rest = ["show"]
+    res = subprocess.run([active, "install-location", *rest, "--config", config])
+    return res.returncode
+
+
+def cmd_adopt(argv):
+    launcher_arg, config_arg, rest = parse_common_flags(argv)
+    if not rest:
+        raise CliError("사용법: uedt-linux adopt <절대 경로> [--layout simple|versioned] [--confirm-stopped] [--apply]", 2)
+    launcher, config = resolve_target(launcher_arg, config_arg)
+    active, _ = resolve_active_launcher(launcher, config, require_slot=False)
+    res = subprocess.run([active, "install-location", "adopt", *rest, "--config", config])
+    return res.returncode
+
+
+def cmd_run(argv):
+    launcher_arg, config_arg, rest = parse_common_flags(argv)
+    launcher, config = resolve_target(launcher_arg, config_arg)
+    res = subprocess.run([launcher, "run", "--config", config, *rest])
+    return res.returncode
+
+
+def cmd_log_clean(argv):
+    launcher_arg, config_arg, rest = parse_common_flags(argv)
+    launcher, config = resolve_target(launcher_arg, config_arg)
+    active, _ = resolve_active_launcher(launcher, config, require_slot=False)
+    if not supports_subcommand(active, "log", "log clean"):
+        raise CliError("현재 런처는 로그 정리를 지원하지 않습니다. 먼저 'uedt-linux update'를 실행하세요.", 1)
+    res = subprocess.run([active, "log", "clean", "--config", config, *rest])
+    return res.returncode
+
+
+def count_other_registrations(target_launcher, target_config):
+    target_key = (os.path.normpath(target_launcher), os.path.normpath(target_config))
+    others = []
+    seen = set()
+    candidates = []
+    saved = load_saved_state()
+    if saved:
+        candidates.extend(saved["installations"])
+    candidates.extend(discover_candidates(allow_missing_config=True))
+    for item in candidates:
+        key = (os.path.normpath(item["launcher"]), os.path.normpath(item["config"]))
+        if key == target_key or key in seen:
+            continue
+        if os.path.lexists(key[0]) and (os.path.lexists(key[1]) or os.path.lexists(str(Path(key[0]).parent / ENROLLMENT_STATE))):
+            seen.add(key)
+            others.append({"launcher": key[0], "config": key[1]})
+    return others
+
+
+def inspect_wrapper_for_removal(saved):
+    """Return (can_remove_wrapper, current_sha256) only when ~/bin/uedt-linux matches our published file."""
+    wp = wrapper_path()
+    expected_sha = saved.get("wrapperSha256") if isinstance(saved, dict) else None
+    if not os.path.lexists(str(wp)):
+        return False, "missing"
+    try:
+        info = wp.lstat()
+    except OSError:
+        return False, "unreadable"
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or
+            info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_size > 256 * 1024):
+        return False, "unmanaged"
+    try:
+        fd = os.open(str(wp), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            bound = os.fstat(fd)
+            if (not stat.S_ISREG(bound.st_mode) or bound.st_uid != os.geteuid() or
+                    bound.st_nlink != 1 or bound.st_size > 256 * 1024):
+                return False, "unmanaged"
+            with os.fdopen(fd, "rb") as stream:
+                fd = -1
+                data = stream.read(256 * 1024 + 1)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    except OSError:
+        return False, "unreadable"
+    if len(data) > 256 * 1024:
+        return False, "unmanaged"
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, digest
+    has_marker = ("# UE-DT-LAUNCHER-CLI-MANAGED" in text or
+                  '"""UE-DT Linux portable launcher short command (uedt-linux)."""' in text)
+    if not has_marker:
+        return False, digest
+    return (digest == expected_sha), digest
+
+
+def removable_state_identity():
+    path = state_file()
+    try:
+        before = file_stat_identity(path)
+        data = read_safe_json(path)
+        if (set(data) != {"schema", "active", "installations", "wrapperSha256"} or
+                data["schema"] != SCHEMA_VERSION or type(data["active"]) is not int or
+                not isinstance(data["wrapperSha256"], str) or not DIGEST_RE.fullmatch(data["wrapperSha256"]) or
+                not isinstance(data["installations"], list) or
+                not 0 <= data["active"] < len(data["installations"]) or
+                any(not isinstance(item, dict) or not {"launcher", "config"} <= set(item) or
+                    not set(item) <= {"launcher", "config", "installDir"} or
+                    not all(isinstance(value, str) for value in item.values())
+                    for item in data["installations"])):
+            return None
+        if before is None or before != file_stat_identity(path):
+            return None
+        return before
+    except (CliError, OSError):
+        return None
+
+
+def composite_confirmation(launcher_token, is_last, can_remove_wrapper, wrapper_sha,
+                           wrapper_identity=None, state_identity=None):
+    if not launcher_token:
+        return None
+    material = repr((launcher_token, is_last, can_remove_wrapper, wrapper_sha, wrapper_identity, state_identity))
+    suffix = hashlib.sha256(material.encode("utf-8")).hexdigest()[:12]
+    return "{}-{}".format(launcher_token, suffix)
+
+
+def remove_self_wrapper_and_config(expected_wrapper_sha, wrapper_identity, state_identity):
+    wp = wrapper_path()
+    if wrapper_identity is not None:
+        ok, current_sha = inspect_wrapper_for_removal({"wrapperSha256": expected_wrapper_sha})
+        if ok and current_sha == expected_wrapper_sha and file_stat_identity(wp) == wrapper_identity:
+            os.unlink(str(wp))
+            oprint("지움 · {} · 마지막 등록 제거 후 짧은 명령 삭제".format(wp))
+        else:
+            oprint("남김 · {} · 명령 파일이 변경되어 보존했습니다.".format(wp))
+            return
+    if state_identity is not None:
+        if removable_state_identity() == state_identity:
+            os.unlink(str(state_file()))
+        else:
+            oprint("남김 · {} · 설정 파일이 변경되어 보존했습니다.".format(state_file()))
+
+
+def cmd_uninstall(argv):
+    launcher_arg, config_arg, rest = parse_common_flags(argv)
+    plan_only = False
+    confirmation = None
+    forward_flags = []
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--plan":
+            plan_only = True
+            i += 1
+        elif tok in ("--remove-apps", "--remove-support-logs"):
+            forward_flags.append(tok)
+            i += 1
+        elif tok == "--confirmation" and i + 1 < len(rest):
+            confirmation = rest[i + 1]
+            i += 2
+        else:
+            raise CliError("알 수 없는 옵션입니다: {}".format(tok), 2)
+
+    launcher, config = resolve_target(launcher_arg, config_arg)
+    active, _ = resolve_active_launcher(launcher, config, require_slot=False)
+    if not supports_subcommand(active, "uninstall", "uninstall [--plan]"):
+        raise CliError("현재 런처는 제거 명령을 지원하지 않습니다. 먼저 'uedt-linux update'를 실행하세요.", 4)
+
+    saved_before = load_saved_state()
+    others = count_other_registrations(launcher, config)
+    is_last = (len(others) == 0)
+    wp = wrapper_path()
+    observed_wrapper = file_stat_identity(wp)
+    can_remove_wrapper, wrapper_sha = inspect_wrapper_for_removal(saved_before) if is_last else (False, "kept")
+    wrapper_identity = observed_wrapper if can_remove_wrapper and observed_wrapper == file_stat_identity(wp) else None
+    state_identity = removable_state_identity() if wrapper_identity is not None else None
+
+    plan_cmd = [active, "uninstall", "--plan", "--config", config, "--launcher", launcher, *forward_flags]
+    plan_res = subprocess.run(plan_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    plan_out = plan_res.stdout.decode("utf-8", errors="replace")
+    plan_err = plan_res.stderr.decode("utf-8", errors="replace")
+
+    launcher_token = None
+    filtered_lines = []
+    for line in plan_out.splitlines():
+        if line.startswith("확인 값 · "):
+            launcher_token = line.split("확인 값 · ", 1)[1].strip()
+        else:
+            filtered_lines.append(line)
+    bound_token = composite_confirmation(launcher_token, is_last, wrapper_identity is not None, wrapper_sha,
+                                         wrapper_identity, state_identity)
+
+    if filtered_lines:
+        oprint("\n".join(filtered_lines))
+    if plan_err:
+        sys.stderr.write(plan_err)
+    if is_last:
+        if wrapper_identity is not None:
+            oprint("지움 · {} · 마지막 등록 제거 후 짧은 명령 삭제".format(wp))
+        else:
+            oprint("남김 · {} · 도구가 설치한 원본과 다르거나 출처를 확인할 수 없어 보존합니다.".format(wp))
+        if state_identity is not None:
+            oprint("지움 · {} · 마지막 등록의 설정 삭제".format(state_file()))
+        elif os.path.lexists(str(state_file())):
+            oprint("남김 · {} · 출처를 확인할 수 없어 보존합니다.".format(state_file()))
+    else:
+        oprint("남김 · {} · 다른 등록 {}개가 남아 있어 짧은 명령을 유지합니다.".format(wp, len(others)))
+    if bound_token:
+        oprint("확인 값 · {}".format(bound_token))
+
+    if plan_res.returncode != 0 or plan_only:
+        return plan_res.returncode
+
+    if confirmation is None:
+        if not sys.stdin.isatty():
+            eprint("비대화형 실행에는 --plan에서 받은 확인 값을 --confirmation으로 넘기세요.")
+            return 4
+        try:
+            answer = input("계획에 표시된 항목을 지우려면 '제거'를 입력하세요: ")
+        except (EOFError, KeyboardInterrupt):
+            return 130
+        if answer != "제거":
+            eprint("취소했습니다.")
+            return 130
+        confirmation = bound_token
+    elif bound_token and confirmation != bound_token:
+        eprint("확인 값이 계획과 다릅니다(등록 또는 명령 상태가 바뀌었을 수 있습니다). --plan으로 다시 확인하세요.")
+        return 4
+
+    exec_cmd = [active, "uninstall", "--config", config, "--launcher", launcher, *forward_flags]
+    if launcher_token:
+        exec_cmd.extend(["--confirmation", launcher_token])
+    exec_res = subprocess.run(exec_cmd)
+    if exec_res.returncode == 0:
+        if is_last:
+            remove_self_wrapper_and_config(wrapper_sha, wrapper_identity, state_identity)
+        else:
+            save_state(others, 0)
+            oprint("남김 · {} (다른 등록 {}개 남음)".format(wp, len(others)))
+    return exec_res.returncode
+
+
+def cmd_setup(argv):
+    launcher_arg, config_arg, extra = parse_common_flags(argv)
+    if extra:
+        raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
+
+    saved = load_saved_state()
+    existing = list(saved["installations"]) if saved else []
+
+    if launcher_arg or config_arg:
+        if not launcher_arg or not config_arg:
+            raise CliError("--launcher와 --config를 함께 지정하세요.", 2)
+        lp = Path(launcher_arg)
+        cp = Path(config_arg)
+        if lp.name not in LAUNCHER_NAMES:
+            raise CliError("기본 런처 파일 이름을 확인하세요: {}".format(lp), 2)
+        check_regular_file(lp, require_exec=True)
+        check_regular_file(cp, allow_missing=True)
+        existing.append({"launcher": str(lp), "config": str(cp), "installDir": str(lp.parent)})
+        items, active = save_state(existing, len(existing) - 1)
+        oprint("저장 완료 · {} ({})".format(items[active]["launcher"], items[active]["config"]))
+        return 0
+
+    candidates = discover_candidates(allow_missing_config=True)
+    if not candidates:
+        raise CliError(
+            "발견된 런처가 없습니다. 경로를 직접 지정하세요:\n"
+            "  uedt-linux setup --launcher <기본 런처 경로> --config <등록 설정 경로>", 1)
+
+    oprint("발견된 런처 목록:")
+    for i, item in enumerate(candidates, 1):
+        oprint("  {}) {} ({})".format(i, item["launcher"], item["config"]))
+    if not sys.stdin.isatty():
+        raise CliError("비대화형 환경에서는 --launcher와 --config를 직접 지정하세요.", 2)
+    try:
+        choice = input("사용할 번호 입력 (1-{}): ".format(len(candidates))).strip()
+    except (EOFError, KeyboardInterrupt):
+        return 130
+    if not choice.isdigit() or not (1 <= int(choice) <= len(candidates)):
+        raise CliError("잘못된 번호입니다.", 2)
+    idx = int(choice) - 1
+    chosen = candidates[idx]
+    check_regular_file(chosen["launcher"], require_exec=True)
+    check_regular_file(chosen["config"], allow_missing=True)
+    items, active = save_state(candidates, idx)
+    oprint("저장 완료 · {} ({})".format(items[active]["launcher"], items[active]["config"]))
+    return 0
+
+
+def load_enrollment_context(launcher_arg, config_arg):
+    launcher, config = resolve_target(launcher_arg, config_arg, allow_missing_config=True)
+    install_dir = Path(launcher).parent
+    state_path = install_dir / ENROLLMENT_STATE
+    if not os.path.lexists(str(state_path)):
+        raise CliError("신규 설치 등록 상태 파일({})이 없습니다.".format(state_path), 1)
+    state = read_safe_json(state_path, limit=2 * 1024 * 1024)
+    req_dir = Path(state["requests"])
+    cfg_path = Path(state["config"])
+    profile_path = install_dir / ENROLLMENT_PROFILE
+    if not os.path.lexists(str(profile_path)):
+        raise CliError("등록 프로필 파일({})이 없습니다.".format(profile_path), 1)
+    return launcher, install_dir, state_path, state, req_dir, cfg_path, profile_path
+
+
+def file_stat_identity(path):
+    try:
+        st = Path(path).lstat()
+        return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def cmd_enroll_finish(argv):
+    launcher_arg, config_arg, extra = parse_common_flags(argv)
+    if extra:
+        raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
+    launcher, install_dir, _, _, req_dir, cfg_path, profile_path = load_enrollment_context(launcher_arg, config_arg)
+    session = req_dir / ENROLLMENT_SESSION
+    if not os.path.lexists(str(session)):
+        raise CliError("등록 세션 파일({})이 없습니다. 설치·요청 단계를 먼저 완료하세요.".format(session), 1)
+
+    if not os.path.lexists(str(cfg_path)):
+        diag = cfg_path.with_name(cfg_path.name + ".doctor.json")
+        before_diag_id = file_stat_identity(diag)
+        res = subprocess.run([
+            launcher, "enroll", "finish",
+            "--profile", str(profile_path),
+            "--session", str(session),
+            "--output", str(cfg_path),
+        ])
+        if res.returncode != 0 or not os.path.lexists(str(cfg_path)):
+            after_diag_id = file_stat_identity(diag)
+            if res.returncode == 1 and after_diag_id is not None and after_diag_id != before_diag_id:
+                try:
+                    info = read_safe_json(diag)
+                    checks = info.get("doctor", {}).get("checks", []) if isinstance(info.get("doctor"), dict) else []
+                    awaiting = (
+                        info.get("confirmed") is False
+                        and any(
+                            isinstance(c, dict) and c.get("name") == "catalog-online"
+                            and c.get("code") in ("authentication-failed", "access-denied")
+                            for c in checks
+                        )
+                    )
+                    if awaiting:
+                        oprint("승인 대기 중입니다. 서버에서 승인한 뒤 'uedt-linux enroll-finish'를 다시 실행하세요.")
+                        oprint("거절되었다면 'uedt-linux enroll-retry --name <새PC이름> --rejection <거절문구>'를 실행하세요.")
+                        return 0
+                except CliError:
+                    pass
+            return res.returncode if res.returncode != 0 else 1
+
+    doc = subprocess.run([launcher, "doctor", "--online", "--config", str(cfg_path)])
+    if doc.returncode != 0:
+        return doc.returncode
+    # Ensure install.json records the completed registration and selects it
+    saved = load_saved_state()
+    items = list(saved["installations"]) if saved else []
+    items.append({"launcher": launcher, "config": str(cfg_path), "installDir": str(install_dir)})
+    save_state(items, len(items) - 1)
+    oprint("등록 완료 · 온라인 점검 통과 · 이제 'uedt-linux run'으로 3D 앱을 실행할 수 있습니다.")
+    return 0
+
+
+def cmd_enroll_retry(argv):
+    launcher_arg, config_arg, rest = parse_common_flags(argv)
+    new_name = None
+    rejection = None
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--name" and i + 1 < len(rest):
+            new_name = rest[i + 1].strip()
+            i += 2
+        elif tok == "--rejection" and i + 1 < len(rest):
+            rejection = rest[i + 1].strip()
+            i += 2
+        else:
+            raise CliError("알 수 없는 옵션입니다: {}".format(tok), 2)
+
+    if (not new_name or not rejection) and sys.stdin.isatty():
+        try:
+            if not new_name:
+                new_name = input("새 PC 이름: ").strip()
+            if not rejection:
+                rejection = input("운영자에게 받은 거절 문구(UE-DT-ENROLLMENT-REJECTED ...): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return 130
+    if not new_name or not rejection:
+        raise CliError("사용법: uedt-linux enroll-retry --name <새PC이름> --rejection '<거절문구>'", 2)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}", new_name) or new_name.endswith("."):
+        raise CliError("영문·숫자로 시작하는 올바른 PC 이름을 입력하세요: {}".format(new_name), 2)
+
+    launcher, install_dir, state_path, state, req_dir, cfg_path, profile_path = load_enrollment_context(launcher_arg, config_arg)
+    if os.path.lexists(str(cfg_path)):
+        raise CliError("이미 승인되어 사용 중인 등록입니다: {}".format(cfg_path), 1)
+    session = req_dir / ENROLLMENT_SESSION
+    reset_marker = req_dir / (ENROLLMENT_SESSION + ".verified-reset")
+    rejection_digest = hashlib.sha256(rejection.encode("utf-8")).hexdigest()
+    saved_name = state.get("pcName")
+    pending_reset = state.get("pendingReset")
+    last_rejection = state.get("lastRejectionSha256")
+    matching_pending = (
+        isinstance(pending_reset, dict)
+        and pending_reset.get("fromPcName") == saved_name
+        and pending_reset.get("toPcName") == new_name
+        and pending_reset.get("rejectionSha256") == rejection_digest
+    )
+    already_reset = (
+        pending_reset is None
+        and saved_name == new_name
+        and last_rejection == rejection_digest
+    )
+
+    if already_reset:
+        pass
+    elif matching_pending and not os.path.lexists(str(session)) and not os.path.lexists(str(reset_marker)):
+        updated = dict(state)
+        updated["pcName"] = new_name
+        updated["lastRejectionSha256"] = rejection_digest
+        updated.pop("pendingReset", None)
+        write_private_json(state_path, updated)
+    else:
+        if not os.path.lexists(str(session)) and not os.path.lexists(str(reset_marker)):
+            raise CliError("초기화할 기존 등록 세션이 없습니다. 설치·요청 상태를 확인하세요.", 1)
+        original_state = dict(state)
+        if not matching_pending:
+            in_progress = dict(state)
+            in_progress["pendingReset"] = {
+                "fromPcName": saved_name,
+                "toPcName": new_name,
+                "rejectionSha256": rejection_digest,
+            }
+            write_private_json(state_path, in_progress)
+        reset_res = subprocess.run(
+            [launcher, "enroll", "reset",
+             "--profile", str(profile_path),
+             "--session", str(session),
+             "--output", str(cfg_path),
+             "--rejection", rejection],
+            input=b"y\n",
+        )
+        if reset_res.returncode != 0:
+            if not matching_pending and (os.path.lexists(str(session)) or os.path.lexists(str(reset_marker))):
+                write_private_json(state_path, original_state)
+            return reset_res.returncode
+
+        updated = dict(state)
+        updated["pcName"] = new_name
+        updated["lastRejectionSha256"] = rejection_digest
+        updated.pop("pendingReset", None)
+        write_private_json(state_path, updated)
+
+    prep = subprocess.run([
+        launcher, "enroll", "prepare",
+        "--profile", str(profile_path),
+        "--name", new_name,
+        "--output", str(req_dir),
+    ])
+    if prep.returncode != 0:
+        return prep.returncode
+
+    requests = list(req_dir.glob("*.enroll.json"))
+    if len(requests) == 1:
+        digest = hashlib.sha256(requests[0].read_bytes()).hexdigest()
+        oprint("새 공개 요청 파일 · {}".format(requests[0]))
+        oprint("공개 요청 SHA-256 · {}".format(digest))
+    oprint("운영자에게 새 .enroll.json을 전달하고 승인 후 'uedt-linux enroll-finish'를 실행하세요.")
+    return 0
+
+
+def cmd_help():
+    oprint("""uedt-linux · Linux 휴대용 런처 관리 명령
+
+기본 명령:
+  uedt-linux update           이전 권한 정리, 런처 업데이트·전환, 온라인 확인
+  uedt-linux status           기본/활성 런처 버전, 등록 설정, 온라인 상태 조회
+  uedt-linux disk status      설치된 3D 앱의 위치, 버전, 용량 조회
+  uedt-linux location [show|set|adopt]  3D 앱 설치 위치 조회·변경·넘겨받기
+  uedt-linux uninstall        제거 계획 확인 후 '제거' 입력으로 런처 제거
+  uedt-linux setup            런처·설정 경로 선택 및 저장
+  uedt-linux log clean        오래된 런처 로그 정리
+
+신규 설치·실행 명령:
+  uedt-linux enroll-finish    서버 승인 후 등록 완료 및 온라인 점검
+  uedt-linux enroll-retry     등록 거절 후 새 PC 이름으로 다시 요청
+  uedt-linux run              3D 앱 설치·업데이트 및 실행
+  uedt-linux adopt <경로>     수동 배포된 3D 앱 넘겨받기
+
+옵션:
+  --launcher <경로> --config <경로>  특정 등록을 일시 지정
+  uedt-linux help             이 도움말 표시""")
+    return 0
+
+
+def main(argv):
+    if os.geteuid() == 0:
+        eprint("비root 등록 사용자 계정으로 실행하세요.")
+        return 1
+    if not argv or argv[0] in ("help", "--help", "-h"):
+        return cmd_help()
+
+    cmd = argv[0]
+    rest = argv[1:]
+    try:
+        if cmd == "update":
+            return cmd_update(rest)
+        if cmd == "status":
+            return cmd_status(rest)
+        if cmd == "disk" and rest and rest[0] == "status":
+            return cmd_disk_status(rest[1:])
+        if cmd == "location":
+            return cmd_location(rest)
+        if cmd == "adopt":
+            return cmd_adopt(rest)
+        if cmd == "uninstall":
+            return cmd_uninstall(rest)
+        if cmd == "setup":
+            return cmd_setup(rest)
+        if cmd == "log" and rest and rest[0] == "clean":
+            return cmd_log_clean(rest[1:])
+        if cmd == "enroll-finish":
+            return cmd_enroll_finish(rest)
+        if cmd == "enroll-retry":
+            return cmd_enroll_retry(rest)
+        if cmd == "run":
+            return cmd_run(rest)
+        eprint("알 수 없는 명령입니다: {}. 'uedt-linux help'를 확인하세요.".format(" ".join(argv)))
+        return 2
+    except CliError as exc:
+        eprint("FAIL " + exc.text)
+        return exc.code
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

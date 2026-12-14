@@ -245,23 +245,46 @@ def lock_installation(install, create=True, config=None):
         yield
 
 
+def directory_mount_id(path):
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        with open("/proc/self/fdinfo/" + str(fd), encoding="ascii") as info:
+            for line in info:
+                if line.startswith("mnt_id:"):
+                    return int(line.split(":", 1)[1])
+    finally:
+        os.close(fd)
+    raise OSError("Cannot determine directory mount")
+
+
 def retained_installation(install, config, existing):
     """A completed local removal can leave app data alongside the next executable."""
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-    for path in home.glob("uedt-uninstall-*.json"):
+    try:
+        home_mount = directory_mount_id(home)
+    except OSError:
+        return False
+    receipt_dirs = [home / ".uedt-uninstall", home]
+    for receipt_dir in receipt_dirs:
         try:
-            result = json.loads(read_private(path, limit=64 * 1024 * 1024))
-            if (not isinstance(result, dict) or result.get("status") != "완료" or
-                    result.get("configuration") != str(config) or result.get("executable") != str(install / portable["LAUNCHER"]) or
-                    result.get("remaining") != [] or not isinstance(result.get("retained"), list)):
+            if directory_mount_id(receipt_dir) != home_mount:
                 continue
-            kept = {Path(item["path"]): (item["device"], item["inode"], item["kind"])
-                    for item in result["retained"] if isinstance(item, dict)}
-            reserved = {PROFILE, BASE_HASH, portable["LAUNCHER"], portable["PREVIOUS"]}
-            if all(entry.name not in reserved and kept.get(entry) == retained_identity(entry) for entry in existing):
-                return True
-        except (InstallError, OSError, ValueError, TypeError, KeyError):
+        except OSError:
             continue
+        for path in receipt_dir.glob("uedt-uninstall-*.json"):
+            try:
+                result = json.loads(read_private(path, limit=64 * 1024 * 1024))
+                if (not isinstance(result, dict) or result.get("status") != "완료" or
+                        result.get("configuration") != str(config) or result.get("executable") != str(install / portable["LAUNCHER"]) or
+                        result.get("remaining") != [] or not isinstance(result.get("retained"), list)):
+                    continue
+                kept = {Path(item["path"]): (item["device"], item["inode"], item["kind"])
+                        for item in result["retained"] if isinstance(item, dict)}
+                reserved = {PROFILE, BASE_HASH, portable["LAUNCHER"], portable["PREVIOUS"]}
+                if all(entry.name not in reserved and kept.get(entry) == retained_identity(entry) for entry in existing):
+                    return True
+            except (InstallError, OSError, ValueError, TypeError, KeyError):
+                continue
     return False
 
 
@@ -370,6 +393,133 @@ def awaiting_approval(path, previous):
     return False
 
 
+def ancestors_are_safe_no_symlinks(path, allow_writable_ancestors=()):
+    """Verify every ancestor strictly above path has no symlinks and safe ownership/modes."""
+    if not path.is_absolute() or ".." in path.parts or portable["inside_launcher_slot"](path):
+        return False
+    uid = os.geteuid()
+    for item in reversed(path.parents):
+        try:
+            info = item.lstat()
+        except OSError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            return False
+        if info.st_uid not in (0, uid):
+            return False
+        sticky_root = (info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX))
+        if (info.st_mode & 0o022) and not sticky_root and item not in allow_writable_ancestors:
+            return False
+    return True
+
+
+def auto_secure_owned_dir(path, allow_writable_ancestors=()):
+    """Strip group/other write bits from an owned, non-symlink directory AFTER verifying all ancestors."""
+    home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    if path in (Path("/"), home) or not os.path.lexists(str(path)):
+        return None
+    if not ancestors_are_safe_no_symlinks(path, allow_writable_ancestors=allow_writable_ancestors):
+        return None
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return None
+    if info.st_uid != os.geteuid():
+        return None
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        bound = os.fstat(fd)
+        if bound.st_uid != os.geteuid() or not stat.S_ISDIR(bound.st_mode):
+            os.close(fd)
+            return None
+        old_mode = stat.S_IMODE(bound.st_mode)
+        new_mode = old_mode & ~0o022
+        if new_mode != old_mode:
+            os.fchmod(fd, new_mode)
+            message("권한 정리 · {} ({:04o} → {:04o})".format(path, old_mode, new_mode))
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def auto_secure_owned_file_at(dir_fd, dir_path, name):
+    """Strip group/other write bits from an owned, single-link, non-symlink regular file pinned to dir_fd."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return
+    try:
+        bound = os.fstat(fd)
+        if bound.st_uid != os.geteuid() or not stat.S_ISREG(bound.st_mode) or bound.st_nlink != 1:
+            return
+        old_mode = stat.S_IMODE(bound.st_mode)
+        new_mode = old_mode & ~0o022
+        if new_mode != old_mode:
+            os.fchmod(fd, new_mode)
+            message("권한 정리 · {} ({:04o} → {:04o})".format(dir_path / name, old_mode, new_mode))
+    finally:
+        os.close(fd)
+
+
+def auto_secure_upload_and_data(upload, data_home):
+    """Safely clean owned 0775/0664 only after validating ancestors, non-symlink paths, and upload role."""
+    home_dir = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    if data_home.parent == home_dir / ".local":
+        local_fd = auto_secure_owned_dir(data_home.parent)
+        if local_fd is not None:
+            os.close(local_fd)
+        data_fd = auto_secure_owned_dir(data_home, allow_writable_ancestors=(data_home.parent,))
+        if data_fd is not None:
+            os.close(data_fd)
+    else:
+        data_fd = auto_secure_owned_dir(data_home)
+        if data_fd is not None:
+            os.close(data_fd)
+
+    # Verify upload directory ancestors & presence of enrollment inputs before touching permissions
+    if not ancestors_are_safe_no_symlinks(upload):
+        return
+    try:
+        up_info = upload.lstat()
+    except OSError:
+        return
+    if stat.S_ISLNK(up_info.st_mode) or not stat.S_ISDIR(up_info.st_mode):
+        return
+    if not (os.path.lexists(str(upload / PROFILE)) or os.path.lexists(str(upload / ZIP_ARCHIVE))):
+        return
+    up_fd = auto_secure_owned_dir(upload)
+    if up_fd is not None:
+        try:
+            auto_secure_owned_file_at(up_fd, upload, PROFILE)
+            auto_secure_owned_file_at(up_fd, upload, ZIP_ARCHIVE)
+        finally:
+            os.close(up_fd)
+
+
+def install_short_command(launcher, config):
+    try:
+        probe = subprocess.run(
+            [str(launcher), "install-cli", "--help"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        if probe.returncode != 0 or b"install-cli" not in probe.stdout:
+            return
+        result = subprocess.run(
+            [str(launcher), "install-cli", "--launcher", str(launcher), "--config", str(config)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        output = result.stdout.decode("utf-8", errors="replace").strip()
+        if result.returncode == 0:
+            if output:
+                message(output)
+            return
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or output or "rc={}".format(result.returncode)
+    except subprocess.TimeoutExpired:
+        detail = "{} install-cli 응답을 기다리다 시간이 초과됐습니다.".format(launcher)
+    message("안내 · ~/bin/uedt-linux 설치를 건너뛰었습니다(런처 설치와 등록은 계속됩니다): " + detail, sys.stderr)
+
+
 def setup(archive_dir, upload, install, config, request, name, rejection=None):
     if platform.system() != "Linux" or os.geteuid() == 0:
         raise InstallError("Linux에서 비root 등록 사용자로 실행하세요.")
@@ -395,6 +545,8 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             config.name.endswith((".doctor.json", ".enroll.json")) or
             upload == install or install in upload.parents or upload in install.parents):
         raise InstallError("반입, 설치, 설정과 등록 요청을 위한 별도 경로를 확인하세요.")
+    if rejection is None:
+        auto_secure_upload_and_data(upload, data_home)
     issues = []
     seen_paths = set()
     seen_targets = set()
@@ -442,6 +594,8 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             if rc:
                 return rc
             publish(receipt, portable["file_digest"](launcher, portable["ARCHIVE_LIMIT"]).encode("ascii"))
+        if rejection is None:
+            install_short_command(launcher, config)
 
         directory_path(request)
         if request.exists():

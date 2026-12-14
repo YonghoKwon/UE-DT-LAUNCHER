@@ -83,6 +83,11 @@ public static partial class Program
             Console.Error.WriteLine(error.Message);
             return UninstallRefused;
         }
+        catch (LogFileCleanup.BoundaryException error)
+        {
+            Console.Error.WriteLine($"제거를 시작하지 못했습니다. {error.Message}");
+            return UninstallRefused;
+        }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is CryptographicException or
             KeyNotFoundException or FormatException)
         {

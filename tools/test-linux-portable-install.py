@@ -305,8 +305,8 @@ def verify_guided_h3_m1_m2(assets, upload, home, root, server, settings,
                            approved_install, approved_config, approved_request_dir, approved_snapshot):
     driver = [sys.executable, "-I", "-B", str(assets / "rollout-linux-install.py"), str(assets)]
 
-    # H3: 0775 folder, 0664 profile & ZIP, spaces/special chars in path, multiple blocked paths at once,
-    # no --fix-permissions / --install-dir, installer never auto-chmods, and different owner never suggests chmod.
+    # H3 (updated for 1.2.3): Owned 0775 upload/data_home and 0664 profile/ZIP are auto-cleaned by the installer,
+    # while foreign owner and unwritable/other unsafe paths remain blocked.
     perm_upload = root / "upload with 'spaces' & chars"
     perm_upload.mkdir(mode=0o700)
     perm_profile = perm_upload / "company-enrollment.json"
@@ -326,34 +326,13 @@ def verify_guided_h3_m1_m2(assets, upload, home, root, server, settings,
         perm_cmd = [*driver, str(perm_upload), str(perm_install), str(perm_config), str(perm_request), "perm-pc"]
         env_data = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
                         XDG_DATA_HOME=str(perm_data), PYTHONIOENCODING="ascii:strict")
-        result = subprocess.run(perm_cmd, cwd=root, env=env_data, capture_output=True)
-        assert result.returncode == 1, result
-        combined = result.stdout.decode("utf-8") + result.stderr.decode("utf-8")
-        assert "--fix-permissions" not in combined and "--install-dir" not in combined, combined
-        visible_lines = combined.split(HEADER, 1)[0]
-        for target, expected_mode in ((perm_upload, "0775"), (perm_data, "0775"),
-                                      (perm_profile, "0664"), (perm_zip, "0664")):
-            quoted = shlex.quote(str(target))
-            assert quoted in visible_lines and expected_mode in visible_lines, (target, visible_lines)
-            assert "chmod g-w -- " + quoted in visible_lines, (target, visible_lines)
-        # Installer must never change permissions itself.
-        assert stat.S_IMODE(perm_upload.lstat().st_mode) == 0o775
-        assert stat.S_IMODE(perm_data.lstat().st_mode) == 0o775
-        assert stat.S_IMODE(perm_profile.lstat().st_mode) == 0o664
-        assert stat.S_IMODE(perm_zip.lstat().st_mode) == 0o664
-        # Running only the chmod commands shown in the output unblocks installation.
-        chmod_lines = [line for line in visible_lines.splitlines() if "chmod g-w -- " in line]
-        commands = []
-        for line in chmod_lines:
-            cmd_part = "chmod g-w -- " + line.split("chmod g-w -- ", 1)[1].strip()
-            if cmd_part not in commands:
-                commands.append(cmd_part)
-        assert len(commands) == 4, commands
-        for cmd_part in commands:
-            subprocess.run(["bash", "-c", cmd_part], check=True)
         passed = subprocess.run(perm_cmd, cwd=root, env=env_data, capture_output=True)
         passed_out = passed.stdout.decode("utf-8") + passed.stderr.decode("utf-8")
         assert passed.returncode == 0 and "등록 요청을 운영자에게 전달" in passed_out, (passed.returncode, passed_out)
+        assert (stat.S_IMODE(perm_upload.lstat().st_mode) & 0o022) == 0
+        assert (stat.S_IMODE(perm_data.lstat().st_mode) & 0o022) == 0
+        assert (stat.S_IMODE(perm_profile.lstat().st_mode) & 0o022) == 0
+        assert (stat.S_IMODE(perm_zip.lstat().st_mode) & 0o022) == 0
     finally:
         for target, mode in ((perm_upload, 0o700), (perm_data, 0o700), (perm_profile, 0o600), (perm_zip, 0o600)):
             if target.exists():
@@ -672,10 +651,11 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
                          f5_data, expected=1)
         f5_visible = f5_out.split(HEADER, 1)[0]
         assert "--install-dir" not in f5_out and "--fix-permissions" not in f5_out, f5_out
-        assert shlex.quote(str(f5_upload)) in f5_visible and "0775" in f5_visible, f5_visible
         assert shlex.quote(str(f5_req_file)) in f5_visible and "0664" in f5_visible, f5_visible
         assert shlex.quote(str(f5_install)) in f5_visible and "0555" in f5_visible, f5_visible
         assert "chmod u+w -- " + shlex.quote(str(f5_install)) in f5_visible, f5_visible
+        assert f5_req_file.read_text(encoding="utf-8") == "{}"
+        assert stat.S_IMODE(f5_req_file.lstat().st_mode) == 0o664
     finally:
         f5_install.chmod(0o700)
         f5_upload.chmod(0o700)

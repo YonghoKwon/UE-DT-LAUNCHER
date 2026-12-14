@@ -55,6 +55,8 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             throw new InvalidOperationException("선택한 등록의 기본 런처 경로를 확인하세요.");
 
         var settings = LogFileCleanup.ReadUninstallFile(configuration);
+        if (OperatingSystem.IsLinux())
+            LogFileCleanup.CheckLinuxReceiptDirectory(LinuxFileAccess.AccountHome(), AccountReceiptRoot(windowsAccount));
         var binary = PortableUninstallFiles.Attributes(executable).HasValue
             ? LogFileCleanup.ReadUninstallFile(executable, mountRoot: OperatingSystem.IsLinux() ? root : null) : null;
         registrations.Discover();

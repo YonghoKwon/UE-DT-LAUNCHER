@@ -41,7 +41,8 @@ public static class BackupManager
             try
             {
                 if (Directory.Exists(root)) continue;
-                Directory.CreateDirectory(root);
+                if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(root);
+                else Directory.CreateDirectory(root);
                 return root;
             }
             catch (IOException) when (suffix < 99)
@@ -56,12 +57,42 @@ public static class BackupManager
         string installStatePath, CancellationToken cancellationToken = default, bool includeInventoryDigest = false)
     {
         var metaDir = Path.Combine(backupRoot, MetaDirName);
-        Directory.CreateDirectory(metaDir);
+        if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(metaDir);
+        else Directory.CreateDirectory(metaDir);
         var infoPath = Path.Combine(metaDir, InfoFileName);
-        await JsonFiles.WriteAsync(infoPath, info, cancellationToken);
-        if (File.Exists(installedManifestPath)) File.Copy(installedManifestPath, Path.Combine(metaDir, ManifestFileName), overwrite: true);
-        if (File.Exists(installStatePath)) File.Copy(installStatePath, Path.Combine(metaDir, StateFileName), overwrite: true);
+        await JsonFiles.WritePrivateAsync(infoPath, info, cancellationToken);
+        if (File.Exists(installedManifestPath)) CopyPrivateFile(installedManifestPath, Path.Combine(metaDir, ManifestFileName));
+        if (File.Exists(installStatePath)) CopyPrivateFile(installStatePath, Path.Combine(metaDir, StateFileName));
         if (includeInventoryDigest) await WriteRollbackInventoryAsync(metaDir, cancellationToken);
+    }
+
+    private static void CopyPrivateFile(string source, string destination)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            File.Copy(source, destination, overwrite: true);
+            return;
+        }
+        var temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+            };
+            using (var input = File.OpenRead(source))
+            using (var output = new FileStream(temp, options))
+            {
+                input.CopyTo(output);
+                output.Flush(flushToDisk: true);
+            }
+            File.Move(temp, destination, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
     }
 
     private sealed record RollbackInventory(
@@ -74,7 +105,7 @@ public static class BackupManager
         var inventory = new RollbackInventory(await Hashing.Sha256FileAsync(Path.Combine(metadata, InfoFileName), token),
             await OptionalMetadataHashAsync(Path.Combine(metadata, ManifestFileName), token),
             await OptionalMetadataHashAsync(Path.Combine(metadata, StateFileName), token));
-        await JsonFiles.WriteAsync(Path.Combine(metadata, InventoryDigestFileName), inventory, token);
+        await JsonFiles.WritePrivateAsync(Path.Combine(metadata, InventoryDigestFileName), inventory, token);
     }
 
     private static async Task<string?> OptionalMetadataHashAsync(string path, CancellationToken token) =>
@@ -421,17 +452,57 @@ public static class BackupManager
     private static void ApplyReleaseRestore(ReleaseRestorePlan plan, LauncherConfig config, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var executables = ReadManifestExecutables(plan.Manifest);
         foreach (var path in plan.Deletes)
         {
             File.Delete(path);
         }
         foreach (var (target, source) in plan.Copies)
         {
+            var relative = Path.GetRelativePath(config.InstallDir, target).Replace('\\', '/');
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(source, target, overwrite: true);
+            RestoreLinuxFileMode(source, target, executables.Contains(relative), config.IsManagedDeployment);
         }
         RestoreMetaFile(plan.Manifest, config.InstalledManifestPath);
         RestoreMetaFile(plan.State, config.InstallStatePath);
+    }
+
+    private static HashSet<string> ReadManifestExecutables(string manifestPath)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(manifestPath)) return set;
+        try
+        {
+            using var stream = File.OpenRead(manifestPath);
+            var manifest = JsonSerializer.Deserialize<LauncherManifest>(stream, JsonFiles.Options);
+            if (manifest is null) return set;
+            if (!string.IsNullOrWhiteSpace(manifest.EntryPoint))
+                set.Add(manifest.EntryPoint.Replace('\\', '/'));
+            if (manifest.Files is not null)
+                foreach (var file in manifest.Files)
+                    if (file is not null && file.Executable && !string.IsNullOrWhiteSpace(file.Path))
+                        set.Add(file.Path.Replace('\\', '/'));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        return set;
+    }
+
+    private static void RestoreLinuxFileMode(string backupSource, string restoredTarget, bool manifestExecutable, bool managed)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var sourceExecutable = (File.GetUnixFileMode(backupSource) & UnixFileMode.UserExecute) != 0;
+        if (manifestExecutable || sourceExecutable)
+        {
+            File.SetUnixFileMode(restoredTarget,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+        else if (!managed)
+        {
+            File.SetUnixFileMode(restoredTarget, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
     }
 
     internal static async Task RestoreUnderLeaseAsync(string backupRoot, LauncherConfig config, InstallationMutationLease lease, Action<string>? log = null, CancellationToken cancellationToken = default)
@@ -456,6 +527,7 @@ public static class BackupManager
             }
         }
 
+        var executables = ReadManifestExecutables(Path.Combine(metaDir, ManifestFileName));
         foreach (var backupFile in Directory.EnumerateFiles(backupRoot, "*", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -464,6 +536,7 @@ public static class BackupManager
             var target = SafePath.ResolveInside(installDir, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(backupFile, target, overwrite: true);
+            RestoreLinuxFileMode(backupFile, target, executables.Contains(relative.Replace('\\', '/')), config.IsManagedDeployment);
         }
 
         RestoreMetaFile(Path.Combine(metaDir, ManifestFileName), installedManifestPath);

@@ -436,15 +436,161 @@ internal static partial class LogFileCleanup
                 var stickyRoot = entry.Uid == 0 && (entry.Mode & 0x200) != 0;
                 var approvedModePath = entry.Uid == uid && (legacyDirectories?.Contains(currentPath) ?? false);
                 if (entry.Uid != 0 && entry.Uid != uid || (entry.Mode & 0x12) != 0 && !stickyRoot && !approvedModePath)
-                    throw new UnauthorizedAccessException();
+                    throw LinuxDirectoryAccessViolation(currentPath, entry, uid);
             }
             var info = LinuxFileAccess.Inspect(current);
             if ((info.Uid != uid || (info.Mode & 0x12) != 0 && !(legacyDirectories?.Contains(path) ?? false)) &&
                 !(allowStickyLeaf && info.Uid == 0 && (info.Mode & 0x200) != 0))
-                throw new UnauthorizedAccessException();
+                throw LinuxDirectoryAccessViolation(Path.GetFullPath(path), info, uid);
             return current;
         }
         catch { current.Dispose(); throw; }
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static BoundaryException LinuxDirectoryAccessViolation(string path, LinuxFileAccess.Identity entry, uint uid)
+    {
+        var modeText = Convert.ToString(entry.Mode & 0xfff, 8).PadLeft(4, '0');
+        var quoted = "'" + path.Replace("'", "'\"'\"'") + "'";
+        var writable = entry.Mode & 0x12;
+        if (entry.Uid != uid)
+        {
+            return writable != 0
+                ? new BoundaryException($"공유 쓰기 권한이 있는 타인 소유 폴더입니다: {path} (현재 {modeText}, 소유자 UID {entry.Uid}) · 관리자에게 그룹·기타 쓰기 권한 제거를 요청하세요.")
+                : new BoundaryException($"현재 계정이 소유하지 않은 폴더입니다: {path} (현재 {modeText}, 소유자 UID {entry.Uid}) · 관리자에게 소유자와 권한 확인을 요청하세요.");
+        }
+        var flag = writable == 0x12 ? "go-w" : (writable & 0x10) != 0 ? "g-w" : "o-w";
+        return new BoundaryException($"공유 쓰기 권한이 있는 폴더입니다: {path} (현재 {modeText}) · chmod {flag} -- {quoted}");
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static void CheckLinuxReceiptDirectory(string home, string receiptRoot)
+    {
+        using var homeHandle = OpenLinuxDirectory(home, rejectMountedLeaf: false);
+        var uid = geteuid();
+        var homeDevice = LinuxFileAccess.Inspect(homeHandle).Device;
+        var homeMount = LinuxMountId(homeHandle);
+        var relative = Path.GetRelativePath(Path.GetFullPath(home), Path.GetFullPath(receiptRoot));
+        if (relative == "." || relative.StartsWith("..", StringComparison.Ordinal))
+            throw new BoundaryException("제거 기록 폴더가 홈 경로 아래에 있지 않습니다: " + receiptRoot);
+        var segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var current = homeHandle;
+        var ownsCurrent = false;
+        var currentPath = Path.GetFullPath(home);
+        try
+        {
+            foreach (var segment in segments)
+            {
+                currentPath = Path.Combine(currentPath, segment);
+                SafeFileHandle next;
+                try { next = OpenAt(current, segment, DirectoryOnly); }
+                catch (FileNotFoundException) { return; }
+                if (ownsCurrent) current.Dispose();
+                current = next;
+                ownsCurrent = true;
+                var info = LinuxFileAccess.Inspect(current);
+                if (info.Device != homeDevice || LinuxMountId(current) != homeMount)
+                    throw new BoundaryException("제거 기록 폴더가 별도 마운트라 사용할 수 없습니다: " + currentPath);
+                if (info.Uid != uid || (info.Mode & 0x12) != 0)
+                    throw LinuxDirectoryAccessViolation(currentPath, info, uid);
+            }
+        }
+        finally { if (ownsCurrent) current.Dispose(); }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static void EnsureLinuxReceiptDirectory(string home, string receiptRoot)
+    {
+        using var homeHandle = OpenLinuxDirectory(home, rejectMountedLeaf: false);
+        var uid = geteuid();
+        var homeDevice = LinuxFileAccess.Inspect(homeHandle).Device;
+        var homeMount = LinuxMountId(homeHandle);
+        var relative = Path.GetRelativePath(Path.GetFullPath(home), Path.GetFullPath(receiptRoot));
+        if (relative == "." || relative.StartsWith("..", StringComparison.Ordinal))
+            throw new BoundaryException("제거 기록 폴더가 홈 경로 아래에 있지 않습니다: " + receiptRoot);
+        var segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var current = homeHandle;
+        var ownsCurrent = false;
+        var currentPath = Path.GetFullPath(home);
+        try
+        {
+            foreach (var segment in segments)
+            {
+                currentPath = Path.Combine(currentPath, segment);
+                SafeFileHandle next;
+                try { next = OpenAt(current, segment, DirectoryOnly); }
+                catch (FileNotFoundException)
+                {
+                    try { LinuxFileAccess.CreateDirectory(current, segment, 0x1c0); }
+                    catch (IOException) { /* Concurrent creation is validated by OpenAt below. */ }
+                    next = OpenAt(current, segment, DirectoryOnly);
+                }
+                if (ownsCurrent) current.Dispose();
+                current = next;
+                ownsCurrent = true;
+                var info = LinuxFileAccess.Inspect(current);
+                if (info.Device != homeDevice || LinuxMountId(current) != homeMount)
+                    throw new BoundaryException("제거 기록 폴더가 별도 마운트라 사용할 수 없습니다: " + currentPath);
+                if (info.Uid != uid || (info.Mode & 0x12) != 0)
+                    throw LinuxDirectoryAccessViolation(currentPath, info, uid);
+            }
+            if (!LinuxFileAccess.CanWriteDirectory(LinuxFileAccess.DirectoryHandlePath(current)))
+                throw new BoundaryException("제거 기록 폴더에 쓸 수 없습니다: " + currentPath);
+        }
+        finally { if (ownsCurrent) current.Dispose(); }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static void EnsureLinuxBinDirectory(string home, string binDir)
+    {
+        using var homeHandle = OpenLinuxDirectory(home, rejectMountedLeaf: false);
+        var uid = geteuid();
+        var homeDevice = LinuxFileAccess.Inspect(homeHandle).Device;
+        var homeMount = LinuxMountId(homeHandle);
+        var relative = Path.GetRelativePath(Path.GetFullPath(home), Path.GetFullPath(binDir));
+        if (relative != "bin")
+            throw new BoundaryException("명령 폴더가 홈의 bin 경로가 아닙니다: " + binDir);
+        SafeFileHandle binHandle;
+        try { binHandle = OpenAt(homeHandle, "bin", DirectoryOnly); }
+        catch (FileNotFoundException)
+        {
+            try { LinuxFileAccess.CreateDirectory(homeHandle, "bin", 0x1c0); }
+            catch (IOException) { }
+            binHandle = OpenAt(homeHandle, "bin", DirectoryOnly);
+        }
+        using (binHandle)
+        {
+            var info = LinuxFileAccess.Inspect(binHandle);
+            if (info.Device != homeDevice || LinuxMountId(binHandle) != homeMount)
+                throw new BoundaryException("명령 폴더가 별도 마운트라 사용할 수 없습니다: " + binDir);
+            if (info.Uid != uid)
+            {
+                var modeText = Convert.ToString(info.Mode & 0xfff, 8).PadLeft(4, '0');
+                throw new BoundaryException($"현재 계정이 소유하지 않은 명령 폴더입니다: {binDir} (현재 {modeText}, 소유자 UID {info.Uid}) · 관리자에게 소유자와 권한 확인을 요청하세요.");
+            }
+            // Owned ~/bin with 0775 (group-writable under umask 0002) is allowed without modifying its mode.
+            // World-writable (o+w) ~/bin is rejected.
+            if ((info.Mode & 0x02) != 0)
+            {
+                var modeText = Convert.ToString(info.Mode & 0xfff, 8).PadLeft(4, '0');
+                var quoted = "'" + binDir.Replace("'", "'\"'\"'") + "'";
+                throw new BoundaryException($"모든 사용자에게 쓰기가 열린 명령 폴더입니다: {binDir} (현재 {modeText}) · chmod o-w -- {quoted}");
+            }
+            if (!LinuxFileAccess.CanWriteDirectory(LinuxFileAccess.DirectoryHandlePath(binHandle)))
+                throw new BoundaryException("명령 폴더에 쓸 수 없습니다: " + binDir);
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static void VerifyLinuxReceiptFile(string path, bool allowMountedParent)
+    {
+        var parentPath = Path.GetDirectoryName(path)!;
+        using var parent = OpenLinuxDirectory(parentPath, rejectMountedLeaf: !allowMountedParent);
+        using var file = OpenAt(parent, Path.GetFileName(path), NonBlocking);
+        var stamp = LinuxFileAccess.InspectSnapshot(file);
+        if (LinuxMountId(parent) != LinuxMountId(file) || stamp.Identity.Uid != geteuid() ||
+            (stamp.Identity.Mode & 0xf000) != 0x8000 || stamp.Links != 1 || (stamp.Identity.Mode & 0x12) != 0)
+            throw new BoundaryException("제거 기록 파일의 소유자, 링크 또는 권한을 확인하세요: " + path);
     }
 
     internal sealed class BoundaryException(string message) : IOException(message);
