@@ -7,6 +7,7 @@ configure_console()
 import argparse
 import ast
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -448,6 +449,70 @@ def test_linux_behavior():
         print("PASS blockers #1, #2, #3 unit regressions")
 
 
+def test_uninstall_help_matches_last_line():
+    if platform.system() != "Linux" or os.geteuid() == 0:
+        print("SKIP uninstall output fixture on non-Linux or root")
+        return
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    help_output = io.StringIO()
+    with contextlib.redirect_stdout(help_output):
+        assert main(["help", "uninstall"]) == 0
+    help_lines = help_output.getvalue().splitlines()
+    receipt = "완료 · 제거 기록 /fixture/receipt.json"
+
+    def invoke_launcher(args, **_kwargs):
+        assert args[1] == "uninstall", args
+        if "--plan" in args:
+            return SimpleNamespace(returncode=0, stdout="확인 값 · fixture-token\n".encode("utf-8"), stderr=b"")
+        assert args[-2:] == ["--confirmation", "fixture-token"], args
+        print(receipt, file=sys.stderr)
+        return SimpleNamespace(returncode=0)
+
+    for remaining in (0, 1):
+        with tempfile.TemporaryDirectory(prefix="uedt-linux-uninstall-output-") as tmp:
+            home = Path(tmp)
+            wrapper = home / "bin" / "uedt-linux"
+            wrapper.parent.mkdir(mode=0o700)
+            original = SCRIPT.read_bytes()
+            wrapper.write_bytes(original)
+            wrapper.chmod(0o700)
+            installations = []
+            for index in range(remaining + 1):
+                registration = home / str(index)
+                registration.mkdir(mode=0o700)
+                launcher = registration / "UeDtLauncher"
+                config = registration / "launcher.config.json"
+                launcher.touch(mode=0o700)
+                config.write_bytes(b"{}\n")
+                config.chmod(0o600)
+                installations.append({"launcher": str(launcher), "config": str(config)})
+
+            with patch.dict(namespace, {"account_home": lambda: home,
+                                       "discover_candidates": lambda **_kwargs: [],
+                                       "resolve_active_launcher": lambda launcher, *_args, **_kwargs: (launcher, False),
+                                       "supports_subcommand": lambda *_args: True}), patch(
+                    "subprocess.run", side_effect=invoke_launcher), patch("sys.stdin.isatty", return_value=True), patch(
+                    "builtins.input", return_value="제거"):
+                namespace["save_state"](installations, 0, wrapper_sha256=hashlib.sha256(original).hexdigest())
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    assert main(["uninstall"]) == 0
+                lines = output.getvalue().splitlines()
+                assert lines[-2] == receipt, lines
+                if remaining:
+                    assert wrapper.read_bytes() == original
+                    assert namespace["load_saved_state"]()["installations"] == installations[1:]
+                    expected = "남김 · {} (다른 등록 1개 남음)".format(wrapper)
+                else:
+                    assert not wrapper.exists() and not namespace["state_file"]().exists()
+                    expected = "지움 · {} · 마지막 등록 제거 후 짧은 명령 삭제".format(wrapper)
+                assert lines[-1] == expected, lines
+                template = expected.replace(str(wrapper), "<경로>").replace("등록 1개", "등록 <개수>개")
+                assert any(line.endswith(template) for line in help_lines), (template, help_lines)
+                print("PASS uninstall final line: " + lines[-1])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--launcher", type=Path, help="Published Linux launcher for forwarded options")
@@ -458,3 +523,4 @@ if __name__ == "__main__":
         test_routes()
         test_documented_arguments(options.launcher.resolve() if options.launcher else None)
     test_linux_behavior()
+    test_uninstall_help_matches_last_line()
