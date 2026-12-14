@@ -48,6 +48,8 @@ Windows 등록 화면입니다. 합성 프로젝트와 시험용 주소를 사�
 | Linux PC · 등록 계정 | `uedt-linux disk status` | 설치된 앱의 위치·버전·용량 조회 |
 | Linux PC · 등록 계정 | `uedt-linux run` | 필요한 앱 설치·업데이트 후 실행 |
 
+`uedt-server -help`와 `uedt-linux -help`는 자주 쓰는 명령과 전체 목록을 표시합니다. 실행 전에 `uedt-server help update` 또는 `uedt-linux help update`로 변경 범위, 옵션과 정상 완료 출력을 확인하세요.
+
 공개 자산과 함께 받은 [회사 반영 가이드](docs/operations/company-update-guide.md)에서 설치 및 업데이트 순서를 확인하세요. [명령 참조](docs/reference/cli.md)
 
 ## 지원 환경과 버전

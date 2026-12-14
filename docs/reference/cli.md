@@ -2,6 +2,8 @@
 
 게시본의 `--help`와 일치하는 옵션을 사용하세요. 설치·배포 실행 순서는 [역할별 절차](../README.md)에 있습니다. 표의 인수는 이름과 적용 범위를 설명합니다.
 
+두 짧은 명령은 `help`, `--help`, `-help`, `-h`, `-?`를 지원합니다. 예를 들어 `uedt-server help app intake`와 `uedt-server app intake -help`는 같은 설명을 출력합니다. 명령별 도움말에서 조회·변경·삭제 여부, 실행 순서, 옵션, 예시와 정상 결과를 확인할 수 있습니다. 정상 도움말은 작업을 실행하지 않고 종료 코드 `0`을 반환합니다. 알 수 없는 명령이나 필요한 하위 명령의 누락은 한국어로 안내하고 코드 `2`를 반환합니다.
+
 ## uedt-server
 
 > [!IMPORTANT]
@@ -11,38 +13,36 @@ RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에�
 
 | 명령 | 옵션과 결과 |
 |---|---|
-| `uedt-server check` | `--code` 또는 `--sha256`, `--previous-config`. 사전 검사를 실행합니다. |
-| `uedt-server update` | `check`와 같은 옵션. 계획 승인·키 백업 암호·검증을 대화형으로 처리합니다. |
-| `uedt-server verify` | `--version`으로 반영 기록을 지정할 수 있습니다. |
-| `uedt-server status` | 사용자 systemd 서비스, 서버·두 OS 런처 권장판·등록 PC·용량을 조회합니다. [crond는 별도 상태 명령](../operations/server.md#반영-뒤-빠른-확인)을 사용합니다. |
-| `uedt-server rollback` | `--version`으로 반영 기록을 지정할 수 있습니다. 확인 문구를 입력하면 복구합니다. |
-| `uedt-server init` | `extract`(기본), `apply`, `verify`. `--code`, `--sha256`, `--version`은 초기 준비 및 대상 선택에 사용합니다. |
-| `uedt-server enroll` | 등록 승인용 서버 콘솔을 엽니다. |
+| `uedt-server check` | `--code` 또는 `--sha256`, `--previous-config`. 사전 검사 뒤 `✅ check 완료 · 로그 <경로>`를 출력합니다. |
+| `uedt-server update` | `check`와 같은 옵션. 계획 승인·키 백업 암호·검증을 대화형으로 처리합니다. 마지막 줄은 `✅ update 완료 · 로그 <경로>`입니다. |
+| `uedt-server verify` | `--version`으로 반영 기록을 지정할 수 있습니다. 마지막 줄은 `✅ verify 완료 · 로그 <경로>`입니다. |
+| `uedt-server status` | 사용자 systemd 서비스, 서버·두 OS 런처 권장판·등록 PC·용량을 조회합니다. 마지막 줄은 `✅ status 완료 · 로그 <경로>`입니다. [crond는 별도 상태 명령](../operations/server.md#반영-뒤-빠른-확인)을 사용합니다. |
+| `uedt-server rollback` | `--version`으로 반영 기록을 지정할 수 있습니다. 확인 문구를 입력하면 복구하고 `✅ rollback 완료 · 로그 <경로>`를 출력합니다. |
+| `uedt-server init` | `extract`(기본)는 `--code` 또는 `--sha256`으로 설치 번들과 설정을 준비합니다. `apply`와 `verify`는 `--version`을 사용해 대상 번들을 고를 수 있습니다. 마지막 줄은 각각 `✅ init 완료 · 로그 <경로>`, `✅ init apply 완료 · 로그 <경로>`, `✅ init verify 완료 · 로그 <경로>`입니다. |
+| `uedt-server enroll` | 등록 승인용 서버 콘솔을 엽니다. 정상 종료 시 `✅ enroll 완료`를 출력합니다. |
 | `uedt-server app start` | `--project`, `--version`, `--platform`, `--folder`, `--env`, `--channel`. 환경·채널 입력 질문은 없습니다. 기본은 `prod/stable`이고 Development 예시는 `--env dev --channel beta`입니다. |
-| `uedt-server app intake`, `app approve`, `app promote`, `app verify`, `app rollback`, `app status` | 현재 앱 접수 세션으로 처리합니다. 동작 생략 시 상태를 조회합니다. |
-| `uedt-server log clean` | `--keep`에 종류당 보관 개수 지정. 기본 20개이며 목록·용량 확인 후 승인합니다. |
-| `uedt-server help` | 전체 도움말을 표시합니다. `--help`로 옵션을 확인합니다. |
+| `uedt-server app intake`, `app approve`, `app promote`, `app verify`, `app rollback`, `app status` | 현재 세션에서 접수, 게시 승인, 권장판 지정, 검증, 권장판 원복, 상태 조회를 각각 수행합니다. `app`만 실행하면 상태를 조회합니다. 정상 마지막 줄은 `✅ app <동작> 완료 · 로그 <경로>`입니다. |
+| `uedt-server log clean` | `--keep`에 종류당 보관 개수를 지정합니다(기본 20). 승인 후 `✅ log clean 완료`와 삭제·보존 수를 출력합니다. 삭제 대상이 없거나 취소하면 해당 결과를 따로 표시합니다. |
 
 확인 코드는 승인 가이드에 적힌 16자리 또는 64자리 16진수입니다. 같은 폴더의 .sha256 파일은 전송이 잘 되었는지 확인하는 용도입니다. `--previous-config`는 승인된 별도 이전 설정을 지정해야 할 때 사용합니다.
 
 ## uedt-linux
 
-등록한 비root 계정에서 실행합니다. 공통 `--launcher`와 `--config`로 사용할 등록을 지정할 수 있습니다. [Linux 담당자 안내](../clients/linux.md)
+등록한 비root 계정에서 실행합니다. 다른 등록을 지정할 때는 공통 `--launcher`와 `--config`를 함께 사용합니다. `uedt-linux help disk status`처럼 하위 명령의 도움말도 볼 수 있습니다. [Linux 담당자 안내](../clients/linux.md)
 
 | 명령 | 적용 범위 |
 |---|---|
-| `uedt-linux setup` | 기본 런처·설정 경로를 선택해 저장합니다. 직접 지정 시 `--launcher`, `--config`를 같이 사용합니다. |
-| `uedt-linux enroll-finish` | 서버 승인 뒤 같은 등록을 마치고 온라인 확인을 진행합니다. |
-| `uedt-linux enroll-retry` | `--name`과 `--rejection`으로 서명 거절 결과를 검증하고 새 PC 이름으로 요청합니다. |
-| `uedt-linux update` | 이전 폴더 권한 검사, 런처 업데이트와 전환, 온라인 확인을 수행합니다. |
-| `uedt-linux status` | 기본·활성 버전, 설정과 온라인 연결을 봅니다. |
-| `uedt-linux run` | 설치·갱신과 실행. `--no-launch` 등을 런처의 `run` 명령에 전달합니다. |
-| `uedt-linux disk status` | 설치 앱 위치·버전·용량을 확인합니다. |
-| `uedt-linux location show`, `location set`, `location adopt` | 설치 경로 조회·변경·수동 배포 전환. 인수는 런처의 `install-location`으로 전달합니다. |
-| `uedt-linux adopt` | 절대 경로와 `--layout simple\|versioned`, `--confirm-stopped`, `--apply`. |
-| `uedt-linux uninstall` | `--plan`, `--remove-apps`, `--remove-support-logs`, `--confirmation`. 화면에서 계획 확인 후 '제거'를 입력합니다. |
-| `uedt-linux log clean` | 오래된 로그를 조회하고 승인 후 정리합니다. |
-| `uedt-linux help` | 적용 가능한 주요 명령을 조회합니다. |
+| `uedt-linux setup` | 기본 런처와 설정을 선택해 저장합니다. `저장 완료`에 두 경로가 표시됩니다. |
+| `uedt-linux enroll-finish` | 서버 승인 뒤 같은 등록을 마치고 `등록 완료 · 온라인 점검 통과`를 표시합니다. |
+| `uedt-linux enroll-retry` | `--name`과 `--rejection`으로 서명 거절 결과를 검증해 새 요청을 만듭니다. 마지막 줄에 새 `.enroll.json` 전달과 승인 후 실행할 명령을 안내합니다. |
+| `uedt-linux update` | 이전 권한 확인, 런처 갱신·전환, 온라인 점검을 수행합니다. 마지막 줄은 `OK active=… doctor=ok`이며 로그가 있으면 `log=…`가 붙습니다. |
+| `uedt-linux status` | 기본·활성 버전, 설정과 온라인 연결을 조회합니다. 로그 폴더 또는 지원 ID를 표시합니다. |
+| `uedt-linux run` | 앱을 설치·갱신하고 실행합니다. `--no-launch`로 준비만 할 수 있으며, `--` 뒤는 런처에 그대로 전달합니다. 정상 결과는 `OK`와 시작 확인 또는 실행 생략 안내입니다. |
+| `uedt-linux disk status` | 설치 앱 위치·버전·용량을 조회합니다. 마지막 줄은 `합계 <용량>`입니다. |
+| `uedt-linux location show`, `location set` | 설치 위치를 조회·변경합니다. 조회는 선택한 배포 경로를 표시하고 `--output` 사용 시 저장한 파일을 표시합니다. 변경하면 저장했거나 현재와 같은 폴더라는 결과가 나옵니다. |
+| `uedt-linux location adopt`, `uedt-linux adopt` | 두 형식 모두 수동 배포 폴더를 넘겨받습니다. 절대 경로, `--layout simple\|versioned`, `--confirm-stopped`, `--apply`를 사용합니다. 완료 시 `OK path=… version=…`가 표시됩니다. |
+| `uedt-linux uninstall` | 계획에서 확인 값을 표시합니다. 계획을 확인한 뒤 `제거`를 입력하거나 `--confirmation`에 확인 값을 지정합니다. 결과에는 제거 기록과 등록·명령 파일의 삭제 또는 보존 여부가 나옵니다. |
+| `uedt-linux log clean` | 오래된 로그를 확인 후 지웁니다. `--keep`의 기본값은 20입니다. 마지막 줄은 `OK removed=… freed=… kept=… skipped=… log=…`입니다. |
 
 런처의 `install-cli [--launcher <기본 런처>] [--config <등록 설정>]`는 `~/bin`에 `uedt-linux`를 설치합니다. `export PATH="$HOME/bin:$PATH"`로 현재 터미널에 반영합니다. 새 로그인에서도 필요하면 셸 시작 파일에서 같은 값을 설정합니다.
 

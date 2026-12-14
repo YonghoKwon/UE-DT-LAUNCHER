@@ -70,7 +70,7 @@ uedt-linux location show
 
 `status`는 기본·활성 런처와 온라인 점검 결과, `disk status`는 설치된 앱의 확인된 경로와 용량을 표시합니다. 트랙별 허용 목록이 필요하면 현재 설정으로 `UeDtLauncher list --config`를 사용합니다.
 
-- **정상 결과** — `status`에 기본·활성 런처와 온라인 결과가 나오고 `disk status`에 설치 경로와 용량이 나옵니다.
+- **정상 결과** — `status`에 기본·활성 런처와 온라인 결과가 나오며 마지막에 로그 폴더 또는 지원 ID가 표시됩니다. `disk status`는 설치 경로와 용량을 조회하고 `합계 <용량>`을 표시합니다.
 - **안 되면** — 권장판이 미지정이거나 결과가 비어 있으면 서버 운영자에게 승인된 트랙과 권장판을 확인합니다.
 
 ## 설치 위치 변경
@@ -122,6 +122,10 @@ uedt-linux adopt "$destination" --layout simple --confirm-stopped
 - **정상 결과** — `OK`에 표시된 설치 경로와 버전이 계획과 일치합니다.
 - **안 되면** — `FAIL`이나 `RECOVERED`가 나오면 작업 저널과 원래 설정을 보존한 뒤 `uedt-linux location show`에서 현재 경로를 확인합니다.
 
+## 짧은 명령 도움말
+
+`uedt-linux -help`에서 자주 쓰는 `update`, `status`, `run`과 전체 목록을 봅니다. `help`, `--help`, `-help`, `-h`, `-?`를 사용할 수 있습니다. `uedt-linux help update`와 `uedt-linux update --help`는 같은 도움말을 표시합니다. `uedt-linux help disk status`처럼 하위 명령도 지정할 수 있습니다. `uedt-linux run --` 뒤의 인수는 런처에 전달됩니다.
+
 ## 런처 업데이트
 
 1. 1.2.0 이상에서 1.2.3으로 바로 갱신할 수 있습니다. 아직 짧은 명령이 없으면 [회사 반영 가이드](../operations/company-update-guide.md)의 최초 한 번만 쓰는 Linux 시작 절차를 사용합니다. 준비 폴더가 그룹 쓰기 가능 모드 `0775`이면 기존 런처가 거부할 수 있습니다. `stat -c '%a %U %n' -- "$HOME/uedt-launcher/staging"`처럼 오류에 나온 경로의 모드와 소유자를 먼저 확인하고, 가이드의 권한 오류용 블록을 사용합니다.
@@ -135,7 +139,7 @@ uedt-linux adopt "$destination" --layout simple --confirm-stopped
   <img width="900" src="../diagrams/launcher-update-light.png" alt="새 런처는 별도 슬롯에서 시작 확인을 거쳐 활성화되고 실패하면 직전 정상판으로 돌아갑니다.">
 </picture>
 
-- **정상 결과** — `uedt-linux status`에서 승인된 활성 버전과 온라인 결과를 확인할 수 있습니다.
+- **정상 결과** — 마지막 줄에 `OK active=… doctor=ok`가 표시되며 로그가 있으면 `log=…`가 붙습니다. `uedt-linux status`에서 승인된 활성 버전과 온라인 결과를 다시 확인할 수 있습니다.
 - **안 되면** — 직전 정상 슬롯과 연결·디스크·경로를 확인한 뒤 같은 설정으로 업데이트를 다시 시도합니다. 최초 복구가 필요하면 운영자에게 승인된 설치 자산과 방법을 요청합니다.
 
 ## 제거와 로그 정리
