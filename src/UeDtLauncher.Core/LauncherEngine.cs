@@ -1318,12 +1318,15 @@ public sealed partial class LauncherEngine : IDisposable
         {
             LinuxFileAccess.CreatePrivateDirectory(directory);
             var temp = backupPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var sourceExecutable = (File.GetUnixFileMode(source) & UnixFileMode.UserExecute) != 0;
+            var backupMode = UnixFileMode.UserRead | UnixFileMode.UserWrite |
+                (sourceExecutable ? UnixFileMode.UserExecute : UnixFileMode.None);
             try
             {
                 var options = new FileStreamOptions
                 {
                     Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
-                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                    UnixCreateMode = backupMode
                 };
                 using (var input = File.OpenRead(source))
                 using (var output = new FileStream(temp, options))

@@ -541,6 +541,47 @@ internal static partial class LogFileCleanup
     }
 
     [SupportedOSPlatform("linux")]
+    internal static void EnsureLinuxBinDirectory(string home, string binDir)
+    {
+        using var homeHandle = OpenLinuxDirectory(home, rejectMountedLeaf: false);
+        var uid = geteuid();
+        var homeDevice = LinuxFileAccess.Inspect(homeHandle).Device;
+        var homeMount = LinuxMountId(homeHandle);
+        var relative = Path.GetRelativePath(Path.GetFullPath(home), Path.GetFullPath(binDir));
+        if (relative != "bin")
+            throw new BoundaryException("명령 폴더가 홈의 bin 경로가 아닙니다: " + binDir);
+        SafeFileHandle binHandle;
+        try { binHandle = OpenAt(homeHandle, "bin", DirectoryOnly); }
+        catch (FileNotFoundException)
+        {
+            try { LinuxFileAccess.CreateDirectory(homeHandle, "bin", 0x1c0); }
+            catch (IOException) { }
+            binHandle = OpenAt(homeHandle, "bin", DirectoryOnly);
+        }
+        using (binHandle)
+        {
+            var info = LinuxFileAccess.Inspect(binHandle);
+            if (info.Device != homeDevice || LinuxMountId(binHandle) != homeMount)
+                throw new BoundaryException("명령 폴더가 별도 마운트라 사용할 수 없습니다: " + binDir);
+            if (info.Uid != uid)
+            {
+                var modeText = Convert.ToString(info.Mode & 0xfff, 8).PadLeft(4, '0');
+                throw new BoundaryException($"현재 계정이 소유하지 않은 명령 폴더입니다: {binDir} (현재 {modeText}, 소유자 UID {info.Uid}) · 관리자에게 소유자와 권한 확인을 요청하세요.");
+            }
+            // Owned ~/bin with 0775 (group-writable under umask 0002) is allowed without modifying its mode.
+            // World-writable (o+w) ~/bin is rejected.
+            if ((info.Mode & 0x02) != 0)
+            {
+                var modeText = Convert.ToString(info.Mode & 0xfff, 8).PadLeft(4, '0');
+                var quoted = "'" + binDir.Replace("'", "'\"'\"'") + "'";
+                throw new BoundaryException($"모든 사용자에게 쓰기가 열린 명령 폴더입니다: {binDir} (현재 {modeText}) · chmod o-w -- {quoted}");
+            }
+            if (!LinuxFileAccess.CanWriteDirectory(LinuxFileAccess.DirectoryHandlePath(binHandle)))
+                throw new BoundaryException("명령 폴더에 쓸 수 없습니다: " + binDir);
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
     internal static void VerifyLinuxReceiptFile(string path, bool allowMountedParent)
     {
         var parentPath = Path.GetDirectoryName(path)!;

@@ -248,9 +248,17 @@ def lock_installation(install, create=True, config=None):
 def retained_installation(install, config, existing):
     """A completed local removal can leave app data alongside the next executable."""
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    try:
+        home_dev = home.lstat().st_dev
+    except OSError:
+        return False
     receipt_dirs = [home / ".uedt-uninstall", home]
     for receipt_dir in receipt_dirs:
-        if not receipt_dir.is_dir() or receipt_dir.is_symlink():
+        try:
+            st = receipt_dir.lstat()
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_dev != home_dev:
             continue
         for path in receipt_dir.glob("uedt-uninstall-*.json"):
             try:
@@ -374,46 +382,64 @@ def awaiting_approval(path, previous):
     return False
 
 
-def auto_secure_owned_dir(path):
-    """Strip group/other write bits from an owned, non-symlink directory (never $HOME or /)."""
+def ancestors_are_safe_no_symlinks(path, allow_writable_ancestors=()):
+    """Verify every ancestor strictly above path has no symlinks and safe ownership/modes."""
+    if not path.is_absolute() or ".." in path.parts or portable["inside_launcher_slot"](path):
+        return False
+    uid = os.geteuid()
+    for item in reversed(path.parents):
+        try:
+            info = item.lstat()
+        except OSError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            return False
+        if info.st_uid not in (0, uid):
+            return False
+        sticky_root = (info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX))
+        if (info.st_mode & 0o022) and not sticky_root and item not in allow_writable_ancestors:
+            return False
+    return True
+
+
+def auto_secure_owned_dir(path, allow_writable_ancestors=()):
+    """Strip group/other write bits from an owned, non-symlink directory AFTER verifying all ancestors."""
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
     if path in (Path("/"), home) or not os.path.lexists(str(path)):
-        return
+        return None
+    if not ancestors_are_safe_no_symlinks(path, allow_writable_ancestors=allow_writable_ancestors):
+        return None
     try:
         info = path.lstat()
     except OSError:
-        return
+        return None
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        return
-    if info.st_uid != os.geteuid() or not (info.st_mode & 0o022):
-        return
+        return None
+    if info.st_uid != os.geteuid():
+        return None
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
     try:
         bound = os.fstat(fd)
         if bound.st_uid != os.geteuid() or not stat.S_ISDIR(bound.st_mode):
-            return
+            os.close(fd)
+            return None
         old_mode = stat.S_IMODE(bound.st_mode)
         new_mode = old_mode & ~0o022
         if new_mode != old_mode:
             os.fchmod(fd, new_mode)
             message("권한 정리 · {} ({:04o} → {:04o})".format(path, old_mode, new_mode))
-    finally:
+        return fd
+    except OSError:
         os.close(fd)
+        return None
 
 
-def auto_secure_owned_file(path):
-    """Strip group/other write bits from an owned, single-link, non-symlink regular file."""
-    if not os.path.lexists(str(path)):
-        return
+def auto_secure_owned_file_at(dir_fd, dir_path, name):
+    """Strip group/other write bits from an owned, single-link, non-symlink regular file pinned to dir_fd."""
     try:
-        info = path.lstat()
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     except OSError:
         return
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        return
-    if info.st_uid != os.geteuid() or not (info.st_mode & 0o022):
-        return
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         bound = os.fstat(fd)
         if bound.st_uid != os.geteuid() or not stat.S_ISREG(bound.st_mode) or bound.st_nlink != 1:
@@ -422,9 +448,44 @@ def auto_secure_owned_file(path):
         new_mode = old_mode & ~0o022
         if new_mode != old_mode:
             os.fchmod(fd, new_mode)
-            message("권한 정리 · {} ({:04o} → {:04o})".format(path, old_mode, new_mode))
+            message("권한 정리 · {} ({:04o} → {:04o})".format(dir_path / name, old_mode, new_mode))
     finally:
         os.close(fd)
+
+
+def auto_secure_upload_and_data(upload, data_home):
+    """Safely clean owned 0775/0664 only after validating ancestors, non-symlink paths, and upload role."""
+    home_dir = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    if data_home.parent == home_dir / ".local":
+        local_fd = auto_secure_owned_dir(data_home.parent)
+        if local_fd is not None:
+            os.close(local_fd)
+        data_fd = auto_secure_owned_dir(data_home, allow_writable_ancestors=(data_home.parent,))
+        if data_fd is not None:
+            os.close(data_fd)
+    else:
+        data_fd = auto_secure_owned_dir(data_home)
+        if data_fd is not None:
+            os.close(data_fd)
+
+    # Verify upload directory ancestors & presence of enrollment inputs before touching permissions
+    if not ancestors_are_safe_no_symlinks(upload):
+        return
+    try:
+        up_info = upload.lstat()
+    except OSError:
+        return
+    if stat.S_ISLNK(up_info.st_mode) or not stat.S_ISDIR(up_info.st_mode):
+        return
+    if not (os.path.lexists(str(upload / PROFILE)) or os.path.lexists(str(upload / ZIP_ARCHIVE))):
+        return
+    up_fd = auto_secure_owned_dir(upload)
+    if up_fd is not None:
+        try:
+            auto_secure_owned_file_at(up_fd, upload, PROFILE)
+            auto_secure_owned_file_at(up_fd, upload, ZIP_ARCHIVE)
+        finally:
+            os.close(up_fd)
 
 
 def setup(archive_dir, upload, install, config, request, name, rejection=None):
@@ -453,13 +514,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             upload == install or install in upload.parents or upload in install.parents):
         raise InstallError("반입, 설치, 설정과 등록 요청을 위한 별도 경로를 확인하세요.")
     if rejection is None:
-        home_dir = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-        if data_home.parent == home_dir / ".local":
-            auto_secure_owned_dir(data_home.parent)
-        auto_secure_owned_dir(data_home)
-        auto_secure_owned_dir(upload)
-        auto_secure_owned_file(upload / PROFILE)
-        auto_secure_owned_file(upload / ZIP_ARCHIVE)
+        auto_secure_upload_and_data(upload, data_home)
     issues = []
     seen_paths = set()
     seen_targets = set()
@@ -512,10 +567,17 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
                 [str(launcher), "install-cli", "--help"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
             if probe.returncode == 0 and b"install-cli" in probe.stdout:
-                rc = invoke("install-cli", launcher,
-                            ["install-cli", "--launcher", str(launcher), "--config", str(config)])
-                if rc:
-                    return rc
+                cli_res = subprocess.run(
+                    [str(launcher), "install-cli", "--launcher", str(launcher), "--config", str(config)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                cli_out = cli_res.stdout.decode("utf-8", errors="replace").strip()
+                cli_err = cli_res.stderr.decode("utf-8", errors="replace").strip()
+                if cli_res.returncode == 0:
+                    if cli_out:
+                        message(cli_out)
+                else:
+                    detail = cli_err or cli_out or "rc={}".format(cli_res.returncode)
+                    message("안내 · ~/bin/uedt-linux 설치를 건너뛰었습니다(런처 설치와 등록은 계속됩니다): " + detail, sys.stderr)
 
         directory_path(request)
         if request.exists():

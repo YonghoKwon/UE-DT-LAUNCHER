@@ -52,10 +52,115 @@ public sealed class LinuxCliAndPermissionTests
             Assert.Equal(0, updateExit);
             Assert.Equal(Encoding.UTF8.GetString(Program.ReadEmbeddedLinuxCliScript()), File.ReadAllText(target));
             AssertPrivateExecFile(target);
+
+            // 3. Owned ~/bin with 0775 (umask 0002) succeeds without modifying ~/bin mode
+            File.SetUnixFileMode(binDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            var exit775 = Program.InstallLinuxCli(null, null, homeOverride: home, autoInstall: true);
+            Assert.Equal(0, exit775);
+            Assert.Equal(0x1fdu, (uint)File.GetUnixFileMode(binDir) & 0x1ff); // still 0775
+
+            // 4. World-writable ~/bin (0777) is rejected
+            File.SetUnixFileMode(binDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
+            Assert.Throws<LogFileCleanup.BoundaryException>(() =>
+            {
+                if (OperatingSystem.IsLinux())
+                    Program.InstallLinuxCli(null, null, homeOverride: home, autoInstall: false);
+            });
+            File.SetUnixFileMode(binDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            // 5. Corrupted install.json is preserved (never overwritten with empty list)
+            var stateDir = Path.Combine(home, ".uedt-linux");
+            Directory.CreateDirectory(stateDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var stateFile = Path.Combine(stateDir, "install.json");
+            File.WriteAllText(stateFile, "{corrupt-json");
+            File.SetUnixFileMode(stateFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            Assert.Throws<LogFileCleanup.BoundaryException>(() =>
+            {
+                if (OperatingSystem.IsLinux())
+                    Program.InstallLinuxCli("/tmp/fake/UeDtLauncher", "/tmp/fake/launcher.config.json", homeOverride: home, autoInstall: false);
+            });
+            Assert.Equal("{corrupt-json", File.ReadAllText(stateFile));
+
+            // 6. Auto-install preserves user's chosen active registration index
+            File.WriteAllText(stateFile,
+                "{\"schema\":1,\"active\":0,\"installations\":[{\"launcher\":\"/tmp/a/UeDtLauncher\",\"config\":\"/tmp/a/launcher.config.json\"},{\"launcher\":\"/tmp/b/UeDtLauncher\",\"config\":\"/tmp/b/launcher.config.json\"}]}");
+            File.SetUnixFileMode(stateFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var autoKeep = Program.InstallLinuxCli("/tmp/b/UeDtLauncher", "/tmp/b/launcher.config.json", homeOverride: home, autoInstall: true);
+            Assert.Equal(0, autoKeep);
+            Assert.Contains("\"active\": 0", File.ReadAllText(stateFile));
         }
         finally
         {
             if (Directory.Exists(home)) Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LinuxPortableRestore_PreservesAndExecutesRestoredExecutable()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        var temp = Path.Combine(Path.GetTempPath(), "uedt-restore-exec-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var installDir = Path.Combine(temp, "app");
+            var stateDir = Path.Combine(temp, "state");
+            var backupBase = Path.Combine(temp, "backups");
+            Directory.CreateDirectory(installDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.CreateDirectory(stateDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            var backupRoot = BackupManager.CreateBackupRoot(backupBase);
+            var backedUpScript = Path.Combine(backupRoot, "run-app.sh");
+            await File.WriteAllTextAsync(backedUpScript, "#!/bin/sh\necho RESTORED_EXEC_OK\n");
+            // Simulate private backup (0600 without exec bit) + manifest marking Executable=true
+            File.SetUnixFileMode(backedUpScript, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var manifestPath = Path.Combine(stateDir, "installed-manifest.json");
+            var manifest = new LauncherManifest
+            {
+                Version = "1.0.0",
+                EntryPoint = "run-app.sh",
+                Files = [new ManifestFile { Path = "run-app.sh", Size = new FileInfo(backedUpScript).Length, Sha256 = "0".PadLeft(64, '0'), Executable = true }]
+            };
+            await JsonFiles.WritePrivateAsync(manifestPath, manifest);
+            var statePath = Path.Combine(stateDir, "install-state.json");
+            await File.WriteAllTextAsync(statePath, "{}");
+            await BackupManager.WriteBackupMetadataAsync(backupRoot, new BackupInfo { PreviousVersion = "1.0.0", NewVersion = "2.0.0" },
+                manifestPath, statePath, includeInventoryDigest: false);
+
+            var cfg = new LauncherConfig
+            {
+                DeploymentMode = "portable",
+                InstallDir = installDir,
+                StateRootDir = stateDir,
+                BackupDir = backupBase,
+            };
+            using var lease = InstallationMutationLease.Acquire(cfg);
+            await BackupManager.RestoreUnderLeaseAsync(backupRoot, cfg, lease);
+
+            var restored = Path.Combine(installDir, "run-app.sh");
+            Assert.True(File.Exists(restored));
+            Assert.True((File.GetUnixFileMode(restored) & UnixFileMode.UserExecute) != 0);
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = restored,
+                RedirectStandardOutput = true,
+                UseShellExecute = false
+            })!;
+            var output = (await proc.StandardOutput.ReadToEndAsync()).Trim();
+            await proc.WaitForExitAsync();
+            Assert.Equal(0, proc.ExitCode);
+            Assert.Equal("RESTORED_EXEC_OK", output);
+        }
+        finally
+        {
+            if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true);
         }
     }
 

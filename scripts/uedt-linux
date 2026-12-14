@@ -258,29 +258,49 @@ def load_saved_state():
     active = data.get("active", 0)
     if not isinstance(active, int) or active < 0 or active >= len(valid):
         active = 0
-    return {"schema": SCHEMA_VERSION, "active": active, "installations": valid}
+    wrapper_sha = data.get("wrapperSha256")
+    if not isinstance(wrapper_sha, str) or not DIGEST_RE.fullmatch(wrapper_sha):
+        wrapper_sha = None
+    return {"schema": SCHEMA_VERSION, "active": active, "installations": valid, "wrapperSha256": wrapper_sha}
 
 
-def save_state(installations, active_index=0):
+def save_state(installations, active_index=0, wrapper_sha256=None):
+    if wrapper_sha256 is None:
+        try:
+            prior = load_saved_state()
+            if prior:
+                wrapper_sha256 = prior.get("wrapperSha256")
+        except CliError:
+            pass
+    target_key = None
+    if installations and 0 <= active_index < len(installations):
+        chosen = installations[active_index]
+        target_key = (os.path.normpath(chosen["launcher"]), os.path.normpath(chosen["config"]))
     deduped = []
     seen = set()
-    new_active = 0
-    for idx, item in enumerate(installations):
+    for item in installations:
         key = (os.path.normpath(item["launcher"]), os.path.normpath(item["config"]))
         if key in seen:
             continue
         seen.add(key)
-        if idx == active_index:
-            new_active = len(deduped)
         entry = {"launcher": key[0], "config": key[1]}
         if item.get("installDir"):
             entry["installDir"] = os.path.normpath(item["installDir"])
         deduped.append(entry)
-    write_private_json(state_file(), {
+    new_active = 0
+    if target_key is not None:
+        for idx, item in enumerate(deduped):
+            if (item["launcher"], item["config"]) == target_key:
+                new_active = idx
+                break
+    payload = {
         "schema": SCHEMA_VERSION,
         "active": new_active,
         "installations": deduped,
-    })
+    }
+    if wrapper_sha256:
+        payload["wrapperSha256"] = wrapper_sha256
+    write_private_json(state_file(), payload)
     return deduped, new_active
 
 
@@ -290,9 +310,33 @@ def standard_candidate_dirs():
         home / "uedt-launcher",
         home / ".local" / "share" / "ue-dt-launcher",
         home / "ue-dt-launcher",
-        Path("/dt/uedt"),
-        Path("/dt/uedt-launcher"),
     ]
+
+
+def read_legacy_values():
+    """Read ~/uedt-linux-values.json in the real 1.2.0~1.2.2 guide format (or flat fallback)."""
+    legacy = legacy_values_file()
+    if not os.path.lexists(str(legacy)):
+        return None
+    values = read_safe_json(legacy)
+    current_user = pwd.getpwuid(os.geteuid()).pw_name
+    if "schemaVersion" in values:
+        if values.get("schemaVersion") != 1:
+            return None
+        linux = values.get("linux")
+        if not isinstance(linux, dict):
+            return None
+        account = linux.get("account")
+        if account is not None and account != current_user:
+            return None
+        lp = linux.get("launcher")
+        cp = linux.get("config")
+    else:
+        lp = values.get("launcher")
+        cp = values.get("config")
+    if isinstance(lp, str) and isinstance(cp, str) and lp.startswith("/") and cp.startswith("/"):
+        return lp, cp
+    return None
 
 
 def is_safe_existing_pair(launcher, config, allow_missing_config=False):
@@ -330,18 +374,15 @@ def discover_candidates(allow_missing_config=False):
             if os.path.lexists(str(lp)) and (os.path.lexists(str(cp)) or (allow_missing_config and os.path.lexists(str(lp.parent / ENROLLMENT_STATE)))):
                 add(lp, cp, "saved")
 
-    # 2. Legacy ~/uedt-linux-values.json
-    legacy = legacy_values_file()
-    if os.path.lexists(str(legacy)):
-        try:
-            values = read_safe_json(legacy)
-            lp = values.get("launcher")
-            cp = values.get("config")
-            if isinstance(lp, str) and isinstance(cp, str) and lp.startswith("/") and cp.startswith("/"):
-                if os.path.lexists(lp) and (os.path.lexists(cp) or allow_missing_config):
-                    add(lp, cp, "legacy-values")
-        except CliError:
-            pass
+    # 2. Legacy ~/uedt-linux-values.json (real 1.2.0~1.2.2 guide format)
+    try:
+        pair = read_legacy_values()
+        if pair is not None:
+            lp, cp = pair
+            if os.path.lexists(lp) and (os.path.lexists(cp) or allow_missing_config):
+                add(lp, cp, "legacy-values")
+    except CliError:
+        pass
 
     # 3. Standard locations
     for folder in standard_candidate_dirs():
@@ -398,21 +439,18 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
             return str(lp), str(cp)
 
     # Check legacy ~/uedt-linux-values.json next
-    legacy = legacy_values_file()
-    if os.path.lexists(str(legacy)):
-        values = read_safe_json(legacy)
-        lp_s = values.get("launcher")
-        cp_s = values.get("config")
-        if isinstance(lp_s, str) and isinstance(cp_s, str) and lp_s.startswith("/") and cp_s.startswith("/"):
-            if os.path.lexists(lp_s) and (os.path.lexists(cp_s) or allow_missing_config):
-                check_regular_file(lp_s, require_exec=True)
-                check_regular_file(cp_s, allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
-                if save_if_single:
-                    try:
-                        save_state([{"launcher": lp_s, "config": cp_s}], 0)
-                    except CliError:
-                        pass
-                return lp_s, cp_s
+    pair = read_legacy_values()
+    if pair is not None:
+        lp_s, cp_s = pair
+        if os.path.lexists(lp_s) and (os.path.lexists(cp_s) or allow_missing_config):
+            check_regular_file(lp_s, require_exec=True)
+            check_regular_file(cp_s, allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
+            if save_if_single:
+                try:
+                    save_state([{"launcher": lp_s, "config": cp_s}], 0)
+                except CliError:
+                    pass
+            return lp_s, cp_s
 
     # Standard locations
     candidates = discover_candidates(allow_missing_config=allow_missing_config)
@@ -766,11 +804,15 @@ def cmd_update(argv):
             return chk.returncode
         # Refresh ~/bin/uedt-linux from active launcher if it supports install-cli
         if supports_subcommand(active, "install-cli", "install-cli"):
-            subprocess.run(
+            ref = subprocess.run(
                 [active, "install-cli", "--launcher", launcher, "--config", config],
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
+            if ref.returncode != 0:
+                ref_msg = (ref.stderr.decode("utf-8", errors="replace").strip() or
+                           ref.stdout.decode("utf-8", errors="replace").strip())
+                eprint("안내 · 짧은 명령 갱신을 건너뛰었습니다 ({}): {}".format(wrapper_path(), ref_msg))
         oprint(out)
         return 0
 
@@ -786,11 +828,15 @@ def cmd_update(argv):
             eprint(err)
         raise CliError("온라인 점검에 실패했습니다 (rc={}).".format(doc.returncode), doc.returncode)
     if supports_subcommand(active, "install-cli", "install-cli"):
-        subprocess.run(
+        ref = subprocess.run(
             [active, "install-cli", "--launcher", launcher, "--config", config],
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        if ref.returncode != 0:
+            ref_msg = (ref.stderr.decode("utf-8", errors="replace").strip() or
+                       ref.stdout.decode("utf-8", errors="replace").strip())
+            eprint("안내 · 짧은 명령 갱신을 건너뛰었습니다 ({}): {}".format(wrapper_path(), ref_msg))
     oprint("OK active={} doctor=ok".format(ver))
     return 0
 
@@ -799,7 +845,7 @@ def cmd_status(argv):
     launcher_arg, config_arg, extra = parse_common_flags(argv)
     if extra:
         raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
-    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    launcher, config = resolve_target(launcher_arg, config_arg)
     base_info = read_build_info(launcher) or {}
     active, is_slot = resolve_active_launcher(launcher, config, require_slot=False)
     active_info = read_build_info(active) if is_slot else base_info
@@ -817,7 +863,7 @@ def cmd_disk_status(argv):
     launcher_arg, config_arg, extra = parse_common_flags(argv)
     if extra:
         raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
-    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    launcher, config = resolve_target(launcher_arg, config_arg)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     if not supports_subcommand(active, "installed-apps", "installed-apps"):
         info = read_build_info(active) or {}
@@ -830,7 +876,7 @@ def cmd_disk_status(argv):
 
 def cmd_location(argv):
     launcher_arg, config_arg, rest = parse_common_flags(argv)
-    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    launcher, config = resolve_target(launcher_arg, config_arg)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     if not rest:
         rest = ["show"]
@@ -842,7 +888,7 @@ def cmd_adopt(argv):
     launcher_arg, config_arg, rest = parse_common_flags(argv)
     if not rest:
         raise CliError("사용법: uedt-linux adopt <절대 경로> [--layout simple|versioned] [--confirm-stopped] [--apply]", 2)
-    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    launcher, config = resolve_target(launcher_arg, config_arg)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     res = subprocess.run([active, "install-location", "adopt", *rest, "--config", config])
     return res.returncode
@@ -850,14 +896,14 @@ def cmd_adopt(argv):
 
 def cmd_run(argv):
     launcher_arg, config_arg, rest = parse_common_flags(argv)
-    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    launcher, config = resolve_target(launcher_arg, config_arg)
     res = subprocess.run([launcher, "run", "--config", config, *rest])
     return res.returncode
 
 
 def cmd_log_clean(argv):
     launcher_arg, config_arg, rest = parse_common_flags(argv)
-    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    launcher, config = resolve_target(launcher_arg, config_arg)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     if not supports_subcommand(active, "log", "log clean"):
         raise CliError("현재 런처는 로그 정리를 지원하지 않습니다. 먼저 'uedt-linux update'를 실행하세요.", 1)
@@ -884,25 +930,92 @@ def count_other_registrations(target_launcher, target_config):
     return others
 
 
-def remove_self_wrapper_and_config():
+def inspect_wrapper_for_removal(saved):
+    """Return (can_remove_wrapper, current_sha256) only when ~/bin/uedt-linux matches our published file."""
+    wp = wrapper_path()
+    expected_sha = saved.get("wrapperSha256") if isinstance(saved, dict) else None
+    if not os.path.lexists(str(wp)):
+        return False, "missing"
+    try:
+        info = wp.lstat()
+    except OSError:
+        return False, "unreadable"
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or
+            info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_size > 256 * 1024):
+        return False, "unmanaged"
+    try:
+        fd = os.open(str(wp), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            bound = os.fstat(fd)
+            if (not stat.S_ISREG(bound.st_mode) or bound.st_uid != os.geteuid() or
+                    bound.st_nlink != 1 or bound.st_size > 256 * 1024):
+                return False, "unmanaged"
+            with os.fdopen(fd, "rb") as stream:
+                fd = -1
+                data = stream.read(256 * 1024 + 1)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    except OSError:
+        return False, "unreadable"
+    if len(data) > 256 * 1024:
+        return False, "unmanaged"
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, digest
+    has_marker = ("# UE-DT-LAUNCHER-CLI-MANAGED" in text or
+                  '"""UE-DT Linux portable launcher short command (uedt-linux)."""' in text)
+    if not has_marker:
+        return False, digest
+    if expected_sha is None:
+        # Compare against currently executing script when no recorded wrapperSha256 exists
+        try:
+            self_path = Path(os.path.realpath(__file__))
+            if self_path == Path(os.path.realpath(str(wp))):
+                expected_sha = digest
+            else:
+                return False, digest
+        except OSError:
+            return False, digest
+    return (digest == expected_sha), digest
+
+
+def composite_confirmation(launcher_token, is_last, can_remove_wrapper, wrapper_sha):
+    if not launcher_token:
+        return None
+    material = "{}|{}|{}|{}".format(launcher_token, int(is_last), int(can_remove_wrapper), wrapper_sha)
+    suffix = hashlib.sha256(material.encode("utf-8")).hexdigest()[:12]
+    return "{}-{}".format(launcher_token, suffix)
+
+
+def remove_self_wrapper_and_config(expected_wrapper_sha, can_remove_wrapper, can_remove_state):
     cfg_file = state_file()
     cfg_dir = state_dir()
-    if os.path.lexists(str(cfg_file)):
-        info = cfg_file.lstat()
-        if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1:
-            os.unlink(str(cfg_file))
-    if os.path.lexists(str(cfg_dir)) and cfg_dir.is_dir() and not cfg_dir.is_symlink():
+    if can_remove_state and os.path.lexists(str(cfg_file)):
+        try:
+            saved_check = load_saved_state()
+            if saved_check is not None:
+                info = cfg_file.lstat()
+                if (not stat.S_ISLNK(info.st_mode) and stat.S_ISREG(info.st_mode) and
+                        info.st_uid == os.geteuid() and info.st_nlink == 1):
+                    os.unlink(str(cfg_file))
+        except (CliError, OSError):
+            pass
+    if can_remove_state and os.path.lexists(str(cfg_dir)) and cfg_dir.is_dir() and not cfg_dir.is_symlink():
         try:
             cfg_dir.rmdir()
         except OSError:
             pass
     wp = wrapper_path()
-    if os.path.lexists(str(wp)):
-        info = wp.lstat()
-        if (not stat.S_ISLNK(info.st_mode) and stat.S_ISREG(info.st_mode) and
-                info.st_uid == os.geteuid() and info.st_nlink == 1):
+    if can_remove_wrapper and os.path.lexists(str(wp)):
+        ok, current_sha = inspect_wrapper_for_removal({"wrapperSha256": expected_wrapper_sha})
+        if ok and current_sha == expected_wrapper_sha:
             os.unlink(str(wp))
             oprint("지움 · {} · 마지막 등록 제거 후 짧은 명령 삭제".format(wp))
+        else:
+            oprint("남김 · {} · 명령 파일이 변경되어 보존했습니다.".format(wp))
 
 
 def cmd_uninstall(argv):
@@ -925,36 +1038,54 @@ def cmd_uninstall(argv):
         else:
             raise CliError("알 수 없는 옵션입니다: {}".format(tok), 2)
 
-    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    launcher, config = resolve_target(launcher_arg, config_arg)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     if not supports_subcommand(active, "uninstall", "uninstall [--plan]"):
         raise CliError("현재 런처는 제거 명령을 지원하지 않습니다. 먼저 'uedt-linux update'를 실행하세요.", 4)
 
+    saved_before = None
+    can_remove_state = False
+    try:
+        saved_before = load_saved_state()
+        can_remove_state = (saved_before is not None)
+    except CliError:
+        can_remove_state = False
+
     others = count_other_registrations(launcher, config)
     is_last = (len(others) == 0)
+    can_remove_wrapper, wrapper_sha = inspect_wrapper_for_removal(saved_before) if is_last else (False, "kept")
 
     plan_cmd = [active, "uninstall", "--plan", "--config", config, "--launcher", launcher, *forward_flags]
     plan_res = subprocess.run(plan_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     plan_out = plan_res.stdout.decode("utf-8", errors="replace")
     plan_err = plan_res.stderr.decode("utf-8", errors="replace")
-    if plan_out:
-        sys.stdout.write(plan_out)
+
+    launcher_token = None
+    filtered_lines = []
+    for line in plan_out.splitlines():
+        if line.startswith("확인 값 · "):
+            launcher_token = line.split("확인 값 · ", 1)[1].strip()
+        else:
+            filtered_lines.append(line)
+    bound_token = composite_confirmation(launcher_token, is_last, can_remove_wrapper, wrapper_sha)
+
+    if filtered_lines:
+        oprint("\n".join(filtered_lines))
     if plan_err:
         sys.stderr.write(plan_err)
     wp = wrapper_path()
     if is_last:
-        oprint("지움 · {} · 마지막 등록 제거 후 짧은 명령과 설정({}) 삭제".format(wp, state_file()))
+        if can_remove_wrapper:
+            oprint("지움 · {} · 마지막 등록 제거 후 짧은 명령과 설정({}) 삭제".format(wp, state_file()))
+        else:
+            oprint("남김 · {} · 도구가 설치한 원본과 다르거나 출처를 확인할 수 없어 보존합니다.".format(wp))
     else:
         oprint("남김 · {} · 다른 등록 {}개가 남아 있어 짧은 명령을 유지합니다.".format(wp, len(others)))
+    if bound_token:
+        oprint("확인 값 · {}".format(bound_token))
 
     if plan_res.returncode != 0 or plan_only:
         return plan_res.returncode
-
-    token = None
-    for line in plan_out.splitlines():
-        if line.startswith("확인 값 · "):
-            token = line.split("확인 값 · ", 1)[1].strip()
-            break
 
     if confirmation is None:
         if not sys.stdin.isatty():
@@ -967,18 +1098,18 @@ def cmd_uninstall(argv):
         if answer != "제거":
             eprint("취소했습니다.")
             return 130
-        confirmation = token
-    elif token and confirmation != token:
-        eprint("확인 값이 계획과 다릅니다. --plan으로 대상과 경로를 다시 확인하세요.")
+        confirmation = bound_token
+    elif bound_token and confirmation != bound_token:
+        eprint("확인 값이 계획과 다릅니다(등록 또는 명령 상태가 바뀌었을 수 있습니다). --plan으로 다시 확인하세요.")
         return 4
 
     exec_cmd = [active, "uninstall", "--config", config, "--launcher", launcher, *forward_flags]
-    if confirmation:
-        exec_cmd.extend(["--confirmation", confirmation])
+    if launcher_token:
+        exec_cmd.extend(["--confirmation", launcher_token])
     exec_res = subprocess.run(exec_cmd)
     if exec_res.returncode == 0:
         if is_last:
-            remove_self_wrapper_and_config()
+            remove_self_wrapper_and_config(wrapper_sha, can_remove_wrapper, can_remove_state)
         else:
             save_state(others, 0)
             oprint("남김 · {} (다른 등록 {}개 남음)".format(wp, len(others)))
@@ -1048,6 +1179,14 @@ def load_enrollment_context(launcher_arg, config_arg):
     return launcher, install_dir, state_path, state, req_dir, cfg_path, profile_path
 
 
+def file_stat_identity(path):
+    try:
+        st = Path(path).lstat()
+        return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def cmd_enroll_finish(argv):
     launcher_arg, config_arg, extra = parse_common_flags(argv)
     if extra:
@@ -1058,6 +1197,8 @@ def cmd_enroll_finish(argv):
         raise CliError("등록 세션 파일({})이 없습니다. 설치·요청 단계를 먼저 완료하세요.".format(session), 1)
 
     if not os.path.lexists(str(cfg_path)):
+        diag = cfg_path.with_name(cfg_path.name + ".doctor.json")
+        before_diag_id = file_stat_identity(diag)
         res = subprocess.run([
             launcher, "enroll", "finish",
             "--profile", str(profile_path),
@@ -1065,11 +1206,20 @@ def cmd_enroll_finish(argv):
             "--output", str(cfg_path),
         ])
         if res.returncode != 0 or not os.path.lexists(str(cfg_path)):
-            diag = cfg_path.with_name(cfg_path.name + ".doctor.json")
-            if os.path.lexists(str(diag)):
+            after_diag_id = file_stat_identity(diag)
+            if res.returncode == 1 and after_diag_id is not None and after_diag_id != before_diag_id:
                 try:
                     info = read_safe_json(diag)
-                    if info.get("confirmed") is False:
+                    checks = info.get("doctor", {}).get("checks", []) if isinstance(info.get("doctor"), dict) else []
+                    awaiting = (
+                        info.get("confirmed") is False
+                        and any(
+                            isinstance(c, dict) and c.get("name") == "catalog-online"
+                            and c.get("code") in ("authentication-failed", "access-denied")
+                            for c in checks
+                        )
+                    )
+                    if awaiting:
                         oprint("승인 대기 중입니다. 서버에서 승인한 뒤 'uedt-linux enroll-finish'를 다시 실행하세요.")
                         oprint("거절되었다면 'uedt-linux enroll-retry --name <새PC이름> --rejection <거절문구>'를 실행하세요.")
                         return 0
@@ -1080,7 +1230,7 @@ def cmd_enroll_finish(argv):
     doc = subprocess.run([launcher, "doctor", "--online", "--config", str(cfg_path)])
     if doc.returncode != 0:
         return doc.returncode
-    # Ensure install.json records the completed registration
+    # Ensure install.json records the completed registration and selects it
     saved = load_saved_state()
     items = list(saved["installations"]) if saved else []
     items.append({"launcher": launcher, "config": str(cfg_path), "installDir": str(install_dir)})
@@ -1122,22 +1272,61 @@ def cmd_enroll_retry(argv):
     if os.path.lexists(str(cfg_path)):
         raise CliError("이미 승인되어 사용 중인 등록입니다: {}".format(cfg_path), 1)
     session = req_dir / ENROLLMENT_SESSION
-    reset_res = subprocess.run(
-        [launcher, "enroll", "reset",
-         "--profile", str(profile_path),
-         "--session", str(session),
-         "--output", str(cfg_path),
-         "--rejection", rejection],
-        input=b"y\n",
+    reset_marker = req_dir / (ENROLLMENT_SESSION + ".verified-reset")
+    rejection_digest = hashlib.sha256(rejection.encode("utf-8")).hexdigest()
+    saved_name = state.get("pcName")
+    pending_reset = state.get("pendingReset")
+    last_rejection = state.get("lastRejectionSha256")
+    matching_pending = (
+        isinstance(pending_reset, dict)
+        and pending_reset.get("fromPcName") == saved_name
+        and pending_reset.get("toPcName") == new_name
+        and pending_reset.get("rejectionSha256") == rejection_digest
     )
-    if reset_res.returncode != 0:
-        return reset_res.returncode
+    already_reset = (
+        pending_reset is None
+        and saved_name == new_name
+        and last_rejection == rejection_digest
+    )
 
-    updated = dict(state)
-    updated["pcName"] = new_name
-    updated["lastRejectionSha256"] = hashlib.sha256(rejection.encode("utf-8")).hexdigest()
-    updated.pop("pendingReset", None)
-    write_private_json(state_path, updated)
+    if already_reset:
+        pass
+    elif matching_pending and not os.path.lexists(str(session)) and not os.path.lexists(str(reset_marker)):
+        updated = dict(state)
+        updated["pcName"] = new_name
+        updated["lastRejectionSha256"] = rejection_digest
+        updated.pop("pendingReset", None)
+        write_private_json(state_path, updated)
+    else:
+        if not os.path.lexists(str(session)) and not os.path.lexists(str(reset_marker)):
+            raise CliError("초기화할 기존 등록 세션이 없습니다. 설치·요청 상태를 확인하세요.", 1)
+        original_state = dict(state)
+        if not matching_pending:
+            in_progress = dict(state)
+            in_progress["pendingReset"] = {
+                "fromPcName": saved_name,
+                "toPcName": new_name,
+                "rejectionSha256": rejection_digest,
+            }
+            write_private_json(state_path, in_progress)
+        reset_res = subprocess.run(
+            [launcher, "enroll", "reset",
+             "--profile", str(profile_path),
+             "--session", str(session),
+             "--output", str(cfg_path),
+             "--rejection", rejection],
+            input=b"y\n",
+        )
+        if reset_res.returncode != 0:
+            if not matching_pending and (os.path.lexists(str(session)) or os.path.lexists(str(reset_marker))):
+                write_private_json(state_path, original_state)
+            return reset_res.returncode
+
+        updated = dict(state)
+        updated["pcName"] = new_name
+        updated["lastRejectionSha256"] = rejection_digest
+        updated.pop("pendingReset", None)
+        write_private_json(state_path, updated)
 
     prep = subprocess.run([
         launcher, "enroll", "prepare",

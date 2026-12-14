@@ -654,6 +654,8 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
         assert shlex.quote(str(f5_req_file)) in f5_visible and "0664" in f5_visible, f5_visible
         assert shlex.quote(str(f5_install)) in f5_visible and "0555" in f5_visible, f5_visible
         assert "chmod u+w -- " + shlex.quote(str(f5_install)) in f5_visible, f5_visible
+        assert f5_req_file.read_text(encoding="utf-8") == "{}"
+        assert stat.S_IMODE(f5_req_file.lstat().st_mode) == 0o664
     finally:
         f5_install.chmod(0o700)
         f5_upload.chmod(0o700)

@@ -452,17 +452,57 @@ public static class BackupManager
     private static void ApplyReleaseRestore(ReleaseRestorePlan plan, LauncherConfig config, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var executables = ReadManifestExecutables(plan.Manifest);
         foreach (var path in plan.Deletes)
         {
             File.Delete(path);
         }
         foreach (var (target, source) in plan.Copies)
         {
+            var relative = Path.GetRelativePath(config.InstallDir, target).Replace('\\', '/');
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(source, target, overwrite: true);
+            RestoreLinuxFileMode(source, target, executables.Contains(relative), config.IsManagedDeployment);
         }
         RestoreMetaFile(plan.Manifest, config.InstalledManifestPath);
         RestoreMetaFile(plan.State, config.InstallStatePath);
+    }
+
+    private static HashSet<string> ReadManifestExecutables(string manifestPath)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(manifestPath)) return set;
+        try
+        {
+            using var stream = File.OpenRead(manifestPath);
+            var manifest = JsonSerializer.Deserialize<LauncherManifest>(stream, JsonFiles.Options);
+            if (manifest is null) return set;
+            if (!string.IsNullOrWhiteSpace(manifest.EntryPoint))
+                set.Add(manifest.EntryPoint.Replace('\\', '/'));
+            if (manifest.Files is not null)
+                foreach (var file in manifest.Files)
+                    if (file is not null && file.Executable && !string.IsNullOrWhiteSpace(file.Path))
+                        set.Add(file.Path.Replace('\\', '/'));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        return set;
+    }
+
+    private static void RestoreLinuxFileMode(string backupSource, string restoredTarget, bool manifestExecutable, bool managed)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var sourceExecutable = (File.GetUnixFileMode(backupSource) & UnixFileMode.UserExecute) != 0;
+        if (manifestExecutable || sourceExecutable)
+        {
+            File.SetUnixFileMode(restoredTarget,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+        else if (!managed)
+        {
+            File.SetUnixFileMode(restoredTarget, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
     }
 
     internal static async Task RestoreUnderLeaseAsync(string backupRoot, LauncherConfig config, InstallationMutationLease lease, Action<string>? log = null, CancellationToken cancellationToken = default)
@@ -487,6 +527,7 @@ public static class BackupManager
             }
         }
 
+        var executables = ReadManifestExecutables(Path.Combine(metaDir, ManifestFileName));
         foreach (var backupFile in Directory.EnumerateFiles(backupRoot, "*", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -495,6 +536,7 @@ public static class BackupManager
             var target = SafePath.ResolveInside(installDir, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(backupFile, target, overwrite: true);
+            RestoreLinuxFileMode(backupFile, target, executables.Contains(relative.Replace('\\', '/')), config.IsManagedDeployment);
         }
 
         RestoreMetaFile(Path.Combine(metaDir, ManifestFileName), installedManifestPath);

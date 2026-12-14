@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -110,9 +111,10 @@ public static partial class Program
             return 1;
         }
         var scriptBytes = ReadEmbeddedLinuxCliScript();
+        var scriptSha256 = Convert.ToHexString(SHA256.HashData(scriptBytes)).ToLowerInvariant();
         var home = homeOverride ?? LinuxFileAccess.AccountHome();
         var binDir = Path.Combine(home, "bin");
-        LogFileCleanup.EnsureLinuxReceiptDirectory(home, binDir);
+        LogFileCleanup.EnsureLinuxBinDirectory(home, binDir);
 
         var target = Path.Combine(binDir, "uedt-linux");
         var unchanged = false;
@@ -162,7 +164,7 @@ public static partial class Program
             var resolvedLauncher = Path.GetFullPath(launcherArg ??
                 (slot is null ? running : Path.Combine(slot.Bootstrap, Path.GetFileName(running))));
             var resolvedConfig = Path.GetFullPath(configArg);
-            SaveLinuxCliRegistration(home, resolvedLauncher, resolvedConfig);
+            SaveLinuxCliRegistration(home, resolvedLauncher, resolvedConfig, scriptSha256, preserveActive: autoInstall);
         }
 
         if (!autoInstall || !unchanged)
@@ -212,25 +214,36 @@ public static partial class Program
     }
 
     private sealed record LinuxCliEntry(string Launcher, string Config, string? InstallDir = null);
-    private sealed record LinuxCliState(int Schema, int Active, List<LinuxCliEntry> Installations);
+    private sealed record LinuxCliState(int Schema, int Active, List<LinuxCliEntry> Installations, string? WrapperSha256 = null);
 
     [SupportedOSPlatform("linux")]
-    private static void SaveLinuxCliRegistration(string home, string launcher, string config)
+    private static void SaveLinuxCliRegistration(string home, string launcher, string config, string wrapperSha256, bool preserveActive)
     {
         var configDir = Path.Combine(home, ".uedt-linux");
         LogFileCleanup.EnsureLinuxReceiptDirectory(home, configDir);
         var statePath = Path.Combine(configDir, "install.json");
         var entries = new List<LinuxCliEntry>();
-        if (File.Exists(statePath))
+        int? existingActive = null;
+        if (PortableUninstallFiles.Attributes(statePath) is not null)
         {
+            using var input = LinuxFileAccess.OpenRegular(statePath, write: false, singleLink: true);
+            var info = LinuxFileAccess.Inspect(input.SafeFileHandle);
+            if (info.Uid != LinuxFileAccess.EffectiveUserId || (info.Mode & 0x12) != 0)
+                throw new LogFileCleanup.BoundaryException("기존 uedt-linux 설정 파일의 소유자 또는 권한을 확인하세요: " + statePath);
+            LinuxCliState? existing;
             try
             {
-                using var input = LinuxFileAccess.OpenRegularRead(statePath);
-                var existing = JsonSerializer.Deserialize<LinuxCliState>(input, JsonFiles.Options);
-                if (existing is { Schema: 1, Installations: not null })
-                    entries.AddRange(existing.Installations);
+                existing = JsonSerializer.Deserialize<LinuxCliState>(input, JsonFiles.Options);
             }
-            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+            catch (JsonException)
+            {
+                throw new LogFileCleanup.BoundaryException("기존 uedt-linux 설정 파일을 읽을 수 없어 보존했습니다: " + statePath);
+            }
+            if (existing is not { Schema: 1, Installations: not null })
+                throw new LogFileCleanup.BoundaryException("기존 uedt-linux 설정 파일 형식을 확인할 수 없어 보존했습니다: " + statePath);
+            entries.AddRange(existing.Installations);
+            if (existing.Active >= 0 && existing.Active < entries.Count)
+                existingActive = existing.Active;
         }
         var installDir = Path.GetDirectoryName(launcher);
         var idx = entries.FindIndex(e =>
@@ -245,6 +258,7 @@ public static partial class Program
             entries.Add(new(launcher, config, installDir));
             idx = entries.Count - 1;
         }
-        JsonFiles.WritePrivateAsync(statePath, new LinuxCliState(1, idx, entries), overwrite: true).GetAwaiter().GetResult();
+        var finalActive = preserveActive && existingActive.HasValue ? existingActive.Value : idx;
+        JsonFiles.WritePrivateAsync(statePath, new LinuxCliState(1, finalActive, entries, wrapperSha256), overwrite: true).GetAwaiter().GetResult();
     }
 }

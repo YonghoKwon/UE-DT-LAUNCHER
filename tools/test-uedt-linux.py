@@ -102,6 +102,71 @@ def test_linux_behavior():
         bad_dir.chmod(0o700)
         print("PASS unsafe 0775 parent reports exact path, mode, and chmod command")
 
+        # Blocker #2: Real 1.2.0~1.2.2 ~/uedt-linux-values.json schema + no /dt/uedt in standard_candidate_dirs
+        import importlib.machinery, importlib.util, pwd
+        loader = importlib.machinery.SourceFileLoader("uedt_linux_mod", str(SCRIPT))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        std_dirs = [str(p) for p in mod.standard_candidate_dirs()]
+        assert "/dt/uedt" not in std_dirs and "/dt/uedt-launcher" not in std_dirs, std_dirs
+
+        fake_home = root / "home-test"
+        fake_home.mkdir(mode=0o700)
+        mod.account_home = lambda: fake_home
+        nonstd = root / "비표준 폴더 with space"
+        nonstd.mkdir(mode=0o700)
+        ln_a = nonstd / "UeDtLauncher"
+        ln_a.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        ln_a.chmod(0o700)
+        cfg_a = nonstd / "launcher.config.json"
+        cfg_a.write_text("{}\n", encoding="utf-8")
+        cfg_a.chmod(0o600)
+        me = pwd.getpwuid(os.geteuid()).pw_name
+        val_file = fake_home / "uedt-linux-values.json"
+        val_file.write_text(json.dumps({
+            "schemaVersion": 1,
+            "linux": {"account": me, "launcher": str(ln_a), "config": str(cfg_a)}
+        }, ensure_ascii=False) + "\n", encoding="utf-8")
+        val_file.chmod(0o600)
+        assert mod.read_legacy_values() == (str(ln_a), str(cfg_a))
+        cands = mod.discover_candidates()
+        assert any(c["launcher"] == str(ln_a) and c["config"] == str(cfg_a) for c in cands), cands
+
+        # Blocker #3: save_state([A, B, B], active_index=2) must set active=1 (B), not 0 (A)
+        inst_b = root / "inst-b"
+        inst_b.mkdir(mode=0o700)
+        ln_b = inst_b / "UeDtLauncher"
+        ln_b.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        ln_b.chmod(0o700)
+        cfg_b = inst_b / "launcher.config.json"
+        cfg_b.write_text("{}\n", encoding="utf-8")
+        cfg_b.chmod(0o600)
+        items, active = mod.save_state([
+            {"launcher": str(ln_a), "config": str(cfg_a)},
+            {"launcher": str(ln_b), "config": str(cfg_b)},
+            {"launcher": str(ln_b), "config": str(cfg_b)},
+        ], 2, wrapper_sha256="a" * 64)
+        assert len(items) == 2 and active == 1, (items, active)
+        # Blocker #2: count_other_registrations sees A from uedt-linux-values.json even if only B is in install.json
+        mod.save_state([{"launcher": str(ln_b), "config": str(cfg_b)}], 0, wrapper_sha256="a" * 64)
+        others = mod.count_other_registrations(str(ln_b), str(cfg_b))
+        assert any(o["launcher"] == str(ln_a) for o in others), others
+
+        # Blocker #1: user-modified ~/bin/uedt-linux is NOT marked removable
+        bin_dir = fake_home / "bin"
+        bin_dir.mkdir(mode=0o700)
+        wp = bin_dir / "uedt-linux"
+        wp.write_text("#!/usr/bin/env python3\n# UE-DT-LAUNCHER-CLI-MANAGED\n# user edit\n", encoding="utf-8")
+        wp.chmod(0o700)
+        can_rm, _ = mod.inspect_wrapper_for_removal({"wrapperSha256": "b" * 64})
+        assert not can_rm, "Modified wrapper must not be removable"
+        # Composite confirmation changes if is_last flips
+        t_keep = mod.composite_confirmation("tok123", False, False, "kept")
+        t_del = mod.composite_confirmation("tok123", True, True, "b" * 64)
+        assert t_keep != t_del
+        print("PASS blockers #1, #2, #3 unit regressions")
+
 
 if __name__ == "__main__":
     test_syntax_and_py36_compat()
