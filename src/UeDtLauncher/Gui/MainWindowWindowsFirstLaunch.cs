@@ -126,9 +126,9 @@ public sealed partial class MainWindow
                 profiles.SelectedIndex = candidates.Length == 1 ? 0 : -1;
                 status.Text = candidates.Length switch
                 {
-                    0 => "위치를 확인했습니다. 관리자에게 등록 프로필을 받아 파일을 선택하세요.",
-                    1 => "위치를 확인했습니다. 승인받은 등록 프로필을 확인하고 계속하세요.",
-                    _ => "위치를 확인했습니다. 관리자가 지정한 등록 프로필을 선택하세요."
+                    0 => "위치를 확인했습니다. 관리자에게 받은 등록 프로필(company-enrollment.json)을 [프로필 파일 선택]으로 고른 뒤 [등록 계속]을 누르세요.",
+                    1 => "위치를 확인했습니다. 승인받은 등록 프로필을 확인하고 [등록 계속]을 누르세요.",
+                    _ => "위치를 확인했습니다. 관리자가 지정한 등록 프로필을 고른 뒤 [등록 계속]을 누르세요."
                 };
             }
             catch (Exception error) when (FirstLaunchError(error))
@@ -177,6 +177,8 @@ public sealed partial class MainWindow
                 AddShortcutResult("바탕 화면", "desktop", Environment.SpecialFolder.DesktopDirectory);
                 AddShortcutResult("시작 메뉴", "start-menu", Environment.SpecialFolder.Programs);
                 check.IsEnabled = true;
+                if (result.Failures.Count == 0)
+                    status.Text = "바로가기 확인 완료 · 이제 [업데이트 확인]을 눌러 처음 설정을 마치세요.";
 
                 void AddShortcutResult(string label, string location, Environment.SpecialFolder folder)
                 {
@@ -185,17 +187,21 @@ public sealed partial class MainWindow
                     var failure = result.Failures.FirstOrDefault(item => item.Location == location || item.Location == "launcher");
                     var hasPreserved = result.PreservedPaths.TryGetValue(location, out var preserved);
                     var hasConflict = result.ConflictPaths.TryGetValue(location, out var conflict);
+                    var hasUnreadable = result.UnreadableRegistrationPaths.TryGetValue(location, out var unreadableConfig);
                     var message = failure?.Code switch
                     {
+                        "shortcut-fallback-conflict" when hasUnreadable => "기존 바로가기가 가리키는 등록 설정이 손상됐거나 읽을 수 없고 폴더 이름을 붙인 새 이름도 이미 사용 중이라 만들지 않았습니다. 기존 바로가기와 설정을 확인해 정리한 뒤 다시 시도하세요.",
                         "shortcut-fallback-conflict" => "다른 등록의 기존 바로가기가 있고 폴더 이름을 붙인 새 이름도 이미 사용 중이라 만들지 않았습니다. 기존 바로가기를 정리한 뒤 다시 시도하세요.",
                         "shortcut-profile-conflict" => "다른 등록 설정의 기존 바로가기를 보존했습니다. 기존 바로가기를 확인한 뒤 다시 시도하세요.",
                         "shortcut-conflict" => "기존 바로가기의 대상이나 소유자를 확인할 수 있어야 교체할 수 있습니다. 기존 파일을 보존했습니다.",
                         "shortcut-cleanup-failed" => "바로가기를 만들었습니다. 이전 바로가기 정리를 확인하세요.",
                         not null => "바로가기 경로 또는 쓰기 권한을 확인해 주세요.",
+                        _ when hasPreserved && hasUnreadable => "기존 바로가기가 가리키는 등록 설정이 손상됐거나 읽을 수 없어 덮어쓰지 않고 새 이름으로 만들었습니다. 기존 바로가기와 설정을 확인해 필요 없으면 정리하세요.",
                         _ when hasPreserved => "다른 등록의 기존 바로가기를 그대로 두고 새 이름으로 만들었습니다.",
                         _ => "바로가기 확인 완료"
                     };
                     if (hasPreserved) message += "\n기존 바로가기 · " + preserved;
+                    if (hasUnreadable) message += "\n확인할 등록 설정 · " + unreadableConfig;
                     if (path is not null) message += (hasPreserved ? "\n새 바로가기 · " : "\n") + path;
                     if (hasConflict) message += (failure?.Code == "shortcut-fallback-conflict" ? "\n충돌 이름 · " : "\n경로 · ") + conflict;
                     if (result.BackupPaths.TryGetValue(location, out var backup) && File.Exists(backup)) message += "\n이전 바로가기 백업 · " + backup;
@@ -243,7 +249,7 @@ public sealed partial class MainWindow
                     : Task.CompletedTask);
                 if (dialogLifetime.IsCancellationRequested) return;
                 verified = shortcuts.IsEnabled = check.IsEnabled = true;
-                status.Text = "등록 완료 · 기본 런처 확인 완료";
+                status.Text = "등록 완료 · 기본 런처 확인 완료\n[바로가기 만들기]를 누른 뒤 [업데이트 확인]을 눌러 처음 설정을 마치세요.";
             }
             catch (Exception error) when (dialogLifetime.IsCancellationRequested && FirstLaunchError(error)) { }
             catch (Exception error) when (FirstLaunchError(error))

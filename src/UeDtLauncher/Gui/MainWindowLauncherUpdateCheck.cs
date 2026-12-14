@@ -154,7 +154,7 @@ public sealed partial class MainWindow
                         : "처음 설정이 아직 완료되지 않았습니다. 기본 런처 확인과 온라인 연결을 점검한 뒤 처음 설정에서 다시 시도하세요."
                     : result.NextAction ?? (result.ExitCode switch
                     {
-                        0 => "",
+                        0 => firstLaunchCompleted ? "처음 설정을 모두 마쳤습니다. 이 창을 닫고 메인 화면에서 3D 앱을 설치하거나 실행하세요." : "",
                         3 or 4 => "관리자에게 등록 설정과 런처 폴더 확인을 요청하세요.",
                         5 when result.Slot == "absent" => "승인 ZIP으로 배치한 기본 런처와 등록 바로가기를 확인하세요.",
                         5 => "같은 바로가기로 런처를 완전히 종료한 뒤 다시 시작하세요.",

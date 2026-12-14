@@ -182,7 +182,7 @@ internal static class WindowsFirstLaunch
         return $"기존 기본 런처 승인 기록과 현재 실행 파일이 다릅니다.\n" +
             $"승인 기록 {receiptPath} (기록 버전 {recordedLabel} · 현재 {currentBuild})\n" +
             "기존 승인 기록은 보안상 자동으로 덮어쓰지 않습니다. " +
-            "1.2.1에서 처음 설정을 마치지 못한 채 실행 파일만 바꿨다면, 승인된 1.2.1 ZIP의 UeDtLauncher.exe로 되돌려 처음 설정의 업데이트 확인을 먼저 마치세요. " +
+            "이전 버전에서 처음 설정을 마치지 못한 채 실행 파일만 바꿨다면, 기록된 버전의 승인된 ZIP에 든 UeDtLauncher.exe로 되돌려 처음 설정의 업데이트 확인을 먼저 마치세요. " +
             "그다음부터 런처 자체 업데이트로 새 버전을 받을 수 있습니다.";
     }
 

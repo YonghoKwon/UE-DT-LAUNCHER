@@ -547,9 +547,15 @@ internal static class EnrollmentWizard
         if (result.Failures.Count == 0 && result.PreservedPaths.Count == 0) return new(null);
         using var notice = new StringWriter();
         notice.WriteLine("등록을 완료했습니다.");
-        foreach (var original in result.PreservedPaths.Values)
+        foreach (var (location, original) in result.PreservedPaths)
         {
-            notice.WriteLine("기존 바로가기 유지 · " + original);
+            if (result.UnreadableRegistrationPaths.TryGetValue(location, out var unreadableConfig))
+            {
+                notice.WriteLine("기존 바로가기 유지 (등록 설정 손상 또는 읽기 불가) · " + original);
+                notice.WriteLine("기존 바로가기가 가리키는 등록 설정을 읽을 수 없거나 손상돼 덮어쓰지 않고 새 이름으로 만들었습니다. 기존 바로가기와 설정(" +
+                    unreadableConfig + ")을 확인해 필요 없으면 정리하세요.");
+            }
+            else notice.WriteLine("기존 바로가기 유지 · " + original);
             var newPath = result.Paths.FirstOrDefault(path =>
                 SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(original)));
             if (newPath is not null) notice.WriteLine("새 바로가기 · " + newPath);

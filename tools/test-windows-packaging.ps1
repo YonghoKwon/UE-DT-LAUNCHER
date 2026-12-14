@@ -80,6 +80,10 @@ try {
     $windowsPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
     & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-launcher-folder-acl.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'The Windows launcher folder ACL proof failed.' }
+    & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-prepare-launcher-folder.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'The Windows launcher folder deploy-and-start proof failed.' }
+    & python (Join-Path $PSScriptRoot 'test-publish-company-release.py') --pwsh (Get-Process -Id $PID).Path
+    if ($LASTEXITCODE -ne 0) { throw 'The company release publisher retry proof failed.' }
 } finally {
     $env:UE_DT_SIGNING_CERT_THUMBPRINT = $saved; $env:GITHUB_ENV = $savedGithub
     Remove-Module WindowsPackaging -ErrorAction SilentlyContinue

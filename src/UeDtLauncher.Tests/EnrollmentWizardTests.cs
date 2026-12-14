@@ -89,8 +89,18 @@ public sealed class EnrollmentWizardTests : IDisposable
         Assert.True(result.Confirmed);
         Assert.Equal(original, File.ReadAllBytes(linkPath));
         var fallback = Path.Combine(desktop, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", newExecutable));
-        Assert.Equal(verified, File.Exists(fallback));
-        Assert.Contains(verified ? fallback : "shortcut-conflict", result.Shortcuts?.Notice);
+        Assert.True(File.Exists(fallback));
+        Assert.Contains(fallback, result.Shortcuts?.Notice);
+        if (verified)
+        {
+            Assert.DoesNotContain("손상", result.Shortcuts?.Notice);
+        }
+        else
+        {
+            Assert.Contains("손상", result.Shortcuts?.Notice);
+            Assert.Contains(oldConfig, result.Shortcuts?.Notice);
+            Assert.Contains("정리", result.Shortcuts?.Notice);
+        }
     }
 
     [Fact]

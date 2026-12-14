@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)][ValidateSet('Verify', 'Draft', 'Publish', 'Latest')][string]$Stage,
     [Parameter(Mandatory)][string]$Repository,
     [Parameter(Mandatory)][string]$Candidate,
@@ -54,6 +54,41 @@ function Get-Release {
     $matchesForTag
 }
 
+function Wait-Release([int]$TimeoutSeconds = 30, [string]$Context = '목록 조회') {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $delay = 2.0
+    while ($true) {
+        $found = Get-Release
+        if ($found) { return $found }
+        $remaining = $TimeoutSeconds - $timer.Elapsed.TotalSeconds
+        if ($remaining -le 0) {
+            throw "태그 $Tag 의 Release가 ${TimeoutSeconds}초 동안 GitHub 목록에 나타나지 않았습니다($Context). GitHub Releases 페이지에서 태그·초안 생성 여부와 네트워크·GitHub 상태를 확인한 뒤 다시 실행하세요."
+        }
+        $waitSeconds = [Math]::Min($delay, $remaining)
+        Start-Sleep -Milliseconds ([int][Math]::Ceiling($waitSeconds * 1000))
+        $delay = [Math]::Min($delay * 2.0, 8.0)
+    }
+}
+
+function Wait-Assets($releaseId, [int]$ExpectedCount, [int]$TimeoutSeconds = 30) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $delay = 2.0
+    while ($true) {
+        $assets = @(Get-Assets $releaseId)
+        if ($assets.Count -eq $ExpectedCount) { return ,$assets }
+        if ($assets.Count -gt $ExpectedCount) {
+            throw "태그 $Tag 의 자산 수가 예상과 다릅니다($($assets.Count)/$ExpectedCount). 소유자에게 확인하세요."
+        }
+        $remaining = $TimeoutSeconds - $timer.Elapsed.TotalSeconds
+        if ($remaining -le 0) {
+            throw "태그 $Tag 의 업로드 자산이 ${TimeoutSeconds}초 동안 GitHub 목록에 모두 나타나지 않았습니다($($assets.Count)/$ExpectedCount). GitHub Releases 자산 목록에서 업로드 완료 여부와 네트워크·GitHub 상태를 확인한 뒤 초안 단계를 다시 실행하세요."
+        }
+        $waitSeconds = [Math]::Min($delay, $remaining)
+        Start-Sleep -Milliseconds ([int][Math]::Ceiling($waitSeconds * 1000))
+        $delay = [Math]::Min($delay * 2.0, 8.0)
+    }
+}
+
 function Get-RemoteTag {
     $refs = Invoke-GitHub api --hostname github.com "repos/$Repository/git/matching-refs/tags/$Tag" | ConvertFrom-Json
     $refs | Where-Object { $_.ref -ceq "refs/tags/$Tag" }
@@ -106,6 +141,8 @@ if ($Stage -eq 'Verify') {
 }
 
 $target = "github.com/$Repository"
+$createdDraft = $false
+$uploadedAssets = $false
 $release = Get-Release
 if ($Stage -eq 'Draft' -and !$release) {
     if (Get-RemoteTag) { throw "태그 $Tag 가 이미 있습니다. 업로드를 멈췄습니다. 소유자에게 확인하세요." }
@@ -114,10 +151,11 @@ if ($Stage -eq 'Draft' -and !$release) {
         [IO.File]::WriteAllText($draftNotes.FullName, ($notes.TrimEnd("`r", "`n") + "`n`n$marker`n"))
         Invoke-GitHub api --hostname github.com --method POST "repos/$Repository/git/refs" -f "ref=refs/tags/$Tag" -f "sha=$ApprovedCommit" | Out-Null
         Invoke-GitHub release create $Tag --repo $target --draft --prerelease --verify-tag --title $ReleaseTitle --notes-file $draftNotes.FullName | Out-Null
+        $createdDraft = $true
     } finally {
         Remove-Item -LiteralPath $draftNotes.FullName
     }
-    $release = Get-Release
+    $release = Wait-Release -TimeoutSeconds 30 -Context '초안 생성 직후'
 }
 if (!$release) { throw "태그 $Tag 의 Release가 없습니다. 초안 단계부터 확인하세요." }
 
@@ -141,15 +179,17 @@ if ($Stage -eq 'Draft') {
     if ($missing) {
         Assert-TrackedRelease (Get-Release) $true $releaseId
         Invoke-GitHub release upload $Tag @missing --repo $target
+        $uploadedAssets = $true
     }
 }
 
-$ready = @(Get-Assets $releaseId)
+$ready = if ($uploadedAssets) { @(Wait-Assets $releaseId $names.Count 30) } else { @(Get-Assets $releaseId) }
 if ($ready.Count -ne $names.Count) { throw "태그 $Tag 의 자산이 빠졌습니다. 초안 단계부터 확인하세요." }
 Invoke-GitHub release download $Tag --repo $target --pattern '*' --dir $Download
 python $verifier verify $Candidate $ApprovedCandidateSha256 --downloaded $Download | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "내려받은 자산이 인수 기록과 다릅니다. $Download" }
-Assert-TrackedRelease (Get-Release) $draft $releaseId
+$verifiedRelease = if ($createdDraft -or $uploadedAssets) { Wait-Release -TimeoutSeconds 30 -Context '업로드 직후' } else { Get-Release }
+Assert-TrackedRelease $verifiedRelease $draft $releaseId
 if (Compare-Object $ready @(Get-Assets $releaseId) -Property id, name, size, digest -CaseSensitive) {
     throw "확인 중 태그 $Tag 의 자산이 바뀌었습니다. 소유자에게 확인하세요."
 }
