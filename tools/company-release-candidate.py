@@ -102,7 +102,15 @@ def internal_records(public, version):
     return records
 
 
-def record_candidate(root, version, commit):
+def entry_exists(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def record_candidate(root, version, commit, public_only=False):
     if not guide.supported_release_version(version) or not COMMIT.fullmatch(commit):
         raise ValueError("Specify the version and full approved source SHA.")
     manifest = root / "candidate.json"
@@ -122,14 +130,28 @@ def record_candidate(root, version, commit):
     if (public / sums).read_bytes() != expected_sums.encode("ascii"):
         raise ValueError("SHA256SUMS does not match the candidate.")
     guide.check_guide((public / guide_name).read_text(encoding="utf-8"), inventory)
-    private = directory_records(root / "private")
-    if private.keys() != {guide.guide_name(version, private=True)}:
-        raise ValueError("Expected exactly one company guide in the private directory.")
-    guide.check_guide((root / "private" / next(iter(private))).read_text(encoding="utf-8"), inventory)
+    private_dir = root / "private"
+    has_private = entry_exists(private_dir)
+    if public_only:
+        if has_private:
+            raise ValueError("--public-only 후보에는 private 폴더를 둘 수 없습니다.")
+        private = {}
+    else:
+        if not has_private:
+            raise ValueError(
+                "private 폴더에 회사 가이드가 없습니다. 공개 전용 후보로 기록하려면 "
+                "--public-only 옵션을 지정하고, 회사 가이드를 함께 조립했다면 후보 바로 아래 "
+                "private 폴더에 두세요."
+            )
+        private = directory_records(private_dir)
+        if private.keys() != {guide.guide_name(version, private=True)}:
+            raise ValueError("Expected exactly one company guide in the private directory.")
+        guide.check_guide((private_dir / next(iter(private))).read_text(encoding="utf-8"), inventory)
     environment = root / "environment.json"
     environment_record = file_record(environment)
     document = {
         "schemaVersion": 1, "version": version, "sourceCommit": commit,
+        "publicOnly": not private,
         "environment": environment_record, "public": records, "private": private,
         "internal": internal_records(public, version),
     }
@@ -153,9 +175,20 @@ def verify(root, approved_sha, downloaded=None):
     if actual != expected:
         different = sorted(name for name in actual.keys() | expected.keys() if actual.get(name) != expected.get(name))
         raise ValueError("Public asset names, sizes or SHA-256 differ: " + ", ".join(different))
-    if downloaded is None and (directory_records(root / "private") != document["private"] or
-                               file_record(root / "environment.json") != document["environment"]):
-        raise ValueError("The company guide or build environment record differs.")
+    expected_private = document["private"]
+    if not isinstance(expected_private, dict):
+        raise ValueError("Invalid private candidate record.")
+    if "publicOnly" in document and document["publicOnly"] is not (not expected_private):
+        raise ValueError("Candidate publicOnly flag does not match the private record.")
+    if downloaded is None:
+        private_dir = root / "private"
+        if not expected_private:
+            if entry_exists(private_dir):
+                raise ValueError("Unexpected private directory in a public-only candidate.")
+        elif not entry_exists(private_dir) or directory_records(private_dir) != expected_private:
+            raise ValueError("The company guide or build environment record differs.")
+        if file_record(root / "environment.json") != document["environment"]:
+            raise ValueError("The company guide or build environment record differs.")
     return sorted(expected)
 
 
@@ -166,6 +199,7 @@ def main():
     record.add_argument("candidate", type=Path)
     record.add_argument("version")
     record.add_argument("commit")
+    record.add_argument("--public-only", action="store_true")
     check = commands.add_parser("verify")
     check.add_argument("candidate", type=Path)
     check.add_argument("approved_sha256")
@@ -174,7 +208,7 @@ def main():
     try:
         root = args.candidate.absolute()
         if args.command == "record":
-            print(record_candidate(root, args.version, args.commit))
+            print(record_candidate(root, args.version, args.commit, public_only=args.public_only))
         else:
             for name in verify(root, args.approved_sha256, args.downloaded.absolute() if args.downloaded else None):
                 print(name)

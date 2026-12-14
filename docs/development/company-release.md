@@ -39,7 +39,7 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
     $checkout = 'D:\DT\source-1.2.3-candidate-01'
     $candidate = 'D:\Private\release-1.2.3-candidate-01'
     $wslDistribution = 'Ubuntu'
-    $company = @{}
+    $siteValuesPath = ''
 
     if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7에서 실행하세요.' }
     if ($approvedCommit -cnotmatch '^[a-f0-9]{40}$') { throw '승인된 전체 SHA를 입력하세요.' }
@@ -75,8 +75,17 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
             wslTools = $wsl
             sbomTool = 'Microsoft.Sbom.DotNetTool 4.1.5'
         } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $candidate 'environment.json') -ErrorAction Stop
+        $company = @{}
+        $recordArgs = @('--public-only')
+        if ($siteValuesPath) {
+            $company = @{
+                SiteValuesPath = $siteValuesPath
+                PrivateOutputDirectory = (Join-Path $candidate 'private')
+            }
+            $recordArgs = @()
+        }
         .\scripts\build-company-release.ps1 -Version $version -Tag $tag -OutputDirectory (Join-Path $candidate 'public') -WslDistribution $wslDistribution @company
-        $candidateSha256 = python tools/company-release-candidate.py record $candidate $version $approvedCommit
+        $candidateSha256 = python tools/company-release-candidate.py record $candidate $version $approvedCommit @recordArgs
         if ($LASTEXITCODE -ne 0) { throw '후보 인벤토리를 만들지 못했습니다.' }
         $candidateSha256
     } finally {
@@ -139,11 +148,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout
 }
 ```
 
-개발자 PC에서 공개본과 회사용 문서를 함께 조립할 때는 위 블록의 `$company`에 평면 JSON의 절대 경로를 `SiteValuesPath`로, 저장소 및 공개 출력과 겹치지 않는 새 비공개 출력 폴더를 `PrivateOutputDirectory`로 넣습니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 레거시 값 형식과 템플릿을 사용합니다.
+개발자 PC에서 공개본과 회사용 문서를 함께 조립할 때는 위 블록의 `$siteValuesPath`에 평면 JSON의 절대 경로만 넣습니다. 블록이 비공개 출력 폴더를 후보 바로 아래 `private`로 고정해 `candidate.json`에 회사 가이드를 함께 기록합니다. `$siteValuesPath`를 비워 두면 `--public-only`로 공개 전용 후보를 기록합니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 레거시 값 형식과 템플릿을 사용합니다.
 
 ### 후보 인수와 GitHub Release 게시
 
-빌드가 출력한 `candidate.json`의 SHA-256, 전체 소스 SHA 및 후보 경로를 비공개 인수 기록에 남깁니다. `candidate.json`은 공개 자산 전체, 양 에디션의 업데이트 EXE·ELF, 설치 ZIP 내 실행 파일과 서버 번들의 제품 파일을 기록합니다. 회사 가이드를 함께 조립했다면 해당 파일의 이름·크기·SHA-256도 기록합니다. Windows 양 에디션 및 Linux 일반판의 설치 파일 바이트는 각각 업데이트 ZIP의 해당 실행 파일과 일치해야 합니다. Linux Developer는 업데이트 ZIP에 들어갑니다.
+빌드가 출력한 `candidate.json`의 SHA-256, 전체 소스 SHA 및 후보 경로를 비공개 인수 기록에 남깁니다. `candidate.json`은 공개 자산 전체, 양 에디션의 업데이트 EXE·ELF, 설치 ZIP 내 실행 파일과 서버 번들의 제품 파일을 기록합니다. 회사 가이드를 함께 조립했다면 해당 파일의 이름·크기·SHA-256도 기록하고, 공개본만 조립한 후보는 `publicOnly: true`와 빈 `private: {}`로 기록합니다. Windows 양 에디션 및 Linux 일반판의 설치 파일 바이트는 각각 업데이트 ZIP의 해당 실행 파일과 일치해야 합니다. Linux Developer는 업데이트 ZIP에 들어갑니다.
 
 인수 담당자는 후보 폴더를 쓰기 제한된 보관 위치에 두고 아래 값 세팅과 인수 검사를 실행합니다. 설치·압축 해제·가이드 실행은 후보에서 읽거나 별도 시험 폴더에 복사해서 진행합니다. 인수 결과와 후보 기록의 SHA-256을 함께 승인합니다.
 
