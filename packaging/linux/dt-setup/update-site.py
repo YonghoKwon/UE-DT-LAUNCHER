@@ -532,13 +532,39 @@ class SiteUpdate:
         finally:
             self.log = None
 
+    def check_other_incomplete_rollbacks(self):
+        if not self.logs_root.is_dir() or self.logs_root.is_symlink():
+            return
+        for entry in sorted(self.logs_root.iterdir(), key=lambda p: p.name):
+            if not re.fullmatch(r"release-" + VERSION, entry.name) or entry.name == "release-" + self.args.version:
+                continue
+            sp = entry / "state.json"
+            if not sp.is_file() or sp.is_symlink():
+                continue
+            try:
+                other = document(sp)
+            except (OSError, ValueError):
+                continue
+            if other.get("rollback_started") and not other.get("rolled_back"):
+                other_ver = other.get("version") or entry.name[len("release-"):]
+                raise UpdateError("이전 버전({})의 복구가 끝나지 않았습니다. 먼저 uedt-server rollback 을 실행해 복구를 완료하세요.".format(
+                    clean(other_ver)))
+
     def initialize(self):
+        is_readonly = self.args.operation in ("preflight", "verify")
         for folder in (self.logs_root, self.logs, self.stages, self.stage, self.stage / BUNDLE,
                        self.home / "uedt-key-backup"):
-            if self.args.operation != "apply":
-                safe_path(folder, is_directory=True, private=True, missing_ok=True)
+            if is_readonly:
+                info = safe_path(folder, is_directory=True, allow_shared_write=True, missing_ok=True)
+                if info is not None and stat.S_IMODE(info.st_mode) != 0o700:
+                    msg = "권한 정리 예정({:04o} → 0700) · {}".format(stat.S_IMODE(info.st_mode), clean(str(folder)))
+                    if self.log is not None:
+                        print(msg, file=self.log)
+                    print(msg, flush=True)
             else:
                 private_directory(folder, self.log)
+        if self.args.operation in ("apply", "preflight"):
+            self.check_other_incomplete_rollbacks()
         if exists(self.state_path):
             safe_path(self.state_path)
             self.state = document(self.state_path)
@@ -712,7 +738,7 @@ class SiteUpdate:
         self.inspect_regular_upload(archive_path, expected_sha=self.args.sha256, fix=fix)
         checked.append(ARCHIVE)
         sidecar_path = self.upload / (ARCHIVE + ".sha256")
-        if exists(sidecar_path) or self.args.site_values is not None:
+        if exists(sidecar_path) or self.args.site_values is not None or getattr(self.args, "strict_bundle", False):
             self.inspect_regular_upload(sidecar_path, fix=fix)
             checked.append(ARCHIVE + ".sha256")
         expected = self.expected_launchers or {}
@@ -762,7 +788,7 @@ class SiteUpdate:
             candidates = []
             searched = []
             names = []
-            if safe_path(self.stages, is_directory=True, missing_ok=True) is not None:
+            if safe_path(self.stages, is_directory=True, allow_shared_write=True, missing_ok=True) is not None:
                 with directory(self.stages) as opened_stages:
                     names = sorted(name for name in os.listdir(opened_stages)
                                    if name.startswith("release-") and ".rolled-back-" not in name)
@@ -772,9 +798,11 @@ class SiteUpdate:
                 conf = old_bundle / CONFIG
                 searched.append(str(conf))
                 try:
-                    if private_directory(folder, self.log) is None or private_directory(old_bundle, self.log) is None:
+                    if (safe_path(folder, is_directory=True, allow_shared_write=True, missing_ok=True) is None or
+                            safe_path(old_bundle, is_directory=True, allow_shared_write=True, missing_ok=True) is None):
                         continue
-                    if self.matches_previous_config(conf, previous, allow_missing=True):
+                    if self.matches_previous_config(conf, previous, allow_missing=True,
+                                                      allow_shared_write=(getattr(self.args, "operation", None) == "preflight")):
                         candidates.append(conf)
                 except (OSError, UpdateError) as error:
                     if self.args.site_values is not None:
@@ -792,16 +820,16 @@ class SiteUpdate:
             raise UpdateError("직전 설정 후보가 여러 개입니다(후보 {}개: {}). {} 로 하나를 지정하세요.".format(
                 len(candidates), ", ".join(str(c) for c in candidates), explicit_field))
         selected = candidates[0]
-        safe_path(selected)
+        safe_path(selected, allow_shared_write=(getattr(self.args, "operation", None) == "preflight"))
         self.save(previous=previous, previous_version=previous_version,
                   previous_config=str(selected), previous_config_sha=digest(selected))
 
     @staticmethod
-    def matches_previous_config(config, expected, allow_missing=False):
+    def matches_previous_config(config, expected, allow_missing=False, allow_shared_write=False):
         manifest = config.parent / "SHA256SUMS"
-        safe_path(config.parent, is_directory=True)
-        return (safe_path(config, missing_ok=allow_missing) is not None and
-                safe_path(manifest, missing_ok=allow_missing) is not None and
+        safe_path(config.parent, is_directory=True, allow_shared_write=allow_shared_write)
+        return (safe_path(config, missing_ok=allow_missing, allow_shared_write=allow_shared_write) is not None and
+                safe_path(manifest, missing_ok=allow_missing, allow_shared_write=allow_shared_write) is not None and
                 str(VERSIONS / ("release-" + digest(manifest))) == expected)
 
     def recorded_previous_config(self):
@@ -831,6 +859,8 @@ class SiteUpdate:
     def load_launcher_checksums(self, bundle):
         path = bundle / LAUNCHER_CHECKSUMS
         if not exists(path):
+            if getattr(self.args, "strict_bundle", False):
+                raise UpdateError("번들에 런처 체크섬 목록(launcher-checksums.json)이 없습니다.")
             return None
         safe_path(path)
         data = document(path)
@@ -949,7 +979,7 @@ class SiteUpdate:
 
     def check_upload_sidecar(self, allow_shared_write=False):
         path = self.upload / (ARCHIVE + ".sha256")
-        if not exists(path) and self.args.site_values is None:
+        if not exists(path) and self.args.site_values is None and not getattr(self.args, "strict_bundle", False):
             return
         info, _ = self.inspect_regular_upload(path, fix=False)
         if not allow_shared_write:
@@ -1014,9 +1044,6 @@ class SiteUpdate:
         print("활성 게시본 · {} → {}".format(self.state["previous"], self.state["candidate"]))
         print("확인 코드 (16자리) · " + self.args.sha256[:16])
         print("번들 SHA-256 · " + self.args.sha256)
-        if getattr(self.args, "unverified_code", False):
-            print("주의: --code 없이 실행했습니다. 같은 폴더의 .sha256은 전송 손상 확인일 뿐 진위 확인이 아닙니다.")
-            print("      위 확인 코드 [ {} ] 가 가이드와 같은지 반드시 눈으로 확인하세요.".format(self.args.sha256[:16]))
         for platform in PLATFORMS:
             print("{} 권장판 {} → {} · ZIP SHA-256 {}".format(
                 platform, clean(promotions[platform]["recommendedRelease"] or "없음"), self.release_id(platform),
@@ -1266,8 +1293,7 @@ class SiteUpdate:
                 status = "런처 권한 추가 확인"
             print("등록 PC {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(status))))
         print("로그 · " + clean(self.logs))
-        print("원복 · python3 -I -B {} rollback --version {} --sha256 {}".format(
-            shlex.quote(str(self.bundle / "update-site.py")), self.args.version, self.args.sha256))
+        print("원복 · ~/bin/uedt-server rollback")
         print("로그 도구 · " + clean(self.home / "bin/uedt-clean-logs"))
         if exists(self.home / "bin/uedt-server"):
             print("서버 명령 · " + clean(self.home / "bin/uedt-server"))
@@ -1337,19 +1363,64 @@ class SiteUpdate:
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
             return False, "본인 소유의 일반 폴더가 아님", 0
         total_bytes = 0
+        site_doc = None
         if is_release_stage:
             bundle_dir = folder / BUNDLE
-            if not bundle_dir.is_dir() or bundle_dir.is_symlink():
+            try:
+                binfo = bundle_dir.lstat()
+            except OSError:
                 return False, "번들 하위 폴더(ue-dt-server-rhel84)가 없음", 0
-            for child in folder.iterdir():
-                cinfo = child.lstat()
+            if not stat.S_ISDIR(binfo.st_mode) or binfo.st_uid != os.getuid():
+                return False, "번들 하위 폴더(ue-dt-server-rhel84)가 본인 소유 일반 폴더가 아님", 0
+            try:
+                children = list(folder.iterdir())
+            except OSError as error:
+                return False, "폴더 내용을 읽을 수 없음({})".format(error.strerror), 0
+            for child in children:
+                try:
+                    cinfo = child.lstat()
+                except OSError as error:
+                    return False, "항목을 확인할 수 없음({})".format(error.strerror), 0
                 if stat.S_ISLNK(cinfo.st_mode) or cinfo.st_uid != os.getuid():
                     return False, "링크 또는 타인 소유 항목 포함({})".format(child.name), 0
                 if child.name == BUNDLE:
                     continue
-                if child.name not in ALLOWED_STAGE_EXTRAS or not stat.S_ISREG(cinfo.st_mode):
+                if child.name not in ALLOWED_STAGE_EXTRAS or not stat.S_ISREG(cinfo.st_mode) or cinfo.st_nlink != 1:
                     return False, "알 수 없는 파일 포함({})".format(child.name), 0
                 total_bytes += cinfo.st_size
+            site_path = folder / "site.json"
+            if not site_path.is_file() or site_path.is_symlink():
+                return False, "초기 설정 폴더(site.json 없음)로 출처·설정 변경 여부를 확인할 수 없어 보존", 0
+            try:
+                site_doc = document(site_path)
+            except (OSError, ValueError):
+                return False, "site.json을 읽을 수 없음", 0
+            if not isinstance(site_doc, dict) or not re.fullmatch(SHA, str(site_doc.get("config_sha", ""))):
+                return False, "site.json에 유효한 config_sha가 없음", 0
+            # Cross-check against release state.json if present
+            rel_state_path = self.logs_root / folder.name / "state.json"
+            if rel_state_path.is_file() and not rel_state_path.is_symlink():
+                try:
+                    rel_state = document(rel_state_path)
+                except (OSError, ValueError):
+                    return False, "반영 기록(state.json)을 읽을 수 없음", 0
+                if (rel_state.get("config_sha") != site_doc.get("config_sha") or
+                        rel_state.get("sha256") != site_doc.get("sha256")):
+                    return False, "site.json이 반영 기록(state.json)과 다름", 0
+            prev_txt = folder / "previous-release.txt"
+            if prev_txt.is_file() and not prev_txt.is_symlink():
+                try:
+                    if prev_txt.read_text(encoding="ascii").strip() != site_doc.get("previous"):
+                        return False, "previous-release.txt가 site.json 기록과 다름", 0
+                except (OSError, UnicodeDecodeError):
+                    return False, "previous-release.txt를 읽을 수 없음", 0
+            arc_file = folder / "archive.tar.gz"
+            if arc_file.is_file() and not arc_file.is_symlink():
+                try:
+                    if digest(arc_file) != site_doc.get("sha256"):
+                        return False, "archive.tar.gz 해시가 site.json 기록과 다름", 0
+                except OSError:
+                    return False, "archive.tar.gz를 읽을 수 없음", 0
             target_dir = bundle_dir
             allowed_extras = ALLOWED_BUNDLE_EXTRAS
         else:
@@ -1375,23 +1446,40 @@ class SiteUpdate:
                 expected[rel] = sha
         except (OSError, UnicodeDecodeError):
             return False, "SHA256SUMS를 읽을 수 없음", 0
+        if not expected:
+            return False, "SHA256SUMS가 비어 있음", 0
+        if is_release_stage:
+            if not ({"update-site.py", "dt-setup.sh", SERVER, LAUNCHER} <= set(expected)):
+                return False, "번들 필수 구성 항목이 SHA256SUMS에 없음", 0
+        else:
+            if "rollout-guide.py" not in expected:
+                return False, "도구 폴더 필수 파일(rollout-guide.py)이 SHA256SUMS에 없음", 0
         actual_files = set()
-        for root_str, dirs, files in os.walk(str(target_dir), followlinks=False):
+        walk_errors = []
+        for root_str, dirs, files in os.walk(str(target_dir), followlinks=False, onerror=walk_errors.append):
             root_path = Path(root_str)
             for name in dirs:
                 p = root_path / name
-                pinfo = p.lstat()
+                try:
+                    pinfo = p.lstat()
+                except OSError as error:
+                    return False, "하위 폴더를 확인할 수 없음({})".format(error.strerror), 0
                 if not stat.S_ISDIR(pinfo.st_mode) or pinfo.st_uid != os.getuid():
                     return False, "링크 또는 타인 소유 폴더 포함({})".format(p.relative_to(target_dir)), 0
             for name in files:
                 p = root_path / name
-                pinfo = p.lstat()
+                try:
+                    pinfo = p.lstat()
+                except OSError as error:
+                    return False, "파일을 확인할 수 없음({})".format(error.strerror), 0
                 rel = str(p.relative_to(target_dir)).replace("\\", "/")
                 if not stat.S_ISREG(pinfo.st_mode) or pinfo.st_uid != os.getuid() or pinfo.st_nlink != 1:
                     return False, "링크 또는 타인 소유 파일 포함({})".format(rel), 0
                 if rel != "SHA256SUMS":
                     total_bytes += pinfo.st_size
                 actual_files.add(rel)
+        if walk_errors:
+            return False, "폴더 내부를 읽을 수 없음({})".format(walk_errors[0].strerror), 0
         unknown = actual_files - set(expected) - allowed_extras
         if unknown:
             return False, "알 수 없는 파일 포함({})".format(", ".join(sorted(unknown)[:3])), 0
@@ -1403,55 +1491,117 @@ class SiteUpdate:
                     return False, "기록과 내용이 다름({})".format(rel), 0
             except OSError:
                 return False, "파일을 읽을 수 없음({})".format(rel), 0
+        if is_release_stage and CONFIG in actual_files:
+            try:
+                if digest(target_dir / CONFIG) != site_doc["config_sha"]:
+                    return False, "설정이 반영 기록(config_sha)과 다름", 0
+            except OSError:
+                return False, "설정 파일을 읽을 수 없음", 0
         return True, "", total_bytes
 
+    def _safe_owned_no_symlink_tree(self, folder):
+        try:
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                return False
+            for root_str, dirs, files in os.walk(str(folder), followlinks=False):
+                rp = Path(root_str)
+                for name in (*dirs, *files):
+                    pinfo = (rp / name).lstat()
+                    if stat.S_ISLNK(pinfo.st_mode) or pinfo.st_uid != os.getuid():
+                        return False
+            return True
+        except OSError:
+            return False
+
     def plan_old_folders(self):
-        protected = {"release-" + self.args.version}
+        protected_versions = {self.args.version}
         if self.state.get("previous_version"):
-            protected.add("release-" + self.state["previous_version"])
+            protected_versions.add(self.state["previous_version"])
+        protected_releases = {"release-" + v for v in protected_versions}
         if self.state.get("previous_config"):
             try:
                 prev_conf = Path(self.state["previous_config"])
                 if prev_conf.parent.parent.parent == self.stages:
-                    protected.add(prev_conf.parent.parent.name)
+                    rel_name = prev_conf.parent.parent.name
+                    protected_releases.add(rel_name)
+                    if rel_name.startswith("release-"):
+                        protected_versions.add(rel_name[len("release-"):])
             except Exception:
                 pass
         removable = []
         skipped = []
-        # 1. ~/uedt-tools-<ver>-<hash>
-        if self.home.is_dir():
-            for entry in sorted(self.home.iterdir(), key=lambda p: p.name):
-                if re.fullmatch(r"uedt-tools-" + VERSION + r"-[a-f0-9]+", entry.name):
-                    ok, reason, size = self._verify_cleanable_tree(entry, is_release_stage=False)
-                    if ok:
-                        removable.append((entry, size))
-                    else:
-                        skipped.append((entry, reason))
+        # 1. ~/uedt-tools-<ver>-<hash> (protect current and actual rollback target versions)
+        try:
+            home_entries = sorted(self.home.iterdir(), key=lambda p: p.name) if self.home.is_dir() else []
+        except OSError as error:
+            home_entries = []
+            skipped.append((self.home, "홈 폴더를 읽을 수 없음({})".format(error.strerror)))
+        for entry in home_entries:
+            m = re.fullmatch(r"uedt-tools-(" + VERSION + r")-[a-f0-9]+", entry.name)
+            if m and m.group(1) not in protected_versions:
+                ok, reason, size = self._verify_cleanable_tree(entry, is_release_stage=False)
+                if ok:
+                    removable.append((entry, size))
+                else:
+                    skipped.append((entry, reason))
         # 2. ~/uedt-bundle/release-<ver> (keep current + rollback target; never touch .rolled-back-*)
-        if self.stages.is_dir() and not self.stages.is_symlink():
-            for entry in sorted(self.stages.iterdir(), key=lambda p: p.name):
-                if re.fullmatch(r"release-" + VERSION, entry.name) and entry.name not in protected:
-                    ok, reason, size = self._verify_cleanable_tree(entry, is_release_stage=True)
-                    if ok:
-                        removable.append((entry, size))
-                    else:
-                        skipped.append((entry, reason))
+        try:
+            stage_entries = (sorted(self.stages.iterdir(), key=lambda p: p.name)
+                             if self.stages.is_dir() and not self.stages.is_symlink() else [])
+        except OSError as error:
+            stage_entries = []
+            skipped.append((self.stages, "번들 상위 폴더를 읽을 수 없음({})".format(error.strerror)))
+        for entry in stage_entries:
+            if re.fullmatch(r"release-" + VERSION, entry.name) and entry.name not in protected_releases:
+                ok, reason, size = self._verify_cleanable_tree(entry, is_release_stage=True)
+                if ok:
+                    removable.append((entry, size))
+                else:
+                    skipped.append((entry, reason))
         return removable, skipped
 
     def cleanup_old_folders(self):
         try:
-            removable, skipped = self.plan_old_folders()
+            pending_list = list(self.state.get("cleanup_pending", []))
+            in_progress = self.state.get("cleanup_in_progress")
             deleted = []
+            skipped = []
             freed = 0
-            for folder, _ in removable:
-                is_stage = folder.parent == self.stages
-                ok, reason, size = self._verify_cleanable_tree(folder, is_release_stage=is_stage)
-                if not ok:
-                    skipped.append((folder, reason))
+            remaining = list(pending_list)
+            for raw_path in pending_list:
+                folder = Path(raw_path)
+                if not exists(folder):
+                    remaining.remove(raw_path)
+                    if in_progress == raw_path:
+                        in_progress = None
+                    self.save(cleanup_pending=remaining, cleanup_in_progress=in_progress)
                     continue
+                is_stage = folder.parent == self.stages
+                if in_progress == raw_path:
+                    # Resuming an interrupted rmtree on an already-approved folder
+                    if not self._safe_owned_no_symlink_tree(folder):
+                        skipped.append((folder, "중단된 폴더에 링크 또는 타인 소유 항목이 있어 보존"))
+                        remaining.remove(raw_path)
+                        in_progress = None
+                        self.save(cleanup_pending=remaining, cleanup_in_progress=in_progress)
+                        continue
+                    size = 0
+                else:
+                    ok, reason, size = self._verify_cleanable_tree(folder, is_release_stage=is_stage)
+                    if not ok:
+                        skipped.append((folder, reason))
+                        remaining.remove(raw_path)
+                        self.save(cleanup_pending=remaining)
+                        continue
+                self.save(cleanup_in_progress=raw_path)
                 shutil.rmtree(str(folder))
+                remaining.remove(raw_path)
+                in_progress = None
+                self.save(cleanup_pending=remaining, cleanup_in_progress=None)
                 deleted.append((folder, size))
                 freed += size
+            self.save(cleanup_done=True, cleanup_pending=[], cleanup_in_progress=None)
             if deleted:
                 msg = "오래된 폴더 {}개 정리 완료 ({})".format(len(deleted), format_bytes(freed))
                 print(msg, flush=True)
@@ -1464,6 +1614,15 @@ class SiteUpdate:
                   flush=True)
 
     def apply(self):
+        if (self.state["completed"] == len(STEPS) and not self.state.get("rollback_started") and
+                not exists(PENDING)):
+            if self.state.get("cleanup_done", True) or not getattr(self.args, "cleanup_old_folders", False):
+                print("이미 반영됨, 확인은 uedt-server verify", flush=True)
+                return
+            # Resume only the previously approved cleanup list without re-scanning or modifying server.
+            self.begin_changes()
+            self.cleanup_old_folders()
+            return
         require_tty()
         has_stage = exists(self.stage) and not self.prior_rolled_back
         if self.state["completed"] < 4 and not has_stage:
@@ -1471,15 +1630,6 @@ class SiteUpdate:
             if self.args.site_values is None or self.state["completed"] < 3:
                 self.step(STEPS[2], self.server_before, show=False)
         bundle = self.step(STEPS[3], self.prepare_bundle, show=False)
-        if self.state["completed"] == 9:
-            self.begin_changes()
-            self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
-            self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.finish_apply(completed=True)))
-            self.show_summary()
-            if getattr(self.args, "cleanup_old_folders", False):
-                self.step("결과 확인", self.verify, show=True, progress=False)
-                self.cleanup_old_folders()
-            return
         # A pending update must be recovered by dt-setup before the live service can be checked.
         if not exists(PENDING):
             self.step(BEFORE, lambda: self.verify_active(
@@ -1489,6 +1639,9 @@ class SiteUpdate:
         self.begin_changes()
         if "previous_recommended" not in self.state:
             self.save(previous_recommended={p: promotions[p]["recommendedRelease"] for p in PLATFORMS})
+        if getattr(self.args, "cleanup_old_folders", False) and "cleanup_pending" not in self.state:
+            removable = (self.cleanup_plan[0] if self.cleanup_plan else [])
+            self.save(cleanup_pending=[str(p) for p, _ in removable], cleanup_done=False, cleanup_in_progress=None)
         if self.state["completed"] < 4:
             self.step(STEPS[1], lambda: self.upload_permissions(fix=True), 2, progress=False)
             self.step(STEPS[2], lambda: self.selection(False), 3, progress=False)
@@ -1578,8 +1731,9 @@ class SiteUpdate:
                     print("{} 권장판 · {} (이미 복구됨)".format(platform, clean(item["target"])))
                 else:
                     print("{} 권장판 · 유지 ({} · {})".format(platform, clean(item["current"] or "없음"), item["reason"]))
-            print("참고: 이미 새 런처({})를 받은 PC는 자동으로 이전 버전으로 내려가지 않고 현재 버전을 유지합니다.".format(self.args.version))
-            print("      아직 받지 않은 PC만 되돌린 권장판을 받습니다.")
+            if any(item["action"] == "revert" for item in plan["platforms"].values()):
+                print("참고: 이미 새 런처({})를 받은 PC는 자동으로 이전 버전으로 내려가지 않고 현재 버전을 유지합니다.".format(self.args.version))
+                print("      아직 받지 않은 PC만 되돌린 권장판을 받습니다.")
         print("========================================")
         expected_phrase = "복구 " + prev_ver
         with open("/dev/tty", "r", encoding="utf-8") as terminal:
@@ -1643,12 +1797,12 @@ def main():
     parser.add_argument("--sha256", type=str.lower)
     parser.add_argument("--archive", type=Path, help="승인 SHA-256을 확인한 비공개 번들 사본")
     parser.add_argument("--previous-config", type=Path, help="직전 반영 설정의 절대 경로")
-    parser.add_argument("--unverified-code", action="store_true",
-                        help="--code 없이 실행해 승인 화면에서 16자리 코드를 대조해야 함")
     parser.add_argument("--confirm-rollback", action="store_true",
-                        help="복구 전 대상 표시 및 확인 문구 입력 요구")
+                        help="복구 전 대상 표시 및 확인 문구 입력 요구 (기본 활성화, 호환용)")
     parser.add_argument("--cleanup-old-folders", action="store_true",
                         help="반영과 결과 확인 성공 뒤 오래된 폴더 자동 정리")
+    parser.add_argument("--strict-bundle", action="store_true",
+                        help="서버 .sha256 및 번들 내부 launcher-checksums.json을 필수로 요구")
     args = parser.parse_args()
     if args.expect is not None and (args.site_values is None or not re.fullmatch(VERSION, args.expect[0]) or
                                    not re.fullmatch(SHA, args.expect[1])):
@@ -1691,16 +1845,21 @@ def main():
                 update.step(STEPS[0], update.initialize, show=not exists(update.state_path))
                 if args.operation == "rollback":
                     update.step("서버 원복 사전 점검", update.rollback_preflight, show=False)
-                    if args.confirm_rollback:
-                        update.step("복구 확인", update.rollback_confirm, show=False, progress=False)
+                    update.step("복구 확인", update.rollback_confirm, show=False, progress=False)
                     update.begin_changes()
                     update.step("서버 원복과 확인", update.rollback)
                     print("[{0}/{0}] 100% · {1:.1f}초 · 원복 완료".format(
                         len(ROLLBACK_PROGRESS), time.monotonic() - update.started), flush=True)
                 else:
                     # The approved archive and diagnostic logs can stay on a noexec /tmp.
-                    # Candidate ELF files and the installer run from the verified operator home.
-                    with tempfile.TemporaryDirectory(prefix=".uedt-site-preview-", dir=str(update.home)) as preview:
+                    # For read-only preflight, prefer /tmp when executable so $HOME mtime is untouched.
+                    tmp_noexec = True
+                    try:
+                        tmp_noexec = bool(os.statvfs("/tmp").f_flag & getattr(os, "ST_NOEXEC", 0x800))
+                    except OSError:
+                        pass
+                    preview_base = "/tmp" if (args.operation == "preflight" and not tmp_noexec) else str(update.home)
+                    with tempfile.TemporaryDirectory(prefix=".uedt-site-preview-", dir=preview_base) as preview:
                         preview_path = Path(preview)
                         safe_path(preview_path, is_directory=True)
                         update.preview_bundle = preview_path / BUNDLE
@@ -1743,6 +1902,7 @@ def run_site_values(args):
                         update.apply()
                 elif args.operation == "rollback":
                     update.step("서버 원복 사전 점검", update.rollback_preflight)
+                    update.step("복구 확인", update.rollback_confirm)
                     update.begin_changes()
                     update.step("서버 원복과 확인", update.rollback)
                 else:

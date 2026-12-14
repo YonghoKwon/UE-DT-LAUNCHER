@@ -3,6 +3,7 @@
 
 import argparse
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -134,7 +135,22 @@ def finish_fail(command, message, rc=1, log_path=None):
     return rc
 
 
-def safe_copy_upload_archive(user, home, code):
+def tmp_is_noexec():
+    try:
+        return bool(os.statvfs("/tmp").f_flag & getattr(os, "ST_NOEXEC", 0x800))
+    except OSError:
+        return True
+
+
+def make_tmp_log_file(prefix):
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    fd, path = tempfile.mkstemp(prefix="{}-{}-".format(prefix, stamp), suffix=".log", dir="/tmp")
+    os.fchmod(fd, 0o600)
+    os.close(fd)
+    return Path(path)
+
+
+def safe_copy_upload_archive(user, home, code, work_parent=None):
     upload = home / "uedt-upload"
     if not os.path.lexists(str(upload)):
         raise CliError("업로드 폴더가 없습니다 · 먼저 ~/uedt-upload 폴더를 만들고 파일 6개를 올리세요 · " + str(upload))
@@ -165,7 +181,8 @@ def safe_copy_upload_archive(user, home, code):
                     info.st_uid, user.pw_name, archive))
             if info.st_size <= 0:
                 raise CliError("업로드 파일이 비어 있습니다 · " + str(archive))
-            work_dir = Path(tempfile.mkdtemp(prefix=".uedt-server-work-", dir=str(home)))
+            base_dir = str(work_parent if work_parent is not None else home)
+            work_dir = Path(tempfile.mkdtemp(prefix=".uedt-server-work-", dir=base_dir))
             os.chmod(str(work_dir), 0o700)
             snapshot = work_dir / ARCHIVE
             hasher = hashlib.sha256()
@@ -187,30 +204,25 @@ def safe_copy_upload_archive(user, home, code):
     finally:
         os.close(parent_fd)
 
-    if code is not None:
-        matched = actual_sha == code if len(code) == 64 else actual_sha.startswith(code)
-        if not matched:
+    if code is None:
+        try:
+            require_tty()
+        except CliError:
             shutil.rmtree(str(work_dir), ignore_errors=True)
-            raise CliError("확인 코드가 다릅니다(입력 {}, 실제 {}) · 파일이 변조되었거나 다른 버전입니다 · {}".format(
-                code, actual_sha[:len(code)], archive))
-    else:
-        sidecar = upload / (ARCHIVE + ".sha256")
-        if os.path.lexists(str(sidecar)):
-            try:
-                sfd = os.open(str(sidecar), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(sfd, "rb") as sstream:
-                    sinfo = os.fstat(sstream.fileno())
-                    if stat.S_ISREG(sinfo.st_mode) and sinfo.st_uid == os.getuid() and sinfo.st_nlink == 1:
-                        text = sstream.read(256).decode("ascii", errors="replace").strip().lower()
-                        if text and text != "{}  {}".format(actual_sha, ARCHIVE):
-                            shutil.rmtree(str(work_dir), ignore_errors=True)
-                            raise CliError("파일 내용이 .sha256과 다릅니다(전송 손상) · FTP 바이너리 모드로 다시 올리세요 · " + str(archive))
-            except CliError:
-                raise
-            except OSError:
-                pass
+            raise CliError("터미널이 없어 확인 코드를 입력받을 수 없습니다. --code <16자리 또는 64자리> 를 지정해 다시 실행하세요.") from None
         print("주의: --code 없이 실행했습니다. 같은 폴더의 .sha256은 전송 손상 확인일 뿐 진위 확인이 아닙니다.", flush=True)
-        print("      승인 화면의 확인 코드 [ {} ] 가 가이드와 같은지 반드시 확인하세요.".format(actual_sha[:16]), flush=True)
+        entered = prompt_tty("가이드에 적힌 확인 코드 16자리를 입력하세요: ")
+        try:
+            code = normalize_code(entered)
+        except CliError:
+            shutil.rmtree(str(work_dir), ignore_errors=True)
+            raise
+
+    matched = actual_sha == code if len(code) == 64 else actual_sha.startswith(code)
+    if not matched:
+        shutil.rmtree(str(work_dir), ignore_errors=True)
+        raise CliError("확인 코드가 다릅니다(입력 {}, 실제 {}) · 파일이 변조되었거나 다른 버전입니다 · {}".format(
+            code, actual_sha[:len(code)], archive))
 
     return work_dir, snapshot, actual_sha
 
@@ -290,25 +302,32 @@ def cmd_update_or_check(args, is_update):
     code = normalize_code(args.code or args.sha256)
     if is_update:
         require_tty()
-    work_dir, snapshot, actual_sha = safe_copy_upload_archive(user, home, code)
+    work_parent = None if (is_update or tmp_is_noexec()) else Path("/tmp")
+    work_dir, snapshot, actual_sha = safe_copy_upload_archive(user, home, code, work_parent=work_parent)
     try:
         bundle = extract_and_verify_bundle(snapshot, work_dir)
         version = read_bundle_version(bundle)
         script = bundle / "update-site.py"
         cmd = [sys.executable, "-I", "-B", str(script),
                "apply" if is_update else "preflight",
-               "--version", version, "--sha256", actual_sha, "--archive", str(snapshot)]
+               "--version", version, "--sha256", actual_sha, "--archive", str(snapshot), "--strict-bundle"]
         if args.previous_config:
             cmd.extend(["--previous-config", str(Path(args.previous_config).resolve())])
         if is_update:
             cmd.append("--cleanup-old-folders")
-            if code is None:
-                cmd.append("--unverified-code")
-        rc = subprocess.call(cmd)
-        log_hint = home / "uedt-update-logs" / ("release-" + version)
-        if rc != 0:
-            return finish_fail(op_name, "종료 코드 {}".format(rc), rc=rc, log_path=log_hint if log_hint.exists() else None)
-        return finish_ok(op_name, log_hint if log_hint.exists() else (home / "uedt-update-logs"))
+            rc = subprocess.call(cmd)
+            log_hint = home / "uedt-update-logs" / ("release-" + version)
+            if rc != 0:
+                return finish_fail(op_name, "종료 코드 {}".format(rc), rc=rc, log_path=log_hint if log_hint.exists() else None)
+            return finish_ok(op_name, log_hint if log_hint.exists() else make_tmp_log_file("uedt-server-update"))
+        log_path = make_tmp_log_file("uedt-server-check")
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        log_path.write_bytes(res.stdout)
+        sys.stdout.buffer.write(res.stdout)
+        sys.stdout.buffer.flush()
+        if res.returncode != 0:
+            return finish_fail(op_name, "종료 코드 {}".format(res.returncode), rc=res.returncode, log_path=log_path)
+        return finish_ok(op_name, log_path)
     finally:
         shutil.rmtree(str(work_dir), ignore_errors=True)
 
@@ -358,10 +377,14 @@ def cmd_verify(args):
     verify_bundle_manifest(bundle, allow_extras=frozenset({"SHA256SUMS", CONFIG, "admin-request.txt"}))
     cmd = [sys.executable, "-I", "-B", str(bundle / "update-site.py"),
            "verify", "--version", version, "--sha256", sha]
-    rc = subprocess.call(cmd)
-    if rc != 0:
-        return finish_fail("verify", "결과 확인 실패(종료 코드 {})".format(rc), rc=rc, log_path=log_dir)
-    return finish_ok("verify", log_dir)
+    log_path = make_log_file(home, "verify")
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    log_path.write_bytes(res.stdout)
+    sys.stdout.buffer.write(res.stdout)
+    sys.stdout.buffer.flush()
+    if res.returncode != 0:
+        return finish_fail("verify", "결과 확인 실패(종료 코드 {})".format(res.returncode), rc=res.returncode, log_path=log_path)
+    return finish_ok("verify", log_path)
 
 
 def cmd_rollback(args):
@@ -643,6 +666,8 @@ def _is_owned_regular(path, uid):
 
 
 def _is_owned_log_dir(path, uid):
+    if not re.fullmatch(r"(?:preflight|verify)-[A-Za-z0-9_]{8}", path.name):
+        return None
     try:
         info = path.lstat()
     except OSError:
@@ -650,17 +675,20 @@ def _is_owned_log_dir(path, uid):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
         return None
     total = 0
-    for root_str, dirs, files in os.walk(str(path), followlinks=False):
-        root_p = Path(root_str)
-        for d in dirs:
-            dinfo = (root_p / d).lstat()
-            if not stat.S_ISDIR(dinfo.st_mode) or dinfo.st_uid != uid:
-                return None
-        for f in files:
-            finfo = (root_p / f).lstat()
-            if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != uid or finfo.st_nlink != 1:
-                return None
-            total += finfo.st_size
+    try:
+        entries = list(path.iterdir())
+    except OSError:
+        return None
+    for child in entries:
+        try:
+            finfo = child.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != uid or finfo.st_nlink != 1:
+            return None
+        if not re.fullmatch(r"(?:step-[A-Za-z0-9_]+\.log(?:\.share\.log)?|error\.log(?:\.share\.log)?)", child.name):
+            return None
+        total += finfo.st_size
     return info, total
 
 
@@ -676,6 +704,7 @@ def collect_cleanable_logs(home, keep, tmp_dir=Path("/tmp")):
     # 1. Home logs (never touch release-*, uedt-key-backup, uedt-bundle, uedt-upload, .uedt-package)
     home_patterns = (
         r"uedt-(?:server-values|stage-launchers|prepare|extract|server-setup|server-verify|package-[a-z-]+)-.+\.log(?:\.share\.log)?",
+        r"\.uedt-tool-prepare\.[A-Za-z0-9_]+\.log(?:\.share\.log)?",
     )
     if home.is_dir():
         for entry in home.iterdir():
@@ -699,12 +728,12 @@ def collect_cleanable_logs(home, keep, tmp_dir=Path("/tmp")):
             # Strictly NEVER touch release-* (including .rolled-back-*)
             if entry.name.startswith("release-"):
                 continue
-            if re.fullmatch(r"(?:preflight|verify)-.+", entry.name):
+            if re.fullmatch(r"(?:preflight|verify)-[A-Za-z0-9_]{8}", entry.name):
                 res = _is_owned_log_dir(entry, uid)
                 if res is not None:
                     info, size = res
                     categories["점검·확인 기록 (~/uedt-update-logs)"].append((entry, info.st_mtime_ns, size, True, info))
-            elif re.fullmatch(r"(?:status|init-[a-z-]+|app-[a-z-]+)-.+\.log(?:\.share\.log)?", entry.name):
+            elif re.fullmatch(r"(?:status|verify|init-[a-z-]+|app-[a-z-]+)-.+\.log(?:\.share\.log)?", entry.name):
                 info = _is_owned_regular(entry, uid)
                 if info is not None:
                     categories["점검·확인 기록 (~/uedt-update-logs)"].append(
@@ -715,7 +744,7 @@ def collect_cleanable_logs(home, keep, tmp_dir=Path("/tmp")):
                     categories["비정상 종료 기록"].append((entry, info.st_mtime_ns, info.st_size, False, info))
 
     # 3. /tmp operator-owned share/check/error logs
-    tmp_share_pat = r"(?:uedt-update-check|uedt-guide)-.+\.log(?:\.share\.log)?"
+    tmp_share_pat = r"(?:uedt-update-check|uedt-server-check|uedt-guide)-.+\.log(?:\.share\.log)?"
     tmp_crash_pat = r"(?:uedt-update-error|uedt-operator-error|uedt-server-error)-.+\.log(?:\.share\.log)?"
     if tmp_dir.is_dir():
         for entry in tmp_dir.iterdir():
@@ -742,44 +771,53 @@ def cmd_log_clean(args):
     _, home = operator_home()
     if args.keep < 0:
         raise CliError("--keep 은 0 이상의 정수여야 합니다.", rc=2)
-    to_delete, kept_total = collect_cleanable_logs(home, args.keep)
-    if not to_delete:
-        print("정리할 오래된 로그가 없습니다 (종류별 최근 {}개 보존, 현재 보존 {}개).".format(args.keep, kept_total), flush=True)
-        return 0
-    total_size = sum(item[3] for item in to_delete)
-    print("삭제 대상 로그 {}개 (총 {}, 종류별 최근 {}개 보존):".format(len(to_delete), format_bytes(total_size), args.keep))
-    for cat, path, _, size, is_dir, _ in to_delete:
-        kind = "폴더" if is_dir else "파일"
-        print("  [{}] {} ({}, {})".format(cat, path, kind, format_bytes(size)))
-    print("참고: release-* 반영 기록, 키 백업(~/uedt-key-backup), 서버 감사 기록, 진행 중 작업은 지우지 않습니다.")
-    if not args.yes:
+    if os.path.lexists(str(PENDING)):
+        raise CliError("진행 중인 설치 작업이 있어 로그 정리를 실행할 수 없습니다.")
+    home_fd = os.open(str(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(home_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CliError("진행 중인 서버 작업이 있어 로그 정리를 실행할 수 없습니다. 작업이 끝난 뒤 다시 시도하세요.") from None
+        to_delete, kept_total = collect_cleanable_logs(home, args.keep)
+        if not to_delete:
+            print("정리할 오래된 로그가 없습니다 (종류별 최근 {}개 보존, 현재 보존 {}개).".format(args.keep, kept_total), flush=True)
+            return 0
+        total_size = sum(item[3] for item in to_delete)
+        print("삭제 대상 로그 {}개 (총 {}, 종류별 최근 {}개 보존):".format(len(to_delete), format_bytes(total_size), args.keep))
+        for cat, path, _, size, is_dir, _ in to_delete:
+            kind = "폴더" if is_dir else "파일"
+            print("  [{}] {} ({}, {})".format(cat, path, kind, format_bytes(size)))
+        print("참고: release-* 반영 기록, 키 백업(~/uedt-key-backup), 서버 감사 기록, 진행 중 작업은 지우지 않습니다.")
         answer = prompt_tty("위 로그를 삭제할까요? [y/N] ")
         if answer not in ("y", "Y"):
             print("로그 정리를 취소했습니다.", flush=True)
             return 0
-    uid = os.getuid()
-    deleted_count = 0
-    deleted_bytes = 0
-    for _, path, _, size, is_dir, orig_info in to_delete:
-        try:
-            cur = path.lstat()
-            if not os.path.samestat(cur, orig_info) or cur.st_uid != uid:
-                continue
-            if is_dir:
-                if _is_owned_log_dir(path, uid) is None:
+        uid = os.getuid()
+        deleted_count = 0
+        deleted_bytes = 0
+        for _, path, _, size, is_dir, orig_info in to_delete:
+            try:
+                cur = path.lstat()
+                if not os.path.samestat(cur, orig_info) or cur.st_uid != uid:
                     continue
-                shutil.rmtree(str(path))
-            else:
-                if not stat.S_ISREG(cur.st_mode) or cur.st_nlink != 1:
-                    continue
-                path.unlink()
-            deleted_count += 1
-            deleted_bytes += size
-        except OSError:
-            pass
-    print("✅ log clean 완료 · {}개 삭제 ({}) · 최근 {}개 보존".format(
-        deleted_count, format_bytes(deleted_bytes), kept_total), flush=True)
-    return 0
+                if is_dir:
+                    if _is_owned_log_dir(path, uid) is None:
+                        continue
+                    shutil.rmtree(str(path))
+                else:
+                    if not stat.S_ISREG(cur.st_mode) or cur.st_nlink != 1:
+                        continue
+                    path.unlink()
+                deleted_count += 1
+                deleted_bytes += size
+            except OSError:
+                pass
+        print("✅ log clean 완료 · {}개 삭제 ({}) · 최근 {}개 보존".format(
+            deleted_count, format_bytes(deleted_bytes), kept_total), flush=True)
+        return 0
+    finally:
+        os.close(home_fd)
 
 
 def print_help():
@@ -794,7 +832,7 @@ def print_help():
   uedt-server init [apply|verify] [--code ...]  새 서버 초기 세팅
   uedt-server enroll                            신규 PC 등록 승인 콘솔 열기
   uedt-server app <start|intake|approve|promote|verify|rollback|status>  3D 앱 패키지 등록
-  uedt-server log clean [--keep 20] [--yes]     오래된 점검·준비·오류 로그 정리
+  uedt-server log clean [--keep 20]             오래된 점검·준비·오류 로그 정리 (목록 확인 후 y 입력)
   uedt-server help                              이 도움말 표시""")
     return 0
 
@@ -837,7 +875,6 @@ def build_parser():
     log_sub = p_log.add_subparsers(dest="log_action")
     p_clean = log_sub.add_parser("clean", add_help=False)
     p_clean.add_argument("--keep", type=int, default=20)
-    p_clean.add_argument("--yes", action="store_true")
 
     sub.add_parser("help", add_help=False)
     return parser

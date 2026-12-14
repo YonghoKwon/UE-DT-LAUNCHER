@@ -29,7 +29,7 @@ def installed_uedt_server():
 
 def main():
     if sys.argv[1:] in (["--help"], ["-h"]):
-        print("uedt-clean-logs [--keep N] [--yes] · uedt-server log clean으로 연결합니다.")
+        print("uedt-clean-logs [--keep N] · uedt-server log clean으로 연결합니다.")
         return 0
     helper = installed_uedt_server()
     if helper is not None:
