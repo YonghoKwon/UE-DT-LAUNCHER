@@ -318,7 +318,8 @@ def main():
 
     commit = subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
     with tempfile.TemporaryDirectory(prefix="uedt-pub-test-") as tmp:
-        base = Path(tmp)
+        # Windows runners can supply an 8.3 TEMP path, but the release inventory requires canonical paths.
+        base = Path(tmp).resolve(strict=True)
         install_fake_gh(base / "bin")
         candidate, approved_sha, hashes = build_candidate(base, commit)
 
