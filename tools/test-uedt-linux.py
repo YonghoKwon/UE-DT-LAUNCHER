@@ -2,15 +2,20 @@
 """Unit tests for scripts/uedt-linux (cross-platform syntax + Linux behavior)."""
 
 import ast
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import platform
 import py_compile
+import runpy
 import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
+from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -36,12 +41,112 @@ def test_help():
     if platform.system() != "Linux":
         print("SKIP help invocation on non-Linux")
         return
-    res = subprocess.run([sys.executable, str(SCRIPT), "help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    out = res.stdout.decode("utf-8")
-    assert res.returncode == 0, res.stderr.decode("utf-8")
-    for sub in ("update", "status", "disk status", "location", "uninstall", "setup", "log clean", "enroll-finish", "enroll-retry", "run", "adopt"):
-        assert sub in out, f"Missing {sub} in help output"
-    print("PASS help lists all required subcommands")
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+
+    def invoke(args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_fits(out, max_lines):
+        lines = out.splitlines()
+        assert len(lines) <= max_lines, out
+        for line in lines:
+            width = sum(2 if unicodedata.east_asian_width(char) in "FW" else 1 for char in line)
+            assert width <= 80, (width, line)
+
+    with tempfile.TemporaryDirectory(prefix="uedt-linux-help-") as tmp:
+        home = Path(tmp)
+        marker = home / ".uedt-linux" / "install.json"
+        marker.parent.mkdir(mode=0o700)
+        marker.write_bytes(b'{"legacy":true}\n')
+
+        def snapshot():
+            return {path.relative_to(home): (path.stat().st_mode, path.stat().st_mtime_ns,
+                                            path.read_bytes() if path.is_file() else None)
+                    for path in home.rglob("*")}
+
+        before = snapshot()
+        def forbid_home():
+            raise AssertionError("help or input errors looked up registration files")
+
+        with patch.dict(namespace, {"account_home": forbid_home}), patch(
+                "subprocess.run", side_effect=AssertionError("help launched a process")):
+            for name in ("uninstall", "update"):
+                code, out, err = invoke([name, "--help"])
+                assert code == 0 and not err and "정상 결과" in out, (name, code, out, err)
+
+            commands = namespace["COMMANDS"]
+            expected = ("status", "disk status", "location", "location set", "location adopt",
+                        "update", "run", "setup", "enroll-finish", "enroll-retry", "adopt",
+                        "uninstall", "log clean")
+            assert set(expected) == {" ".join(key) for key in commands}
+            assert {entry.handler for entry in commands.values()} == {
+                value for key, value in namespace.items() if key.startswith("cmd_") and key != "cmd_help"
+            }
+            handler_codes = {entry.handler.__code__ for entry in commands.values()}
+
+            def forbid_dispatch(frame, event, arg):
+                if event == "call" and frame.f_code in handler_codes:
+                    raise AssertionError("help invoked " + frame.f_code.co_name)
+
+            count = 0
+            sys.setprofile(forbid_dispatch)
+            try:
+                for uid in (0, 65534):
+                    with patch("os.geteuid", return_value=uid):
+                        code, general, err = invoke([])
+                        assert code == 0 and not err
+                        assert general.splitlines()[-1] == "명령별 설명: uedt-linux help <명령>"
+                        assert_fits(general, 24)
+                        listed = {line.lstrip().split("  ", 1)[0] for line in general.splitlines()
+                                  if line.startswith("  ")}
+                        assert listed == set(expected)
+                        for flag in ("help", "--help", "-help", "-h", "-?"):
+                            assert invoke([flag]) == (0, general, "")
+                        for name in (*expected, "location show"):
+                            args = name.split()
+                            result = invoke(["help", *args])
+                            assert result[0] == 0 and not result[2], (name, result)
+                            title = "location" if name == "location show" else name
+                            assert result[1].splitlines()[0] == "uedt-linux " + title
+                            assert_fits(result[1], 24)
+                            assert "정상 결과" in result[1].splitlines()[-1]
+                            for flag in ("help", "--help", "-help", "-h", "-?"):
+                                for pos in range(len(args) + 1):
+                                    assert invoke(args[:pos] + [flag] + args[pos:]) == result
+                                    count += 1
+                            if name == "run":
+                                assert invoke(["run", "--help", "--", "-?"]) == result
+
+                        for args, suggestion in ((["updat"], "update"), (["disk"], "disk status"),
+                                                 (["log"], "log clean"), (["disk", "stats"], "disk status"),
+                                                 (["location", "sett"], "location set")):
+                            code, out, err = invoke(args)
+                            assert code == 2 and not out, (args, code, out, err)
+                            assert "uedt-linux " + suggestion in err and "명령" in err, (args, err)
+            finally:
+                sys.setprofile(None)
+        assert snapshot() == before, "help or input errors changed files"
+
+    with patch("os.geteuid", return_value=65534), patch.dict(namespace, {
+            "resolve_target": lambda launcher, config: (launcher, config)}), patch("subprocess.run") as run:
+        run.return_value.returncode = 0
+        tail = ["--help", "-help", "-h", "-?", "help", "--config", "app-option"]
+        assert invoke(["run", "--launcher", "/launcher", "--config", "/registration", "--", *tail])[0] == 0
+        run.assert_called_once_with(["/launcher", "run", "--config", "/registration", "--", *tail])
+
+    ascii_env = dict(os.environ, PYTHONIOENCODING="ascii")
+    res = subprocess.run([sys.executable, str(SCRIPT), "help"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=ascii_env)
+    assert (res.returncode, res.stdout.decode("utf-8"), res.stderr) == (0, general, b"")
+    res = subprocess.run([sys.executable, str(SCRIPT), "disk"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=ascii_env)
+    assert res.returncode == 2 and not res.stdout
+    assert "하위 명령을 지정하세요" in res.stderr.decode("utf-8")
+    print("PASS help and dispatch agree, {} placements without dispatch or file changes".format(count))
 
 
 def test_linux_behavior():

@@ -69,6 +69,10 @@ jobs:
           python tools/test-company-rollout-guide.py
           python tools/test-markdown-anchors.py
 
+      - name: Linux short command contracts
+        if: runner.os == 'Linux'
+        run: python tools/test-uedt-linux.py
+
       - name: Linux headless rendering prerequisites
         if: runner.os == 'Linux'
         run: |
