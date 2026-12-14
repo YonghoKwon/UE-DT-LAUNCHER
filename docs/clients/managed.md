@@ -76,7 +76,9 @@ sudo /opt/ue-dt-launcher/UeDtLauncher enroll finish --storage managed --server-u
 
 ### 서버에서 여러 PC 승인
 
-서버 운영자는 확인한 공개 요청만 권한이 제한된 폴더에 모읍니다. 관리자가 대조한 주소를 사용하려면 UTF-8 CSV에 `clientId,address` 헤더와 `demo-pc,192.0.2.44/32`와 같은 행을 넣습니다. 서버가 관측한 주소를 허용할 수 있다고 판정한 경우 `--address-source observed`를 사용할 수 있습니다.
+서버 운영자는 확인한 공개 요청만 권한이 제한된 폴더에 모읍니다. `--address-source observed`는 요청 파일에 PC가 기록한 IPv4 목록을 사용합니다. 목록의 모든 주소를 독립적으로 대조해 허용 범위와 일치할 때만 사용하세요.
+
+NAT나 여러 네트워크 인터페이스 때문에 실제로 허용할 주소가 목록과 다르면, 관리자가 확인한 주소를 UTF-8 CSV에 작성합니다. 헤더는 `clientId,address`이고 데이터 행은 `demo-pc,192.0.2.44/32`와 같은 형식입니다. 이 CSV로 미리보기를 실행한 뒤 승인합니다.
 
 ```bash
 server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
