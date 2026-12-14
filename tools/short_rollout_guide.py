@@ -60,6 +60,8 @@ REQUIRED_BLOCK_COUNTS = {1: (0, 1), 2: (1, 1, 0, 1), 3: (1,), 4: (1, 1, 1, 2),
                          5: (0,), 6: (1, 0, 1, 0), 8: (1, 1, 1, 1, 1)}
 HELP_SECTIONS = {"[선택] 패키징 서버 명령": "uedt-server", "[선택] Linux 런처 명령": "uedt-linux"}
 LINUX_REPAIR_STEP = "[선택] 권한 오류가 나왔을 때만"
+LINUX_REPAIR_MAX_LINES = 15
+MAX_BLOCK_LINES = 10
 PC_PLACEHOLDERS = {"demo-linux-pc", "example-linux-pc", "your-linux-pc", "your-pc-name", "pc-name"}
 RISK_WARNINGS = {
     "[제거] Linux": "이 Linux PC에서 런처를 계속 쓸 때",
@@ -378,13 +380,13 @@ def check_short_guide(text, approved_hashes):
                 next_block = blocks[position + 1].start() if position + 1 < len(blocks) else len(step)
                 require(RESULT.search(step, block.end(), next_block), f"{label} · 명령 뒤 정상 화면")
                 lines = source.splitlines()
-                # Older installations need a read-only pairing check before permission repair.
-                limit = 75 if label == LINUX_REPAIR_STEP and "UEDT_INSTALL_PAIR" in source else 10
+                is_linux_repair = chapter[1] == "3" and label == LINUX_REPAIR_STEP
+                limit = LINUX_REPAIR_MAX_LINES if is_linux_repair else MAX_BLOCK_LINES
                 require(0 < len(lines) <= limit, f"{label} · 블록 {limit}줄")
                 for line in lines:
                     exempt = any(re.search(r"(?<![0-9a-f])" + sha + r"(?![0-9a-f])", line)
                                  for sha in approved_hashes)
-                    require(len(line) <= 100 or exempt, f"{label} · 한 줄 100자")
+                    require(len(line) <= 100 or (exempt and not is_linux_repair), f"{label} · 한 줄 100자")
         require(required == [(i, len(required)) for i in range(1, len(required) + 1)],
                 f"{chapter[1]}장 단계 번호")
         if chapter[1] == "10":
