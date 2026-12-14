@@ -247,9 +247,9 @@ public static partial class Program
             throw new LogFileCleanup.BoundaryException("기존 uedt-linux 설정 파일을 읽을 수 없어 보존했습니다: " + statePath);
         }
         if (existing is not { Schema: 1, Installations: not null } ||
-            existing.Installations.Any(entry => entry is null ||
-                !Path.IsPathFullyQualified(entry.Launcher ?? "") || !Path.IsPathFullyQualified(entry.Config ?? "") ||
-                entry.Launcher.Contains('\0') || entry.Config.Contains('\0')))
+            existing.Installations.Any(entry => entry is not { Launcher: { } launcher, Config: { } config } ||
+                !Path.IsPathFullyQualified(launcher) || !Path.IsPathFullyQualified(config) ||
+                launcher.Contains('\0') || config.Contains('\0')))
             throw new LogFileCleanup.BoundaryException("기존 uedt-linux 설정 파일 형식을 확인할 수 없어 보존했습니다: " + statePath);
         return existing;
     }
