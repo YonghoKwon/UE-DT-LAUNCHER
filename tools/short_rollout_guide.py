@@ -257,7 +257,7 @@ def detailed_help(help_details):
         lines.extend(("| 도움말 대상 | 옵션 |", "|---|---|"))
         for command, options in commands.items():
             if options:
-                descriptions = " · ".join(option.replace("|", "/") for option in options)
+                descriptions = " · ".join(option.replace("|", r"\|") for option in options)
                 lines.append(f"| `{command}` | {descriptions} |")
         lines.append("")
     return "\n".join(lines).rstrip()
