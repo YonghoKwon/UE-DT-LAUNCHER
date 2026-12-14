@@ -368,8 +368,11 @@ class TestR13ServerContracts(unittest.TestCase):
 
 
     @unittest.skipUnless(os.name == "posix", "POSIX log ownership checks")
-    def test_log_cleanup_preserves_documents_that_resemble_logs(self):
+    def test_log_cleanup_matches_package_guide_and_preserves_documents(self):
         mod = runpy.run_path(str(REPO / "packaging/linux/dt-setup/tools/uedt-server"))
+        guide = import_module("render-company-rollout")
+        stages = ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback")
+        self.assertEqual(guide.PACKAGE_STAGES, stages)
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             logs = home / "uedt-update-logs"
@@ -379,8 +382,19 @@ class TestR13ServerContracts(unittest.TestCase):
                 write_file(path, "personal\n")
             actual = logs / "verify-20261214T000000Z-a0b1c2d3.log"
             write_file(actual, "generated\n")
+            expected = {actual}
+            for stage in guide.PACKAGE_STAGES:
+                with tempfile.NamedTemporaryFile(prefix="uedt-package-" + stage + "-", suffix=".log",
+                                                 dir=home, delete=False) as file:
+                    file.write(b"generated\n")
+                    expected.add(Path(file.name))
+                share = Path(file.name + ".share.log")
+                write_file(share, "generated share\n")
+                expected.add(share)
+            for name in ("uedt-package-start-a1b2c3d4.log", "uedt-package-status-a1b2c3d4.log"):
+                write_file(home / name, "user file\n")
             deleted, _ = mod["collect_cleanable_logs"](home, keep=0, tmp_dir=home)
-            self.assertEqual({row[1] for row in deleted}, {actual})
+            self.assertEqual({row[1] for row in deleted}, expected)
 
     def completed_site(self, home, cleanup_done=False, final_verified=False):
         mod = runpy.run_path(str(REPO / "packaging/linux/dt-setup/update-site.py"))

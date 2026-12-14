@@ -48,12 +48,13 @@
 | Linux 런처 업데이트 | <code>{{TRANSFER_ROOT}}/ue-dt-launcher-{{VERSION}}-linux-x64/</code> | `ue-dt-launcher-{{VERSION}}-linux-x64.zip`, `ue-dt-launcher-{{VERSION}}-linux-x64.release.json` | 2개 | 운영자가 2단계 사본 준비 블록을 실행하면 도구가 홈에 복사합니다. |
 | Windows 런처 업데이트 | <code>{{TRANSFER_ROOT}}/ue-dt-launcher-{{VERSION}}-windows-x64/</code> | `ue-dt-launcher-{{VERSION}}-windows-x64.zip`, `ue-dt-launcher-{{VERSION}}-windows-x64.release.json` | 2개 | 운영자가 2단계 사본 준비 블록을 실행하면 도구가 홈에 복사합니다. |
 
-런처 전용 폴더가 없으면 표의 경로에 OS별 폴더를 만들고 해당 두 파일을 바이너리로 올리세요. 이미 홈에 6개를 올렸다면 홈 파일을 보관하고 런처 4개를 표의 전용 폴더에 전송하세요.
+런처 전용 폴더가 없으면 표의 경로에 OS별 폴더를 만들고 해당 두 파일을 바이너리로 올리세요. {{SERVER_UPLOAD_HINT}}
 
 3D 앱의 ZIP과 `release.json`은 [8장의 전용 FTP 폴더](#8-3d-앱-패키지-올리기와-등록)로 보냅니다.
 
 서버 운영 계정으로 로그인하고 홈에서 실행합니다. 승인한 서버 번들 사본의 경로는 <code>{{APPROVED_ARCHIVE}}</code>입니다.
 
+{{FIRST_SERVER_UPDATE}}
 ### 2단계 · 값 세팅과 서버 도구 준비
 
 **[패키징 서버 · `{{SERVER_ACCOUNT}}`]**

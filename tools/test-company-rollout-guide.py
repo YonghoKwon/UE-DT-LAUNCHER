@@ -60,15 +60,21 @@ def package_bash_blocks(package):
     return blocks
 
 
-def fixture_server_bundle(path):
+def fixture_server_bundle(path, *, short_update=False):
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
         for name in guide.SERVER_TOOLS:
             source = guide.REPO / ("packaging/linux/dt-setup" if name == "update-site.py" else "scripts") / name
             (folder / name).write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+        tools = guide.SERVER_TOOLS
+        if short_update:
+            tool = folder / guide.SERVER_UPDATE_TOOL
+            tool.parent.mkdir()
+            tool.write_bytes((guide.REPO / "packaging/linux/dt-setup" / guide.SERVER_UPDATE_TOOL).read_bytes())
+            tools = (*tools, guide.SERVER_UPDATE_TOOL)
         manifest = folder / "SHA256SUMS"
         manifest.write_text("".join("{}  {}\n".format(checksums.digest(folder / name), name)
-                                    for name in guide.SERVER_TOOLS), encoding="ascii", newline="\n")
+                                    for name in tools), encoding="ascii", newline="\n")
         with tarfile.TarFile.gzopen(str(path), "w") as bundle:
             for member in folder.iterdir():
                 bundle.add(member, arcname="ue-dt-server-rhel84/" + member.name)
@@ -79,7 +85,7 @@ def fixture_server_bundle(path):
                 bundle.addfile(member, BytesIO(b"fixture"))
 
 
-def fixture(root, version=VERSION):
+def fixture(root, version=VERSION, *, short_update=False):
     files = guide.REPO / "scripts"
     source = (files / "prepare-launcher-folder.ps1").read_text(encoding="utf-8-sig")
     fallback = r"""    & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args"""
@@ -88,7 +94,7 @@ def fixture(root, version=VERSION):
     (root / "prepare-launcher-folder.ps1").write_text(prepare, encoding="utf-8-sig", newline="\n")
     for name in guide.ARCHIVES:
         if name == guide.SERVER:
-            fixture_server_bundle(root / name)
+            fixture_server_bundle(root / name, short_update=short_update)
         elif name == "launcher-linux-x64.zip":
             with zipfile.ZipFile(root / name, "w") as package:
                 tar_bytes = BytesIO()
@@ -1042,8 +1048,26 @@ def check_candidate(base, assets, private_guide):
         shutil.copyfile(assets / name, public / name)
 
 
+def check_first_server_update():
+    with tempfile.TemporaryDirectory() as temporary:
+        assets = Path(temporary)
+        version = "1.2.3"
+        fixture(assets, version, short_update=True)
+        records = guide.inventory(assets, version, COMMIT)
+        rendered = guide.render(version, "`fixture`", COMMIT, records,
+                                tool_hashes=guide.server_tool_hashes(assets / guide.SERVER),
+                                linux_setup_members=guide.linux_setup_inventory(assets / "launcher-linux-x64.zip"))
+        script = next(block for block in re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
+                      if block.startswith("(A=ue-dt-server-rhel84.tar.gz;"))
+        lines = script.splitlines()
+        assert len(lines) == 8 and all(len(line) <= 100 for line in lines[1:])
+        assert "S=" + records[guide.SERVER][1] + ";" in lines[0]
+        assert guide.FIRST_UPDATE_SHA not in rendered and "UEDT_BUNDLE_SHA256" not in script
+
+
 def main():
     check_rollout_changes()
+    check_first_server_update()
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
         built = base / "build"

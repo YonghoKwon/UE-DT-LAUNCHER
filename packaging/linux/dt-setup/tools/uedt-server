@@ -726,7 +726,7 @@ def collect_cleanable_logs(home, keep, tmp_dir=Path("/tmp")):
     # 1. Home logs (never touch release-*, uedt-key-backup, uedt-bundle, uedt-upload, .uedt-package)
     home_patterns = (
         r"uedt-(?:server-values|stage-launchers|extract|server-setup|server-verify|"
-        r"package-(?:start|intake|approve|promote|verify|rollback|status))-" + PY_LOG_ID + LOG_SUFFIX,
+        r"package-(?:values|intake|approve|preview|promote|verify|rollback-preview|rollback))-" + PY_LOG_ID + LOG_SUFFIX,
         r"\.uedt-tool-prepare\." + SHELL_LOG_ID + r"(?:\.share)?\.log",
     )
     if home.is_dir():
