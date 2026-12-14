@@ -557,6 +557,102 @@ public sealed class PortableUninstallTests
 
     private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
 
+    [Theory]
+    [InlineData("172.20.0.5", false, false)]
+    [InlineData("172.20.0.5", true, true)]
+    [InlineData(null, false, false)]
+    [InlineData(null, true, true)]
+    public async Task EnrollmentRequestFileMatchingSessionIsRemoved(string? observedAddress, bool removeApps, bool removeSupportLogs)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var app = await fixture.AddApp();
+        var diagnosis = await fixture.AddDiagnosis("fixture-pc");
+        var (requests, requestPath) = await fixture.AddEnrollmentSession("fixture-pc", observedAddress);
+        Assert.Equal(observedAddress is null ? "fixture-pc.enroll.json" : $"fixture-pc@{observedAddress}.enroll.json",
+            Path.GetFileName(requestPath));
+
+        var plan = fixture.Plan(removeApps, removeSupportLogs);
+        Assert.Empty(plan.Blocks);
+        var entry = Assert.Single(plan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, requestPath));
+        Assert.True(entry.Remove);
+        Assert.False(entry.NeedsLauncherFileReview);
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.False(File.Exists(requestPath));
+        Assert.False(Directory.Exists(requests));
+        Assert.Equal(!removeApps, File.Exists(app));
+        Assert.Equal(!removeSupportLogs, File.Exists(diagnosis));
+    }
+
+    [Theory]
+    [InlineData("172.20.0.5", "client")]
+    [InlineData("172.20.0.5", "key")]
+    [InlineData("172.20.0.5", "corrupt")]
+    [InlineData(null, "client")]
+    [InlineData(null, "key")]
+    [InlineData(null, "corrupt")]
+    public async Task EnrollmentRequestFileWithMismatchedOrUnreadableContentIsPreserved(string? observedAddress, string tamper)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var (requests, requestPath) = await fixture.AddEnrollmentSession("fixture-pc", observedAddress);
+        if (tamper == "corrupt")
+            await File.WriteAllTextAsync(requestPath, "{ not valid json");
+        else
+        {
+            var bundle = await JsonFiles.ReadAsync<DeviceEnrollmentBundle>(requestPath);
+            var changed = tamper == "client"
+                ? bundle with { ClientId = "other-pc" }
+                : bundle with { KeyId = "other-key-id" };
+            await JsonFiles.WriteAsync(requestPath, changed);
+        }
+        var originalHash = Hash(requestPath);
+
+        var plan = fixture.Plan();
+        Assert.Empty(plan.Blocks);
+        var entry = Assert.Single(plan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, requestPath));
+        Assert.False(entry.Remove);
+        Assert.True(entry.NeedsLauncherFileReview);
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.True(File.Exists(requestPath));
+        Assert.Equal(originalHash, Hash(requestPath));
+        Assert.True(Directory.Exists(requests));
+    }
+
+    [Fact]
+    public async Task OtherPcRequestAndUserFilesInEnrollmentFolderArePreserved()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var (requests, requestPath) = await fixture.AddEnrollmentSession("fixture-pc", "172.20.0.5");
+        var otherPcRequest = Path.Combine(requests, "other-pc@172.20.0.5.enroll.json");
+        var otherBundle = (await JsonFiles.ReadAsync<DeviceEnrollmentBundle>(requestPath)) with
+        {
+            ClientId = "other-pc", KeyId = "other-pc-key"
+        };
+        await JsonFiles.WriteAsync(otherPcRequest, otherBundle);
+        var userFile = Path.Combine(requests, "user-note.txt");
+        await File.WriteAllTextAsync(userFile, "keep me");
+
+        var plan = fixture.Plan();
+        Assert.Empty(plan.Blocks);
+        Assert.True(Assert.Single(plan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, requestPath)).Remove);
+        var otherEntry = Assert.Single(plan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, otherPcRequest));
+        Assert.False(otherEntry.Remove);
+        Assert.True(otherEntry.NeedsLauncherFileReview);
+        var userEntry = Assert.Single(plan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, userFile));
+        Assert.False(userEntry.Remove);
+        Assert.True(userEntry.NeedsLauncherFileReview);
+
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.False(File.Exists(requestPath));
+        Assert.True(File.Exists(otherPcRequest));
+        Assert.Equal("keep me", await File.ReadAllTextAsync(userFile));
+    }
+
     private static string[] Snapshot(string root) => Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)
         .Order(SafePath.FileSystemComparer).Select(path => Path.GetRelativePath(root, path) + "|" +
             (Directory.Exists(path) ? "directory" : Hash(path))).ToArray();
@@ -683,6 +779,27 @@ public sealed class PortableUninstallTests
             var state = await JsonFiles.ReadAsync<InstallState>(statePath);
             state.ManifestSha256 = Hash(manifestPath);
             await JsonFiles.WriteAsync(statePath, state);
+        }
+
+        internal async Task<(string RequestsDirectory, string RequestPath)> AddEnrollmentSession(string pcName, string? observedAddress)
+        {
+            var requests = Directory.CreateDirectory(Configuration + ".enrollment").FullName;
+            var sessionPath = System.IO.Path.Combine(requests, EnrollmentWizard.SessionFileName);
+            using var signingKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var publicPem = signingKey.ExportSubjectPublicKeyInfoPem();
+            var publicSha = Convert.ToHexString(SHA256.HashData(signingKey.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+            var profile = new EnrollmentProfile(1, "https://updates.example.com", "fixture", "prod", "stable",
+                Account.Profile, "fixture-key", publicPem, publicSha);
+            using var deviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var bundle = new DeviceEnrollmentBundle(1, pcName, pcName + "-key",
+                deviceKey.ExportSubjectPublicKeyInfoPem(), "fixture-host", ["192.0.2.10"], DateTimeOffset.UtcNow);
+            if (observedAddress is not null)
+                bundle = bundle with { Observation = new EnrollmentObservation(observedAddress, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), "fixture-proof") };
+            var session = new EnrollmentSession(1, LauncherBuildInfo.Platform, profile, bundle);
+            await JsonFiles.WriteAsync(sessionPath, session);
+            var requestPath = EnrollmentWizard.RequestPath(sessionPath, bundle);
+            await JsonFiles.WriteAsync(requestPath, bundle);
+            return (requests, requestPath);
         }
 
         internal async Task<string> AddDiagnosis(string pcName)

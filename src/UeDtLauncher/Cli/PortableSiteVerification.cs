@@ -59,7 +59,8 @@ public static partial class Program
         try
         {
             var expected = Convert.ToHexString(SHA256.HashData(ReadEmbeddedLinuxCliScript()));
-            if (string.Equals(ReadLinuxCliDigest(target), expected, StringComparison.OrdinalIgnoreCase))
+            if (PortableUninstallFiles.Attributes(target) is not null &&
+                string.Equals(ReadLinuxCliDigest(target), expected, StringComparison.OrdinalIgnoreCase))
                 return await VerifyCurrentUpdateAsync(Path.GetFullPath(configPath), normalizeLegacyRegistration: true);
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))

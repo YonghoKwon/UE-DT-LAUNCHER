@@ -99,10 +99,11 @@ internal sealed partial class PortableUninstall
                             AddPendingKey(keyPath + ".abandoned", record);
                         }
                     }
+                    var expectedRequest = EnrollmentWizard.RequestPath(session, record.Bundle);
                     Enumerate(requests, 0, path =>
                     {
-                        if (Path.GetFileName(path) == record.Bundle.ClientId + ".enroll.json")
-                            FileEntry(path, "선택한 등록의 공개 요청 사본", cleanupRoot: requests);
+                        if (Paths.Equals(Path.GetFullPath(path), expectedRequest))
+                            AddEnrollmentRequest(path, record, requests);
                         else if (!entries.ContainsKey(path)) Keep(path, Unverified, needsLauncherFileReview: true);
                     }, launcherFiles: true);
                     if (OperatingSystem.IsWindows() && PortableUninstallFiles.Attributes(profile).HasValue)
@@ -117,6 +118,30 @@ internal sealed partial class PortableUninstall
         }
         cleanupDirectories[root] = true;
         return true;
+    }
+
+    private void AddEnrollmentRequest(string path, EnrollmentSession record, string requests)
+    {
+        try
+        {
+            if (PortableUninstallFiles.Attributes(path) is null) return;
+            using var input = UninstallRegistrations.Open(path);
+            using var buffer = new MemoryStream();
+            input.CopyTo(buffer);
+            var bytes = buffer.ToArray();
+            var bundle = JsonSerializer.Deserialize<DeviceEnrollmentBundle>(bytes, JsonFiles.Options);
+            if (bundle is null ||
+                !string.Equals(bundle.ClientId, record.Bundle.ClientId, StringComparison.Ordinal) ||
+                !string.Equals(bundle.KeyId, record.Bundle.KeyId, StringComparison.Ordinal))
+            {
+                Keep(path, "등록 세션과 내용이 다른 공개 요청 파일입니다.", bytes.Length, needsLauncherFileReview: true);
+                return;
+            }
+            var digest = Convert.ToHexString(SHA256.HashData(bytes));
+            FileEntry(path, "선택한 등록의 공개 요청 사본", digest: digest, cleanupRoot: requests);
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        { Keep(path, Unverified, needsLauncherFileReview: true); }
     }
 
     private void ReadWindowsApproval(string approval)

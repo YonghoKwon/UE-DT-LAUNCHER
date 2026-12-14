@@ -293,6 +293,39 @@ def retained_identity(path):
     return item.st_dev, item.st_ino, stat.S_IFMT(item.st_mode)
 
 
+def format_entry_names(entries, limit=5):
+    names = sorted(entry.name for entry in entries)
+    if len(names) <= limit:
+        return ", ".join(names)
+    return "{}, 외 {}개".format(", ".join(names[:limit]), len(names) - limit)
+
+
+def describe_preserved_paths(install, existing, prior_removal, config, request, empty_request):
+    reasons = []
+    if existing and not prior_removal:
+        reasons.append("설치 폴더({})에 기존 항목이 있습니다: {}".format(install, format_entry_names(existing)))
+    if os.path.lexists(config):
+        reasons.append("설정 파일이 이미 있습니다: {}".format(config))
+    if os.path.lexists(request) and not empty_request:
+        if request.is_dir() and not request.is_symlink():
+            try:
+                request_entries = list(request.iterdir())
+            except OSError:
+                reasons.append("등록 요청 폴더를 확인할 수 없습니다: {}".format(request))
+            else:
+                if request_entries:
+                    reasons.append("등록 요청 폴더({})에 파일이 남아 있습니다: {}".format(
+                        request, format_entry_names(request_entries)))
+                else:
+                    reasons.append("등록 요청 폴더가 이미 있습니다: {}".format(request))
+        else:
+            reasons.append("등록 요청 경로가 이미 있습니다: {}".format(request))
+    lines = ["기존 경로를 보존했습니다."]
+    lines.extend("- " + item for item in reasons)
+    lines.append("이전 제거 뒤 남은 파일인지 확인하고 직접 지운 뒤 같은 명령을 다시 실행하거나, 새 설치 경로를 지정하세요.")
+    return "\n".join(lines)
+
+
 def bind_enrollment(install, source, config, request, data_home, name, archive_hash, rejection=None):
     stage = install / STATE
     profile = install / PROFILE
@@ -307,7 +340,8 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
         empty_request = prior_removal and request.is_dir() and not request.is_symlink() and not any(request.iterdir())
         if (existing and not prior_removal or os.path.lexists(config) or
                 os.path.lexists(request) and not empty_request):
-            raise InstallError("기존 경로를 보존했습니다. 새 설치 경로인지 확인하세요.")
+            raise InstallError(describe_preserved_paths(
+                install, existing, prior_removal, config, request, empty_request))
         data = read_private(source)
         # Store the original bytes in the same durable receipt as the inputs. A disconnect
         # before publishing the profile copy can then resume without republishing a request.

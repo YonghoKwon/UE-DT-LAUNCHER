@@ -229,7 +229,7 @@ c='/home/demo-linux-user/config/pc.json' &&
 이때 마지막 줄이 `/bin/bash: line 2: /home/demo-linux-user/bin/uedt-linux: No such file or directory`일 수 있습니다. 같은 경고나 이 마지막 줄을 보면 이 블록을 실행합니다.
 `stat -c '%a %n' '/home/demo-linux-user/uedt-launcher/staging'`의 결과가 `775 .../staging`이면 이 권한 문제에 해당합니다.
 아래 블록은 런처 폴더, 설정 파일과 권한을 바꿀 폴더를 보여 줍니다. 같은 설치의 경로가 맞으면 터미널에서 `y`를 입력합니다. 경로가 다르면 입력하지 말고 취소한 뒤 회사 값을 확인합니다.
-설치 폴더 안의 `staging`과 런처 전용 경로 세 곳에서만 그룹·기타 쓰기를 없앱니다. 소유자가 다르거나 링크·별도 마운트이면 멈춥니다. 내부의 다른 자료는 그대로 둡니다.
+설치 폴더 안의 `staging`·런처 전용 경로 세 곳과 설정 폴더(`$HOME` 제외)에서만 그룹·기타 쓰기를 없앱니다. 소유자가 다르거나 링크·별도 마운트이면 멈춥니다. 내부의 다른 자료는 그대로 둡니다.
 
 ```bash
 {{LINUX_REPAIR}}

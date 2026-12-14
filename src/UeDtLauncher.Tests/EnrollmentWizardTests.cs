@@ -625,6 +625,50 @@ public sealed class EnrollmentWizardTests : IDisposable
     }
 
     [Fact]
+    public async Task RejectionResetRemovesObservedAddressRequestFile()
+    {
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var baseProfile = MakeProfile() with
+        {
+            PublicKeyPem = signer.ExportSubjectPublicKeyInfoPem(),
+            PublicKeySha256 = EnrollmentWizard.Digest(signer.ExportSubjectPublicKeyInfo())
+        };
+        var profile = Path.Combine(root, EnrollmentWizard.ProfileFileName);
+        var output = Path.Combine(root, "client", "launcher.config.json");
+        var directory = output + ".enrollment";
+        await JsonFiles.WriteAsync(profile, baseProfile);
+
+        var draft = await EnrollmentWizard.PrepareAsync(profile, "lab-pc-obs", directory, publishRequest: false);
+        var session = await EnrollmentWizard.ReadSessionAsync(draft.SessionPath);
+        var observedBundle = session.Bundle with
+        {
+            Observation = new EnrollmentObservation("172.20.0.5", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), "fixture-proof")
+        };
+        var observedSession = session with { Bundle = observedBundle, Draft = false };
+        await JsonFiles.WritePrivateAsync(draft.SessionPath, observedSession);
+        var observedRequestPath = EnrollmentWizard.RequestPath(draft.SessionPath, observedBundle);
+        Assert.Equal("lab-pc-obs@172.20.0.5.enroll.json", Path.GetFileName(observedRequestPath));
+        var requestBytes = JsonSerializer.SerializeToUtf8Bytes(observedBundle, JsonFiles.Options);
+        await File.WriteAllBytesAsync(observedRequestPath, requestBytes);
+        var requestSha = EnrollmentRejection.RequestDigest(requestBytes);
+        var rejection = new EnrollmentRejectionResult(baseProfile.Validate(), requestSha,
+            EnrollmentRejection.ExistingKey, CanReset: true, DateTimeOffset.UtcNow.AddMinutes(5));
+        string Sign(string value) => JsonSerializer.Serialize(new DetachedSignatureEnvelope
+        {
+            KeyId = baseProfile.SigningKeyId, Signature = ManifestSignatureVerifier.Sign(value, signer.ExportPkcs8PrivateKeyPem())
+        }, JsonFiles.Options);
+        var receipt = EnrollmentRejection.EncodeReceipt(rejection, Sign);
+
+        await EnrollmentWizard.ResetAsync(profile, draft.SessionPath, output, requestSha, receipt);
+        Assert.False(File.Exists(observedRequestPath));
+        Assert.False(File.Exists(draft.SessionPath));
+
+        var next = await EnrollmentWizard.PrepareAsync(profile, "lab-pc-obs-new", directory);
+        Assert.True(File.Exists(next.RequestPath));
+        Assert.Single(Directory.GetFiles(directory, "*.enroll.json"), next.RequestPath);
+    }
+
+    [Fact]
     public async Task DraftCanBeResetBeforePublicRequestIsCreated()
     {
         var profile = Path.Combine(root, EnrollmentWizard.ProfileFileName);
