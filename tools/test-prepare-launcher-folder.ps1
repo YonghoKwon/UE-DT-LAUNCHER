@@ -39,10 +39,25 @@ try {
     $profilePath = Join-Path $root 'company-enrollment.json'
     [IO.File]::WriteAllText($profilePath, '{"schemaVersion":1}')
     $currentAccount = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $source = Get-Content -LiteralPath $prepare -Raw -Encoding UTF8
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
+    $probe = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq 'Test-LauncherPlacementElevated'
+    }, $true)
+    $standardPrepare = Join-Path $root 'prepare-standard-token.ps1'
+    $elevatedPrepare = Join-Path $root 'prepare-elevated-token.ps1'
+    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $prepare) 'operator-error.ps1') -Destination $root
+    foreach ($fixture in @(@{ Path=$standardPrepare; Token='$false' }, @{ Path=$elevatedPrepare; Token='$true' })) {
+        $mock = $source.Substring(0, $probe.Body.Extent.StartOffset) + '{ ' + $fixture.Token + ' }' +
+            $source.Substring($probe.Body.Extent.EndOffset)
+        [IO.File]::WriteAllText($fixture.Path, $mock, [Text.UTF8Encoding]::new($true))
+    }
 
     # 1. Existing invocation without -Start: deploys files, does not emit windows-start, returns PassThru object
     $folder1 = Join-Path $root 'install-no-start'
-    $out1 = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare `
+    $out1 = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $elevatedPrepare `
         -LauncherFolder $folder1 -RunAsAccount $currentAccount `
         -InstallZip $zipPath -InstallZipSha256 $zipSha -EnrollmentProfile $profilePath 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Case 1 (no -Start) failed with rc=$LASTEXITCODE`: $out1" }
@@ -56,7 +71,7 @@ try {
 
     # 2. Combined deploy + start with -Start: deploys files, verifies hash, starts UeDtLauncher.exe
     $folder2 = Join-Path $root 'install-with-start'
-    $out2 = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare `
+    $out2 = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $standardPrepare `
         -LauncherFolder $folder2 -RunAsAccount $currentAccount `
         -InstallZip $zipPath -InstallZipSha256 $zipSha -EnrollmentProfile $profilePath -Start 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Case 2 (-Start) failed with rc=$LASTEXITCODE`: $out2" }
@@ -86,7 +101,7 @@ try {
     $folder4 = Join-Path $root 'wrong-account-with-start'
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $out4 = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare `
+    $out4 = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $standardPrepare `
         -LauncherFolder $folder4 -RunAsAccount 'OTHER-HOST\other-user' `
         -InstallZip $zipPath -InstallZipSha256 $zipSha -EnrollmentProfile $profilePath -Start 2>&1
     $rc4 = $LASTEXITCODE
@@ -95,7 +110,20 @@ try {
     if (Test-Path -LiteralPath $folder4) { throw 'Case 4 created folder despite account mismatch' }
     Write-Output 'PASS case4: mismatched RunAsAccount rejected before deploy/start'
 
-    Write-Output 'PASS: all 4 prepare-launcher-folder -Start tests passed.'
+    $folder5 = Join-Path $root 'elevated-token-with-start'
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out5 = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $elevatedPrepare `
+            -LauncherFolder $folder5 -RunAsAccount $currentAccount `
+            -InstallZip $zipPath -InstallZipSha256 $zipSha -EnrollmentProfile $profilePath -Start 2>&1
+        $rc5 = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prevPref }
+    if ($rc5 -ne 1 -or (Test-Path -LiteralPath $folder5)) { throw "Case 5 did not reject an elevated start before deployment: $out5" }
+    $text5 = $out5 | Out-String
+    if ($text5 -notmatch '일반 PowerShell' -or $text5 -notmatch '-Start 없이') { throw "Case 5 missing retry guidance: $text5" }
+    Write-Output 'PASS case5: elevated token rejects -Start before modifying the folder'
+    Write-Output 'PASS: all 5 prepare-launcher-folder -Start tests passed.'
 } finally {
     if (Test-Path -LiteralPath $root) {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

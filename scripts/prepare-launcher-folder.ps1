@@ -17,6 +17,11 @@ $writeUedtError = {
 if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild) {
     $placement = & {
         $ErrorActionPreference = 'Stop'
+        function Test-LauncherPlacementElevated {
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            try { [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+            finally { $identity.Dispose() }
+        }
         function Confirm-LocalPath([string]$Path) {
             $local = $Path.Replace('/', '\')
             if ($local.StartsWith('\\?\')) { $local = $local.Substring(4) }
@@ -32,6 +37,9 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild)
             $full
         }
         try {
+            if ($Start -and (Test-LauncherPlacementElevated)) {
+                throw '관리자 권한으로 실행 중입니다. 일반 PowerShell에서 같은 명령을 다시 실행하거나 -Start 없이 배치하세요.'
+            }
             if (!$LauncherFolder -or !$InstallZip -or !$EnrollmentProfile -or $InstallZipSha256 -notmatch '^[a-fA-F0-9]{64}$') {
                 throw '배치 폴더, 승인 ZIP 경로와 SHA-256, 등록 프로필 경로를 확인하세요.'
             }

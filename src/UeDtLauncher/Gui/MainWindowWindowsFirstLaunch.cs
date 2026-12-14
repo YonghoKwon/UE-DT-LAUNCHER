@@ -174,34 +174,34 @@ public sealed partial class MainWindow
             {
                 var result = await Task.Run(() => Program.CreateEditionShortcuts(configPath, switchProfile: false, replaceVerified: true));
                 details.Children.Clear();
-                AddShortcutResult("바탕 화면", "desktop", Environment.SpecialFolder.DesktopDirectory);
-                AddShortcutResult("시작 메뉴", "start-menu", Environment.SpecialFolder.Programs);
+                AddShortcutResult("바탕 화면", "desktop");
+                AddShortcutResult("시작 메뉴", "start-menu");
                 check.IsEnabled = true;
                 if (result.Failures.Count == 0)
                     status.Text = "바로가기 확인 완료 · 이제 [업데이트 확인]을 눌러 처음 설정을 마치세요.";
 
-                void AddShortcutResult(string label, string location, Environment.SpecialFolder folder)
+                void AddShortcutResult(string label, string location)
                 {
-                    var path = result.Paths.FirstOrDefault(path =>
-                        SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Environment.GetFolderPath(folder)));
+                    var path = result.PathsByLocation.GetValueOrDefault(location);
                     var failure = result.Failures.FirstOrDefault(item => item.Location == location || item.Location == "launcher");
                     var hasPreserved = result.PreservedPaths.TryGetValue(location, out var preserved);
                     var hasConflict = result.ConflictPaths.TryGetValue(location, out var conflict);
-                    var hasUnreadable = result.UnreadableRegistrationPaths.TryGetValue(location, out var unreadableConfig);
+                    var hasUnreadable = result.UnreadableRegistrationPaths.ContainsKey(location);
                     var message = failure?.Code switch
                     {
                         "shortcut-fallback-conflict" when hasUnreadable => "기존 바로가기가 가리키는 등록 설정이 손상됐거나 읽을 수 없고 폴더 이름을 붙인 새 이름도 이미 사용 중이라 만들지 않았습니다. 기존 바로가기와 설정을 확인해 정리한 뒤 다시 시도하세요.",
                         "shortcut-fallback-conflict" => "다른 등록의 기존 바로가기가 있고 폴더 이름을 붙인 새 이름도 이미 사용 중이라 만들지 않았습니다. 기존 바로가기를 정리한 뒤 다시 시도하세요.",
                         "shortcut-profile-conflict" => "다른 등록 설정의 기존 바로가기를 보존했습니다. 기존 바로가기를 확인한 뒤 다시 시도하세요.",
                         "shortcut-conflict" => "기존 바로가기의 대상이나 소유자를 확인할 수 있어야 교체할 수 있습니다. 기존 파일을 보존했습니다.",
-                        "shortcut-cleanup-failed" => "바로가기를 만들었습니다. 이전 바로가기 정리를 확인하세요.",
-                        not null => "바로가기 경로 또는 쓰기 권한을 확인해 주세요.",
-                        _ when hasPreserved && hasUnreadable => "기존 바로가기가 가리키는 등록 설정이 손상됐거나 읽을 수 없어 덮어쓰지 않고 새 이름으로 만들었습니다. 기존 바로가기와 설정을 확인해 필요 없으면 정리하세요.",
-                        _ when hasPreserved => "다른 등록의 기존 바로가기를 그대로 두고 새 이름으로 만들었습니다.",
-                        _ => "바로가기 확인 완료"
+                        "shortcut-cleanup-failed" when path is not null => "바로가기를 만들었습니다. 이전 바로가기 정리를 확인하세요.",
+                        null when path is not null && hasPreserved && hasUnreadable => "기존 등록 설정이 손상됐거나 읽을 수 없어 기존 바로가기를 보존하고 새 이름으로 만들었습니다.",
+                        null when path is not null && hasPreserved => "다른 등록의 기존 바로가기를 그대로 두고 새 이름으로 만들었습니다.",
+                        null when path is not null => "바로가기 확인 완료",
+                        _ => "바로가기 경로 또는 쓰기 권한을 확인한 뒤 [바로가기 만들기]를 다시 눌러 주세요."
                     };
                     if (hasPreserved) message += "\n기존 바로가기 · " + preserved;
-                    if (hasUnreadable) message += "\n확인할 등록 설정 · " + unreadableConfig;
+                    if (result.PreservedRegistrationPaths.TryGetValue(location, out var previousConfig))
+                        message += "\n확인할 등록 설정 · " + previousConfig;
                     if (path is not null) message += (hasPreserved ? "\n새 바로가기 · " : "\n") + path;
                     if (hasConflict) message += (failure?.Code == "shortcut-fallback-conflict" ? "\n충돌 이름 · " : "\n경로 · ") + conflict;
                     if (result.BackupPaths.TryGetValue(location, out var backup) && File.Exists(backup)) message += "\n이전 바로가기 백업 · " + backup;

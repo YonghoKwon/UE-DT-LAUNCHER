@@ -113,6 +113,15 @@ function Get-Assets($releaseId) {
         @($assets.name | Sort-Object -CaseSensitive -Unique).Count -ne $assets.Count) {
         throw "태그 $Tag 의 자산에 허용 목록 밖의 이름 또는 중복이 있습니다. 소유자에게 확인하세요."
     }
+    foreach ($asset in $assets) {
+        $expected = $record.public.($asset.name)
+        if (($asset.size -isnot [long] -and $asset.size -isnot [int]) -or $asset.size -ne $expected.size) {
+            throw "자산 '$($asset.name)' 크기가 승인 후보와 다릅니다. 소유자에게 확인하세요."
+        }
+        if ($null -ne $asset.digest -and $asset.digest -ine "sha256:$($expected.sha256)") {
+            throw "자산 '$($asset.name)' SHA-256이 승인 후보와 다릅니다. 소유자에게 확인하세요."
+        }
+    }
     if (@($assets | Where-Object state -CNE 'uploaded').Count) {
         throw "태그 $Tag 에 업로드가 끝나지 않은 자산이 있습니다. 소유자에게 확인하세요."
     }

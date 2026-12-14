@@ -70,7 +70,8 @@ public static class CatalogResolver
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new CatalogTimeoutException("Catalog 연결 또는 조회 시간이 초과됐습니다.", error);
+            throw new CatalogTimeoutException("Catalog 연결 또는 조회 시간이 초과됐습니다.", error,
+                waitingForResponse: error is DistributionResponseHeadersTimeoutException);
         }
     }
 

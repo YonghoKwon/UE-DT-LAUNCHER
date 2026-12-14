@@ -14,10 +14,12 @@ namespace UeDtLauncher;
 public sealed record LauncherShortcutFailure(string Location, string Code);
 public sealed record LauncherShortcutsResult(IReadOnlyList<string> Paths, IReadOnlyList<LauncherShortcutFailure> Failures)
 {
+    internal IReadOnlyDictionary<string, string> PathsByLocation { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> BackupPaths { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> PreservedPaths { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> ConflictPaths { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> UnreadableRegistrationPaths { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> PreservedRegistrationPaths { get; init; } = new Dictionary<string, string>();
 }
 
 public static class WindowsIntegration
@@ -184,11 +186,13 @@ public static class WindowsIntegration
         var arguments = ShortcutArgumentPrefix + configArgument;
         var legacyArguments = "gui --config " + configArgument;
         var paths = new List<string>(2);
+        var pathsByLocation = new Dictionary<string, string>(2);
         var failures = new List<LauncherShortcutFailure>(2);
         var backups = new Dictionary<string, string>();
         var preserved = new Dictionary<string, string>();
         var conflicts = new Dictionary<string, string>();
         var unreadableRegistrations = new Dictionary<string, string>();
+        var preservedRegistrations = new Dictionary<string, string>();
         var targetLinkNames = new Dictionary<string, string>(2);
         var workingDirectory = Path.GetDirectoryName(configPath)!;
         var locations = new[] { (Folder: desktop, Location: "desktop", BaseName: "DT Launcher"),
@@ -237,8 +241,12 @@ public static class WindowsIntegration
                         if (otherRegistration)
                         {
                             preserved[location] = path;
-                            if (otherState == OtherRegistrationState.UnreadableOrCorruptedConfig && otherConfigPath is not null)
-                                unreadableRegistrations[location] = otherConfigPath;
+                            if (otherConfigPath is not null)
+                            {
+                                preservedRegistrations[location] = otherConfigPath;
+                                if (otherState == OtherRegistrationState.UnreadableOrCorruptedConfig)
+                                    unreadableRegistrations[location] = otherConfigPath;
+                            }
                             var fallbackName = DisambiguatedShortcutName(baseName, executable, folder);
                             var fallbackPath = Path.Combine(folder, fallbackName);
                             try { _ = ReadRegisteredLink(fallbackPath, executable, arguments, workingDirectory); }
@@ -293,6 +301,7 @@ public static class WindowsIntegration
                 }
 
                 paths.Add(path);
+                pathsByLocation[location] = path;
                 var legacyPath = Path.Combine(folder, legacyLinkName);
                 var cleanupFailure = LinkFailure(() =>
                 {
@@ -305,10 +314,12 @@ public static class WindowsIntegration
             }
             return new(paths.AsReadOnly(), failures.AsReadOnly())
             {
+                PathsByLocation = pathsByLocation,
                 BackupPaths = backups,
                 PreservedPaths = preserved,
                 ConflictPaths = conflicts,
-                UnreadableRegistrationPaths = unreadableRegistrations
+                UnreadableRegistrationPaths = unreadableRegistrations,
+                PreservedRegistrationPaths = preservedRegistrations
             };
         }
         finally { gate.ReleaseMutex(); }

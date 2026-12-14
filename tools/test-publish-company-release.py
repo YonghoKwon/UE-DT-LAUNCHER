@@ -124,8 +124,17 @@ FAKE_GH_SCRIPT = textwrap.dedent(
             assets = state["assets"]
             if state["phase"] == "after_upload":
                 state["after_upload_asset_calls"] += 1
-                if state["mode"] == "upload_lag" and state["after_upload_asset_calls"] <= 2:
-                    assets = assets[:-1]
+                if state["mode"] == "upload_lag":
+                    assets = [{key: value for key, value in asset.items() if key != "digest"} for asset in assets]
+                    if state["after_upload_asset_calls"] <= 2:
+                        assets = assets[:-1]
+                if state["mode"] in ("wrong_size", "wrong_digest") and state["after_upload_asset_calls"] == 1:
+                    wrong = dict(assets[0])
+                    if state["mode"] == "wrong_size":
+                        wrong["size"] += 1
+                    else:
+                        wrong["digest"] = "sha256:" + ("0" * 64)
+                    assets = [wrong]
             save()
             if jq_expr == ".[] | @json":
                 for item in assets:
@@ -374,7 +383,17 @@ def main():
         assert "GitHub" in combined and "확인" in combined, combined
         print(f"PASS always_empty ({elapsed:.1f}s, list_calls={st['after_create_list_calls']})")
 
-    print("PASS: all 5 publish-company-release mock retry tests passed.")
+        for mode, mismatch in (("wrong_size", "크기"), ("wrong_digest", "SHA-256")):
+            res, elapsed, st = run_case(args.pwsh, base, candidate, commit, approved_sha, hashes, mode)
+            combined = res.stdout + "\n" + res.stderr
+            assert res.returncode != 0, f"{mode} unexpectedly succeeded"
+            assert st["after_upload_asset_calls"] == 1, st
+            assert st["calls"][-1][0] == "api" and "/assets?per_page=100" in " ".join(st["calls"][-1]), st
+            assert (st["create_count"], st["upload_count"], st["edit_count"]) == (1, 1, 0), st
+            assert st["assets"][0]["name"] in combined and mismatch in combined, combined
+            print(f"PASS {mode} ({elapsed:.1f}s, asset_calls=1, no further calls)")
+
+    print("PASS: all 7 publish-company-release mock retry tests passed.")
     return 0
 
 

@@ -261,7 +261,7 @@ public sealed class WindowsFirstInstallUxTests
     }
 
     [AvaloniaTheory]
-    [InlineData("network", "서버 연결 실패")]
+    [InlineData("network", "서버 연결 또는 응답 실패")]
     [InlineData("forbidden", "이 PC의 런처 요청이 거부됐습니다")]
     [InlineData("missing", "서버 목록에 이 버전이 없음")]
     [InlineData("unknown", "원인 확인 필요")]
@@ -310,14 +310,17 @@ public sealed class WindowsFirstInstallUxTests
         // 1) Server connection failure (network error & timeout)
         var networkMsg = WindowsFirstLaunch.FormatVerificationFailure(
             new HttpRequestException(HttpRequestError.ConnectionError, "Connection refused"), supportId, TestVersion);
-        Assert.Contains("서버 연결 실패", networkMsg);
+        Assert.Contains("서버 연결 또는 응답 실패", networkMsg);
         Assert.Contains("할 일", networkMsg);
         Assert.Contains("관리자에게 전할 말", networkMsg);
         Assert.Contains(supportId, networkMsg);
 
         var timeoutMsg = WindowsFirstLaunch.FormatVerificationFailure(
             new CatalogTimeoutException("timeout", new TimeoutException(), waitingForResponse: true), supportId, TestVersion);
-        Assert.Contains("서버 연결 실패", timeoutMsg);
+        Assert.Contains("서버 연결 또는 응답 실패", timeoutMsg);
+        var headerTimeout = new DistributionResponseHeadersTimeoutException(new OperationCanceledException());
+        Assert.Contains("서버 연결 또는 응답 실패",
+            WindowsFirstLaunch.FormatVerificationFailure(headerTimeout, supportId, TestVersion));
 
         // 2) HTTP 403 explicitly denies the request.
         var forbiddenMsg = WindowsFirstLaunch.FormatVerificationFailure(
@@ -354,7 +357,7 @@ public sealed class WindowsFirstInstallUxTests
         {
             var message = WindowsFirstLaunch.FormatVerificationFailure(error, supportId, TestVersion);
             Assert.Contains("원인 확인 필요", message);
-            Assert.DoesNotContain("서버 연결 실패", message);
+            Assert.DoesNotContain("서버 연결 또는 응답 실패", message);
             Assert.DoesNotContain("이 PC의 런처 요청이 거부됐습니다", message);
             Assert.DoesNotContain("서버 목록에 이 버전이 없음", message);
             Assert.Contains(supportId, message);

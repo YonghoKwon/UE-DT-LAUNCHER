@@ -173,6 +173,14 @@ internal sealed class DistributionRequestTimeout(TimeSpan timeout, HttpMessageHa
     {
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
         attempt.CancelAfter(timeout);
-        return await base.SendAsync(request, attempt.Token);
+        try { return await base.SendAsync(request, attempt.Token); }
+        catch (OperationCanceledException error) when (attempt.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw new DistributionResponseHeadersTimeoutException(error);
+        }
     }
 }
+
+internal sealed class DistributionResponseHeadersTimeoutException(OperationCanceledException inner)
+    : OperationCanceledException("The distribution response headers did not arrive before the request deadline.",
+        inner, inner.CancellationToken);

@@ -464,7 +464,9 @@ internal static class EnrollmentWizard
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { }
             }
             if (OperatingSystem.IsWindows())
-                shortcuts = finishShortcuts is null ? CompleteWindowsShortcuts(configurationPath) : finishShortcuts(configurationPath);
+                shortcuts = finishShortcuts is null
+                    ? CompleteWindowsShortcuts(configurationPath, disambiguateRegistration: true)
+                    : finishShortcuts(configurationPath);
         }
         return new(confirmed, reportPath, doctor, shortcuts);
     }
@@ -549,22 +551,26 @@ internal static class EnrollmentWizard
         notice.WriteLine("등록을 완료했습니다.");
         foreach (var (location, original) in result.PreservedPaths)
         {
-            if (result.UnreadableRegistrationPaths.TryGetValue(location, out var unreadableConfig))
+            var unreadable = result.UnreadableRegistrationPaths.ContainsKey(location);
+            var reason = unreadable ? " (등록 설정 손상 또는 읽기 불가)" : "";
+            notice.WriteLine($"기존 바로가기 유지{reason} · {original}");
+            if (result.PreservedRegistrationPaths.TryGetValue(location, out var previousConfig))
+                notice.WriteLine("확인할 기존 등록 설정 · " + previousConfig);
+            if (result.PathsByLocation.TryGetValue(location, out var newPath))
             {
-                notice.WriteLine("기존 바로가기 유지 (등록 설정 손상 또는 읽기 불가) · " + original);
-                notice.WriteLine("기존 바로가기가 가리키는 등록 설정을 읽을 수 없거나 손상돼 덮어쓰지 않고 새 이름으로 만들었습니다. 기존 바로가기와 설정(" +
-                    unreadableConfig + ")을 확인해 필요 없으면 정리하세요.");
+                notice.WriteLine("새 이름으로 만들었습니다 · " + newPath);
+                if (unreadable) notice.WriteLine("기존 바로가기와 설정을 확인해 필요 없으면 정리하세요.");
             }
-            else notice.WriteLine("기존 바로가기 유지 · " + original);
-            var newPath = result.Paths.FirstOrDefault(path =>
-                SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(original)));
-            if (newPath is not null) notice.WriteLine("새 바로가기 · " + newPath);
         }
         if (result.Failures.Count != 0)
         {
-            notice.WriteLine("만들지 못한 바로가기가 있습니다.");
+            notice.WriteLine("바로가기 작업에서 확인할 항목이 있습니다.");
+            foreach (var path in result.ConflictPaths.Values)
+                notice.WriteLine("확인할 바로가기 경로 · " + path);
             Program.WriteShortcutFailures(result.Failures, notice, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
-            notice.WriteLine("문제를 해결한 뒤 shortcuts create --config <런처 설정 파일>로 다시 만들 수 있습니다.");
+            notice.WriteLine(result.PreservedPaths.Count == 0
+                ? "문제를 해결한 뒤 shortcuts create --config <런처 설정 파일>로 다시 만들 수 있습니다."
+                : "충돌하는 이름과 폴더 권한을 확인한 뒤 같은 등록 확인(enroll finish) 명령으로 다시 시도하세요.");
         }
         return new(notice.ToString().TrimEnd());
     }

@@ -134,6 +134,87 @@ public sealed class EnrollmentWizardTests : IDisposable
         Assert.True(File.Exists(output));
     }
 
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShortcutNameConflictPreservesBothLinksAndReportsTheBlockedLocation(bool gui)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WindowsPortableStorage.EnsurePrivateDirectory(root);
+        var previous = Directory.CreateDirectory(Path.Combine(root, "previous")).FullName;
+        var current = Directory.CreateDirectory(Path.Combine(root, "current")).FullName;
+        var desktop = Directory.CreateDirectory(Path.Combine(root, "desktop")).FullName;
+        var programs = Directory.CreateDirectory(Path.Combine(root, "programs")).FullName;
+        var oldExe = Path.Combine(previous, "UeDtLauncher.exe");
+        var newExe = Path.Combine(current, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, oldExe);
+        File.Copy(ConsoleStreamsTests.Launcher, newExe);
+        var previousConfig = Path.Combine(previous, "launcher.json");
+        File.WriteAllText(previousConfig, "{broken");
+        var original = Path.Combine(desktop, "DT Launcher.lnk");
+        using (var link = new WindowsShellLink
+        {
+            TargetPath = oldExe, Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(previousConfig),
+            WorkingDirectory = previous, Description = "UE-DT Launcher per-user shortcut"
+        }) link.Save(original);
+        var collision = Path.Combine(desktop, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", newExe, desktop));
+        using (var userLink = new WindowsShellLink { TargetPath = Path.Combine(Environment.SystemDirectory, "notepad.exe") })
+            userLink.Save(collision);
+        foreach (var path in new[] { oldExe, newExe, previousConfig, original, collision })
+            LauncherShortcutTests.SetCurrentOwner(path);
+        var originalBytes = File.ReadAllBytes(original);
+        var collisionBytes = File.ReadAllBytes(collision);
+
+        var output = Path.Combine(current, "launcher.json");
+        var (profile, session, application) = await StartAuthorizedEnrollmentAsync(output + ".enrollment");
+        await using var server = application;
+        EnrollmentShortcuts Complete(string path) =>
+            EnrollmentWizard.CompleteWindowsShortcuts(path, diagnosticRoot: root, disambiguateRegistration: true,
+                locations: (newExe, desktop, programs));
+        string message;
+        if (gui)
+        {
+            var window = new MainWindow(new(output, LauncherConfigSource.Explicit, false), null,
+                new() { HasSeenFirstRunGuide = true }, false, preferencesPath: Path.Combine(root, "ui.json"));
+            try
+            {
+                window.Show();
+                var enrollment = window.OpenEnrollmentAsync(profile, Complete);
+                var dialog = Assert.Single(window.OwnedWindows);
+                var finish = EnrollmentControl<Button>(dialog, "enrollment-finish");
+                await WaitForAsync(() => finish.IsEnabled);
+                finish.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitForAsync(() => finish.IsEnabled && Equals(finish.Content, "계속"));
+                message = EnrollmentControl<SelectableTextBlock>(dialog, "enrollment-status").Text!;
+                finish.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await enrollment.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close();
+                window.Close();
+            }
+        }
+        else
+        {
+            using var transcript = new StringWriter();
+            Assert.Equal(0, await Program.RunEnrollmentWizardAsync(
+                ["finish", "--profile", profile, "--session", session, "--output", output], transcript, Complete));
+            message = transcript.ToString();
+        }
+
+        Assert.True(File.Exists(output));
+        Assert.Equal(originalBytes, File.ReadAllBytes(original));
+        Assert.Equal(collisionBytes, File.ReadAllBytes(collision));
+        Assert.Single(Directory.EnumerateFiles(programs, "*.lnk"));
+        Assert.DoesNotContain("새 이름으로 만들었습니다", message);
+        Assert.Contains("기존 바로가기 유지", message);
+        Assert.Contains(original, message);
+        Assert.Contains(previousConfig, message);
+        Assert.Contains(collision, message);
+        Assert.Contains("다시", message);
+    }
+
     [AvaloniaFact]
     public async Task GuiWizardShowsPartialShortcutFailureAndContinuesWithTheSavedRegistration()
     {

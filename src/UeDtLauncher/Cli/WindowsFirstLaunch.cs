@@ -26,10 +26,10 @@ internal static class WindowsFirstLaunch
             ? LauncherBuildInfo.Version.Split('+', 2)[0]
             : currentVersion;
 
-        if (error is CatalogTimeoutException { WaitingForResponse: true } ||
+        if (error is CatalogTimeoutException { WaitingForResponse: true } or DistributionResponseHeadersTimeoutException ||
             error is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError })
         {
-            return "등록 완료 · 기본 런처 확인 실패\n서버 연결 실패\n" +
+            return "등록 완료 · 기본 런처 확인 실패\n서버 연결 또는 응답 실패\n" +
                 "할 일 · 사내망 연결을 확인한 뒤 [기본 런처 다시 확인]을 눌러 주세요.\n" +
                 $"관리자에게 전할 말 · 배포 서버 연결과 응답 상태를 확인해 주세요. (지원 ID {supportId})";
         }
