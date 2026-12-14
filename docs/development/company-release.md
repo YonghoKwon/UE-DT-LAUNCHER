@@ -146,7 +146,7 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
     "config": "C:\\DT\\PC2\\launcher.config.json"
   },
   "transfer": {
-    "serverInbox": "/srv/demo/transfer",
+    "serverInbox": "/srv/demo/transfer/<package>",
     "windowsPc1Zip": "D:\\Transfer\\launcher-win-x64.zip",
     "windowsPc2Zip": "E:\\Transfer\\launcher-win-x64.zip",
     "linuxStreamingPath": "/srv/uedt-streaming",
@@ -161,7 +161,7 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
 
 비공개 폴더에는 `COMPANY-UPDATE-<버전>.md` 한 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다.
 
-POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 운영자는 회사 가이드의 값 세팅 블록을 장비에서 실행합니다.
+POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`와 `transfer.windowsPc2Zip`을 함께 생략합니다. `transfer.serverInbox`의 끝에는 `/<package>`가 정확히 한 번 있어야 합니다. 생성된 FTP 경로가 서버의 완료 폴더 경로와 대응하는지 확인합니다.
 
 서버·Linux 블록이 홈에 0600 값 파일을 만들고 Windows 값은 현재 PowerShell 세션에 유지합니다.
 

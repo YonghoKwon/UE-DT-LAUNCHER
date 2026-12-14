@@ -32,7 +32,7 @@ command -v uedt-server
 ## 번들 설치와 nginx 전환
 
 1. **운영자 / 비root 계정**. 승인 번들과 체크섬, 운영 설정을 받습니다. 짧은 명령이 설치되지 않은 새 서버는 회사 반영 가이드의 최초 설치를 사용합니다. 이 경로는 실행할 도구와 검증한 번들 위치를 안내합니다.
-2. **운영자 / 같은 계정**. 짧은 명령이 준비돼 있으면 승인 코드로 `uedt-server init --code`를 실행해 번들을 확인하고 초기 설정을 만듭니다. 생성된 설정에 운영 계정, 배포 주소, 기존 서명 키 ID와 정적 확인 경로를 반영합니다. `uedt-server init apply`를 실행하고 로그에 기록된 nginx 인계서를 전달합니다.
+2. **운영자 / 같은 계정**. crond로 최초 설치할 때는 회사 반영 가이드의 해당 설치 방식을 사용합니다. 사용자 systemd로 배치하고 짧은 명령이 준비돼 있으면 승인 코드로 `uedt-server init --code`를 실행해 번들을 확인하고 초기 설정을 만듭니다. 생성된 설정에 운영 계정, 배포 주소, 기존 서명 키 ID와 정적 확인 경로를 반영합니다. `uedt-server init apply`를 실행하고 로그에 기록된 nginx 인계서를 전달합니다.
 3. **nginx 담당자 / 승인 관리자 계정**. 인계서의 후보 설정·백업 위치를 대조하고 기존 설정을 백업합니다. `nginx -t`가 성공한 뒤 `systemctl reload nginx`를 실행합니다. 실패 시 인계서에 기록한 원본을 복원하고 구문·reload를 다시 확인합니다.
 4. **운영자 / 실제 계정**. `uedt-server init verify` 또는 가이드의 검증 명령으로 공개·loopback Catalog의 미인증 401과 정적 확인 경로의 기대 결과를 확인합니다. 등록 PC의 결과는 [운영 인수](operational-acceptance.md)에 기록합니다.
 
@@ -61,10 +61,10 @@ command -v uedt-server
 
 ```bash
 # 이 PC에 맞게 바꿀 값
-config=/dt/config-approved/dt-setup-cutover.conf
-./dt-setup.sh admin-request --config "$config" && :
+setup_config=/dt/config-approved/dt-setup-cutover.conf
+./dt-setup.sh admin-request --config "$setup_config" && :
 # nginx 담당자가 적용 및 reload를 완료한 뒤 실행
-./dt-setup.sh verify --config "$config" && :
+./dt-setup.sh verify --config "$setup_config" && :
 ```
 
 전환 후 동일한 클라이언트 위치에서 이전 정적 URL마다 응답 코드를 기록합니다. 아래 명령은 본문과 자격을 출력하지 않습니다. 등록 PC의 서명 경로는 [Windows의 연결 진단](../clients/windows.md#연결-점검)이나 [Linux의 목록 조회](../clients/linux.md#허용-배포와-설치-상태-조회) 후 승인된 설치 입력으로 확인합니다.
@@ -83,6 +83,9 @@ curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$leg
 - **안 되면** — 표의 승인·응답 조건을 충족하지 못하면 병행 종료를 보류하고 인계서의 원복 절차를 실행합니다.
 
 ## 업데이트와 원복
+
+> [!IMPORTANT]
+> 아래 `uedt-server check/update/verify/rollback` 반영 경로는 사용자 systemd 서비스가 전제입니다. crond 배치에는 이 반영 경로를 지원하지 않습니다. crond에서 systemd로 이관하는 제품 절차도 제공하지 않으므로 운영 담당자에게 문의하세요.
 
 **운영자 / 위 Linux 계정의 대화형 터미널**에서 합니다. 1.2.0 이상에서 1.2.3으로 바로 갱신합니다. 처음 한 번 짧은 명령이 필요하면 승인 가이드의 첫 반영용 부트스트랩을 사용합니다.
 
@@ -142,14 +145,14 @@ uedt-server rollback
 
 ## 등록 프로필과 PC 관리
 
-**운영자 / 배포 서버**에서 `uedt-server enroll`로 콘솔을 엽니다. **19 등록 프로필 저장**으로 승인된 일반 또는 개발자 트랙의 프로필을 내보내고 실제 사용자에게 전달합니다. **21 PC 이름 확인**에서 기존 사용 또는 폐기 여부를 조회합니다. 이름은 영문·숫자로 시작하며 점·밑줄·하이픈을 포함해 최대 128자입니다.
+**운영자 / 배포 서버**에서 `uedt-server enroll`로 콘솔을 엽니다. **19 등록 프로필 저장**으로 승인된 일반 또는 개발자 트랙의 프로필을 내보내고 실제 사용자에게 전달합니다. **21 PC 이름 확인**에서 기존 사용 또는 폐기 여부를 조회합니다. 이름은 영문·숫자로 시작하며 점·밑줄·하이픈을 포함해 최대 128자입니다. 사용 중이거나 폐기된 이름은 재등록에 사용할 수 없습니다.
 
 1. PC에서 받은 `.enroll.json`을 `~/uedt-enroll`에 둡니다. 콘솔 **14 신규 PC 등록**에서 요청 이름과 서버가 관측한 주소를 대조합니다. NAT나 프록시가 주소를 바꿀 수 있으므로 허용할 주소는 별도로 확인합니다.
 2. 허용한 다운로드·실행 트랙을 번호나 `project:environment:channel`로 지정합니다. 런처 트랙은 기본 포함됩니다. 필요한 경우에만 승인된 개발자 PC에 업로드 권한을 추가합니다.
 3. 키 지문, 주소, 트랙을 다시 읽고 `y`로 승인합니다. 받은 편지함에서 처리한 요청은 `done/`으로 이동합니다. **등록 완료 · 파일 보관 필요**가 뜨면 표시 경로와 권한을 확인하고 같은 입력으로 보관을 재시도합니다.
 4. PC 사용자에게 승인 여부를 알립니다. 거절했다면 콘솔의 서명 거절 문구 전체를 전달합니다. 서명은 그 요청에서만 검증됩니다. 등록 완료 뒤 PC에서 승인된 목록을 볼 수 있어야 합니다.
 
-**13 등록 PC**에서 기존 정책을 확인하고 **20 대기 요청**에서 보관·정리 대상을 조회합니다. 권한 변경과 폐기는 [등록 PC 관리](client-registration-admin.md)를 사용합니다.
+**13 등록 PC**에서 기존 정책을 확인하고 **20 대기 요청**에서 보관·정리 대상을 조회합니다. [등록 PC 주소·권한 조정](client-registration-admin.md#등록-pc-주소와-트랙-조정)과 [등록 폐기](client-registration-admin.md#대상-확인과-폐기)는 대상과 영향 범위를 각각 확인합니다. 관리형 신규 PC는 [직접·일괄 등록](../clients/managed.md#관리형-pc-직접-등록)을 사용합니다.
 
 - **정상 결과** — 요청이 `done/`으로 이동하고 등록 PC에서 승인된 목록을 열 수 있습니다.
 - **안 되면** — 보관 실패는 출력 경로와 권한을 확인하고 재시도합니다. 거절에는 해당 요청의 서명 결과를 사용자에게 전달합니다.
@@ -160,9 +163,12 @@ uedt-server rollback
 
 두 파일은 독립 사본을 보관합니다. 접수 확정 후 검증한 FTP 원본 파일이 삭제될 수 있습니다.
 
+> [!WARNING]
+> `uedt-server app intake`로 접수가 확정되면 FTP의 ZIP과 `release.json` 원본이 지워집니다. 게시를 취소해도 돌아오지 않으므로 실행 전에 두 파일의 독립 사본을 FTP 폴더 밖에서 확인하세요.
+
 | 순서 | 명령 | 결과와 다음 확인 |
 |---|---|---|
-| 세션 시작 | `uedt-server app start` | 프로젝트·버전·OS·FTP 폴더와 기본 트랙을 확인합니다. |
+| 세션 시작 | Shipping `uedt-server app start` · Development `uedt-server app start --env dev --channel beta` | 기본은 `prod/stable`입니다. 환경·채널은 질문하지 않으므로 다른 트랙은 인수로 지정합니다. `release.json`과 프로젝트·트랙·버전·OS를 대조합니다. |
 | 접수 | `uedt-server app intake` | 화면의 접수 확인 문구와 ZIP SHA-256을 대조합니다. 확인 후 작업 ID를 남깁니다. |
 | 게시 | `uedt-server app approve` | 승인할 작업 ID를 그대로 입력하고 게시 상태를 확인합니다. |
 | 개발 검증 후 권장판 지정 | `uedt-server app promote` | 개발 결과와 트랙을 대조하고 화면의 승격 확인 문구를 입력합니다. |
@@ -170,19 +176,38 @@ uedt-server rollback
 | 원복 | `uedt-server app rollback` | 현재와 복구 대상 권장 버전을 대조해 승인합니다. |
 | 진행 기록 조회 | `uedt-server app status` | 현재 세션과 대상 값을 확인합니다. |
 
-중단 시 새 접수부터 시작하기 전에 기존 작업 ID·실패 원인과 FTP 폴더를 확인합니다. 서버 콘솔의 **2 작업 상세**, **5 실패 재시도**, **12 접수 승인·승격**을 사용합니다. 검증된 패키지를 공개하는 게시와 기본 선택을 바꾸는 승격은 각각 승인합니다. 개발 채널 권한만으로 운영 트랙을 바꿀 수 없습니다.
+중단 시 새 접수부터 시작하기 전에 기존 작업 ID·실패 원인과 FTP 폴더를 확인합니다. 서버 콘솔의 **2 작업 상세**, **5 실패 재시도**, **12 접수 승인·승격**을 사용합니다. 검증된 패키지를 공개하는 게시와 기본 선택을 바꾸는 승격은 각각 승인합니다. 승격은 현재 트랙에만 적용합니다. `dev/beta`의 권장판을 바꿔도 `prod/stable`은 그대로입니다.
 
 - **정상 결과** — 접수 ID, 게시 상태와 운영자가 지정한 권장판을 각각 확인할 수 있습니다.
 - **안 되면** — 기존 작업 ID의 상세와 FTP 폴더를 확인합니다. 이전 작업의 결과가 분명해진 뒤 재시도 또는 원복을 결정합니다.
 
 ## 반영 뒤 빠른 확인
 
-`uedt-server status`로 현재 버전, 서비스, 두 런처 권장판, 등록 PC와 용량을 확인합니다. `uedt-server log clean`에서 종류별 삭제 목록과 용량을 확인한 뒤 `y`를 입력합니다. 종류별 최근 20개를 남기며 `--keep`으로 개수를 지정합니다. 반영·복구 기록, 감사 기록, 키 백업과 진행 중인 작업은 보존합니다.
+| 설치 방식 | 실행 상태와 로그 |
+|---|---|
+| 사용자 systemd | `uedt-server status`와 `journalctl --user -u ue-dt-distribution.service`를 사용합니다. |
+| crond | 운영 계정에서 `python3 -B /dt/tools/dt-setup-cron.py status`를 실행하고 `/dt/.dt-setup/cron.log`를 확인합니다. `0`은 실행 중, `1`은 실행 중임을 확인하지 못한 상태입니다. `uedt-server status`의 사용자 systemd 서비스 판정은 이 설치 방식에 적용되지 않습니다. |
 
-정비 변경 전에 새 제출을 멈추고 진행 중 업로드·FTP·다운로드를 확인합니다. 사용자 systemd 방식이면 `systemctl --user stop ue-dt-distribution.service`로 작업자를 정상 중지합니다. crond 방식이면 `python3 -B /dt/tools/dt-setup-cron.py stop`으로 중지합니다. 정비가 끝나면 설치 방식에 맞게 서비스를 다시 시작하고 `uedt-server status`와 승인 PC에서 목록 조회를 확인합니다.
+서버 프로그램의 `usage --capacity-only`로 여유 공간을 확인합니다. 설치 점검은 사용률 70% 이상에 경고하고 85% 이상이면 중단합니다. 운영 용량 점검은 사용률 80% 이상 또는 여유가 최대 ZIP의 3배 미만이면 경고합니다. 사용률 90% 이상 또는 여유가 최대 ZIP의 1.5배 미만이면 위험입니다.
 
-- **정상 결과** — 서버 서비스·권장판·용량과 등록 PC의 승인 목록이 확인됩니다. 로그 정리에서는 보존 대상으로 지정한 기록이 남습니다.
-- **안 되면** — 서비스를 재기동한 뒤에도 결과가 다르면 운영 방식별 로그와 작업 중단 시각을 확인합니다.
+`uedt-server log clean`은 종류별 삭제 목록과 용량을 보여 줍니다. 검토한 뒤 `y`를 입력합니다. 기본으로 최근 20개를 남기며 `--keep`으로 개수를 지정합니다. 반영·복구 기록, 감사 기록, 키 백업과 진행 중인 작업은 보존합니다.
+
+- **정상 결과** — 설치 방식에 맞는 상태 명령에서 서비스 실행을 확인하고 승인 PC에서 목록을 조회할 수 있습니다.
+- **안 되면** — 상태에 맞는 로그와 연결 응답을 먼저 대조합니다. 단순 조회를 위해 서비스를 중지할 필요는 없습니다.
+
+### 오프라인 정비 전제
+
+새 제출을 멈추고 기존 업로드·FTP·다운로드 상태를 확인합니다. 서비스 중지와 재시작은 승인된 오프라인 정비 창에서만 합니다.
+
+| 설치 방식 | 정비 전 중지 | 정비 후 시작 |
+|---|---|---|
+| 사용자 systemd | `systemctl --user stop ue-dt-distribution.service` | `systemctl --user start ue-dt-distribution.service` |
+| crond | `python3 -B /dt/tools/dt-setup-cron.py stop` | `python3 -B /dt/tools/dt-setup-cron.py start` |
+
+crond의 `stop` 종료 코드 `0`은 중지됐거나 실행 중인 서비스가 없음을 뜻합니다. `start`의 `0`은 실행 상태 확인까지 성공한 결과이며, 실패는 `1`입니다.
+
+- **정상 결과** — 시작 뒤 설치 방식에 맞는 상태와 번들 검증을 통과하고 기존 등록 PC에서 서명된 목록이 열립니다.
+- **안 되면** — 로그와 정비 기록을 보존하고 서비스가 실행 중인지 해당 설치 방식으로 다시 확인합니다.
 
 ## 오프라인 백업과 복원
 
@@ -217,7 +242,7 @@ Stage 결과와 payload를 확인합니다. 승인된 최신 원본이 없거나
 
 ## 배포 서명키
 
-**운영자 / Linux 서버의 검증된 번들 폴더**에서 별도 보호 위치와 암호를 준비합니다. 설정이 기본 위치 밖이면 모든 명령에 `--config`를 지정합니다.
+**운영자 / Linux 서버의 검증된 번들 폴더**에서 별도 보호 위치와 암호를 준비합니다. 아래 명령의 `--config ./company-dt-setup.conf`는 초기 설치에서 만든 설정입니다. 다른 설정을 사용한 서버는 승인된 경로로 바꿉니다.
 
 ```bash
 install -d -m 0700 "$HOME/uedt-key-backups"
@@ -226,7 +251,7 @@ install -d -m 0700 "$HOME/uedt-key-backups"
 같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
 
 ```bash
-./dt-setup.sh key-backup --output "$HOME/uedt-key-backups/signing.pem"
+./dt-setup.sh key-backup --config ./company-dt-setup.conf --output "$HOME/uedt-key-backups/signing.pem"
 ```
 
 같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
@@ -238,19 +263,19 @@ read -r -p '출력된 백업 PEM 경로: ' key_backup
 같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
 
 ```bash
-./dt-setup.sh key-verify --backup "$key_backup"
+./dt-setup.sh key-verify --config ./company-dt-setup.conf --backup "$key_backup"
 ```
 
 출력된 암호화 PEM과 SHA-256을 대조하고 승인된 오프라인 사본을 보관합니다. 키 유실 시에는 기존 설치 기록·배포 공개키와 0600의 검증된 암호화 PEM을 준비하고 서비스를 멈춘 뒤 미리보기와 확인을 진행합니다.
 
 ```bash
-./dt-setup.sh key-restore --backup "$key_backup"
+./dt-setup.sh key-restore --config ./company-dt-setup.conf --backup "$key_backup"
 ```
 
 같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
 
 ```bash
-./dt-setup.sh key-restore --backup "$key_backup" --confirm
+./dt-setup.sh key-restore --config ./company-dt-setup.conf --backup "$key_backup" --confirm
 ```
 
 키가 유실된 경로의 정상 복원은 0400입니다. 서명자 또는 공개키 미일치 시 중단합니다. 서비스를 시작한 뒤 `verify`와 기존 PC의 신뢰 조회를 확인합니다.
@@ -350,7 +375,7 @@ read -r -p '검토한 영구 삭제 계획 ID: ' plan_id || plan_id=''
   "$server" release purge --apply --plan "$purge" --confirm --config "$config"
 ```
 
-콘솔 **9 버전 정리**에서도 계획을 확인하고 표시된 계획 ID를 입력해 적용합니다. 특정 판의 보관은 `release delete`에 프로젝트·환경·채널·플랫폼·버전과 계획 파일을 지정합니다. 정상 보관은 payload를 archive로 이동하며 ID·승격·감사 이력을 보존합니다.
+콘솔 **9 버전 정리**에서는 표시된 계획 ID와 대상을 확인하고 `y`를 입력합니다. 계획 ID 직접 입력은 위 CLI 예시의 대조 단계입니다. 특정 판의 보관은 `release delete`에 프로젝트·환경·채널·플랫폼·버전과 계획 파일을 지정합니다. 정상 보관은 payload를 archive로 이동하며 ID·승격·감사 이력을 보존합니다.
 
 ID가 일치하지 않으면 검토한 계획 파일을 확인합니다. 오래된 계획은 현재 HEAD를 다시 조회해 검토합니다. 중단 journal이 있으면 지원하는 서버로 같은 계획을 복구합니다.
 

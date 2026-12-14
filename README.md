@@ -42,8 +42,8 @@ Windows 등록 화면입니다. 합성 프로젝트와 시험용 주소를 사�
 
 | 실행 위치 | 명령 | 하는 일 |
 |---|---|---|
-| 배포 서버 · 운영 계정 | `uedt-server status` | 서버·런처 권장판·등록 PC·용량 조회 |
-| 배포 서버 · 운영 계정 | `uedt-server check` | 준비한 파일과 설정 사전 확인 |
+| 배포 서버 · 사용자 systemd | `uedt-server status` | 서버·런처 권장판·등록 PC·용량 조회 |
+| 배포 서버 · 사용자 systemd | `uedt-server check` | 준비한 파일과 설정 사전 확인 |
 | Linux PC · 등록 계정 | `uedt-linux status` | 현재 런처와 온라인 연결 조회 |
 | Linux PC · 등록 계정 | `uedt-linux disk status` | 설치된 앱의 위치·버전·용량 조회 |
 | Linux PC · 등록 계정 | `uedt-linux run` | 필요한 앱 설치·업데이트 후 실행 |

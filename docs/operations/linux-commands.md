@@ -41,7 +41,7 @@ test -x "$launcher" && test -r "$cfg"
 |---|---|---|
 | 서버 · 전체 상태 | `"$server" overview --config "$cfg"` | 프로젝트·자격·등록 PC·접수 상태를 확인합니다. |
 | 서버 · 디스크 여유 | `"$server" usage --capacity-only --config "$cfg"` | 여유 공간과 권장 여유 공간을 확인합니다. |
-| 서버 · 서비스와 로그 | `systemctl --user status ue-dt-distribution.service` · `journalctl --user -u ue-dt-distribution.service -n 100 --no-pager` | 사용자 unit의 실행 상태와 최근 오류를 확인합니다. crond 방식은 아래 전체 설명서의 서비스 항목을 따릅니다. |
+| 서버 · 서비스와 로그 | `systemctl --user status ue-dt-distribution.service` · `journalctl --user -u ue-dt-distribution.service -n 100 --no-pager` | 사용자 unit의 실행 상태와 최근 오류를 확인합니다. 사용자 systemd 배치 전용입니다. crond는 해당 번들의 상태 도구를 사용합니다. |
 | 서버 · 운영 메뉴 | `"$server" console --config "$cfg"` | 대화형 터미널에서 16 현재 상태, 14 신규 PC 등록, 18 서버 한눈에 보기를 선택합니다. |
 | 서버 · 접수 목록 | `"$server" list --config "$cfg"` | 작업 ID와 접수 상태를 확인합니다. |
 | 서버 · 접수 상세 | `"$server" inspect "$job" --config "$cfg"` | `job`에 목록의 전체 작업 ID를 넣고 검사 결과와 게시 후보를 확인합니다. |
@@ -55,23 +55,30 @@ test -x "$launcher" && test -r "$cfg"
 | PC · 설치 상태 | `"$launcher" status --config "$cfg"` | 선택 버전과 설치 상태를 확인합니다. |
 | PC · 설치·실행 | `"$launcher" run --config "$cfg"` | `OK`와 실제 앱 준비 화면을 확인합니다. 설치까지만 하려면 `--no-launch`를 붙입니다. |
 | PC · 연결 진단 | `"$launcher" doctor --online --format text --config "$cfg"` | 연결·인증·서명 검사 결과와 표시된 조치를 확인합니다. |
-| PC · 런처 갱신 확인 | 새 등록 계정 Bash에서 [Linux 값 세팅][linux-slot-values]을 실행한 뒤 [업데이트 및 확인 블록][linux-slot-update]을 실행합니다. | 이 블록은 앱을 시작하지 않고 설치·갱신할 수 있습니다. 승인 버전·커밋·해시로 검증한 활성 런처의 `OK active=… doctor=ok log=…`를 확인합니다. |
+| PC · 런처 갱신 확인 | [Linux 준비][linux-slot-values] · [런처 갱신과 상태 확인][linux-slot-update] | 등록 계정에서 진행합니다. 저장소 안내의 짧은 명령과 생성된 회사 가이드의 최초 갱신 절차를 각각 해당 장비에 적용합니다. |
 | PC · 설치 위치 | `"$launcher" install-location show --config "$cfg"` | portable 기본 설치 경로와 선택 앱 경로를 확인합니다. |
-| PC · 로그 정리 **삭제** | 새 등록 계정 Bash에서는 [Linux 값 세팅][linux-slot-values]부터 실행하고, 같은 Bash에서 [로그 정리 블록][linux-slot-cleanup]을 실행합니다. | 블록이 등록 경로를 읽고 활성 슬롯을 검증한 뒤 로그 미리보기를 표시합니다. 미리보기만 하려면 Enter로 종료합니다. 대상과 용량을 승인한 경우에만 별도 `y`를 입력합니다. |
+| PC · 로그 정리 **삭제** | [Linux 준비][linux-slot-values] · [로그 정리][linux-slot-cleanup] | 등록한 계정에서 대상과 용량을 확인한 뒤 삭제를 승인합니다. |
 <!-- rollout-linux-commands:end -->
 
-[linux-slot-values]: company-update-guide.md#linux와-windows-런처-확인
-[linux-slot-update]: company-update-guide.md#linux와-windows-런처-확인
-[linux-slot-cleanup]: company-update-guide.md#linux-런처-로그-정리
+[linux-slot-values]: ../clients/linux.md#짧은-명령-설치와-path
+[linux-slot-update]: ../clients/linux.md#런처-업데이트
+[linux-slot-cleanup]: ../clients/linux.md#제거와-로그-정리
+
 
 
 ## 설치된 3D 앱 조회
 
-등록한 Linux PC에서는 uedt-linux disk status를 사용합니다. [조회와 판정](../clients/linux.md#허용-배포와-설치-상태-조회)
+등록한 Linux PC에서는 `uedt-linux disk status`를 사용합니다. [조회와 판정](../clients/linux.md#허용-배포와-설치-상태-조회)
 
 ## 휴대용 런처 제거
 
-등록한 Linux PC에서는 uedt-linux uninstall --plan으로 보존 항목과 경로를 확인합니다. [계획과 적용](../clients/linux.md#제거와-로그-정리)
+등록한 Linux PC에서는 `uedt-linux uninstall --plan`으로 보존 항목과 경로를 확인합니다. [계획과 적용](../clients/linux.md#제거와-로그-정리)
+
+## 서비스와 런처 갱신
+
+- [사용자 systemd·crond 상태 및 로그](server.md#반영-뒤-빠른-확인)
+- [Linux 런처 최초 갱신과 반복 갱신](../clients/linux.md#런처-업데이트)
+- [Linux 로그 정리](../clients/linux.md#제거와-로그-정리)
 
 ## 그 밖의 운영 명령
 

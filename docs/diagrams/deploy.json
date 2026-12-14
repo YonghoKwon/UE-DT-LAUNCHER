@@ -116,7 +116,7 @@
       "col": 3,
       "type": "external",
       "label": "개발 검증",
-      "sublabel": "지정 버전 실행",
+      "sublabel": "게시판 지정 검증",
       "width": 152
     },
     {
@@ -160,7 +160,7 @@
       "id": "publish-exercise",
       "from": "publish",
       "to": "exercise",
-      "label": "개발 채널"
+      "label": "게시한 트랙"
     },
     {
       "id": "exercise-promote",
@@ -191,7 +191,7 @@
       "dot": "cyan",
       "title": "읽는 법",
       "items": [
-        "게시 승인은 버전을 공개합니다. 권장판 지정은 검증 이후의 별도 승인입니다."
+        "게시한 트랙에서 특정 버전을 검증합니다. dev/beta 승격은 prod/stable 권장판을 바꾸지 않습니다."
       ]
     }
   ]

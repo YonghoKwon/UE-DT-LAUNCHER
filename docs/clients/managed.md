@@ -21,7 +21,7 @@ msiexec.exe /i "C:\Deploy\Launcher.msi" /L*v "C:\Deploy\install.log"
 Get-CimInstance Win32_Service -Filter "Name='UeDtLauncherAgent'" | Select-Object Name, State, StartName
 ```
 
-설치 성공 및 요청된 재부팅 후 서비스와 계정 `NT AUTHORITY\LocalService`를 확인합니다. [PC 직접 또는 일괄 등록](../operations/server.md#등록-프로필과-pc-관리) 후 보호 설정이 준비되면 다음 반영 단계로 진행합니다. 업데이트는 동일 제품 계열의 승인된 더 높은 버전으로 같은 설치 명령을 사용합니다.
+설치 성공 및 요청된 재부팅 후 서비스와 계정 `NT AUTHORITY\LocalService`를 확인합니다. [관리형 PC 직접·일괄 등록](#관리형-pc-직접-등록)과 보호 설정을 마치고 다음 반영 단계로 진행합니다. 업데이트는 동일 제품 계열의 승인된 더 높은 버전으로 같은 설치 명령을 사용합니다.
 
 제거는 현재 MSI에 `msiexec.exe /x`를 사용합니다. 오류가 발생하면 설치 로그와 서비스 상태를 보존하고 이전 정상 설치와 인벤토리를 대조합니다.
 
@@ -47,6 +47,72 @@ sudo dnf install ./ue-dt-launcher-1.2.3-1.x86_64.rpm
 
 - **정상 결과** — 설치한 RPM과 서비스 상태가 승인된 버전과 일치합니다.
 - **안 되면** — 체크섬·서명·의존성과 패키지 설치 오류를 확인합니다.
+
+## 관리형 PC 직접 등록
+
+PC 관리자는 Windows 관리자 PowerShell 또는 Linux 관리 계정에서 PC마다 고유한 등록 ID와 키 ID를 배정합니다. `--name`은 해당 PC에서만 사용하는 개인키 저장 이름입니다. 아래 작업 폴더를 준비하고 실제 값으로 바꿉니다.
+
+```powershell
+.\UeDtLauncher.exe enroll prepare --storage managed --name ue-dt-device --key-id demo-pc-v1 --client demo-pc --output .\enroll | Out-Host
+```
+
+```bash
+sudo /opt/ue-dt-launcher/UeDtLauncher enroll prepare --storage managed --name ue-dt-device --key-id demo-pc-v1 --client demo-pc --output ./enroll
+```
+
+`demo-pc.enroll.json`만 서버 운영자에게 보냅니다. 승인 뒤에는 독립적인 신뢰 경로로 확인한 서버의 `release-public.pem`을 아래 보호 설정 폴더에 둡니다. `--signing-key-id`는 서버 서명 키 ID이고 `--credential-name`은 위에서 정한 PC 개인키 저장 이름입니다.
+
+```powershell
+$cfg = Join-Path $env:ProgramData 'UE-DT Launcher\config'
+.\UeDtLauncher.exe enroll finish --storage managed --server-url http://updates.example.com --project-id demo --platform windows-x64 --credential-name ue-dt-device --signing-key-id release-1 --public-key "$cfg\release-public.pem" --output "$cfg\launcher.config.json" | Out-Host
+```
+
+```bash
+sudo /opt/ue-dt-launcher/UeDtLauncher enroll finish --storage managed --server-url http://updates.example.com --project-id demo --platform linux-x64 --credential-name ue-dt-device --signing-key-id release-1 --public-key /etc/ue-dt-launcher/release-public.pem --output /etc/ue-dt-launcher/launcher.config.json
+```
+
+- **정상 결과** — 보호 설정이 생성됩니다. 초기 진단이 `deferred`이면 [Agent 재시작과 연결 확인](#보호-설정과-연결-확인)에서 새 자격으로 목록이 열리는지 확인합니다.
+- **안 되면** — PC의 저장 이름, 서버 등록 ID, 신뢰 지문을 대조합니다. 승인된 설정 교체가 필요하면 이전 설정을 백업한 뒤 `--force`를 사용합니다.
+
+### 서버에서 여러 PC 승인
+
+서버 운영자는 확인한 공개 요청만 권한이 제한된 폴더에 모읍니다. 관리자가 대조한 주소를 사용하려면 UTF-8 CSV에 `clientId,address` 헤더와 `demo-pc,192.0.2.44/32`와 같은 행을 넣습니다. 서버가 관측한 주소를 허용할 수 있다고 판정한 경우 `--address-source observed`를 사용할 수 있습니다.
+
+```bash
+server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+config=/dt/config/server.json
+args=(--from /dt/keys/enroll --grant demo:prod:stable --address-source file:/dt/config/enroll-addresses.csv --config "$config")
+"$server" client-enroll "${args[@]}" --dry-run
+```
+
+PC, 공개키, 주소 출처, 다운로드·업로드 권한을 확인한 뒤 승인한 인수로 등록합니다.
+
+```bash
+"$server" client-enroll "${args[@]}"
+```
+
+- **정상 결과** — `client list --details`에 승인 키와 권한이 나옵니다. PC 관리자에게 승인 결과를 전달합니다.
+- **안 되면** — 정책 교체 중단은 같은 요청과 인수로 재시도합니다. 같은 ID에 다른 키가 있으면 정책을 보존하고 실제 PC와 대조합니다.
+
+### 관리형 PC 키 교체
+
+PC 관리자 PowerShell에서 기존과 다른 저장 이름·키 ID로 새 키를 생성합니다. Linux 관리형은 설치된 `/opt/ue-dt-launcher/UeDtLauncher`를 `sudo`로 실행합니다.
+
+```powershell
+.\UeDtLauncher.exe credential keygen --storage managed --name ue-dt-device-next --key-id demo-pc-v2 --public-out .\demo-pc-v2-public.json | Out-Host
+```
+
+서버 운영자는 공개키의 지문과 대상 PC 주소·트랙을 대조한 뒤 위의 서버 실행 파일과 설정을 사용합니다.
+
+```bash
+"$server" client-key add --client demo-pc --public-key /dt/keys/enroll/demo-pc-v2-public.json --config "$config"
+"$server" client-key list --config "$config"
+```
+
+PC 관리자는 기존 설정을 백업합니다. `enroll finish`의 `--credential-name`을 새 저장 이름으로 바꾸고 승인된 파일을 `--force`로 갱신한 뒤 Agent를 다시 시작합니다.
+
+- **정상 결과** — Agent가 새 키로 목록을 조회한 뒤 운영자가 `"$server" client-key revoke --key-id demo-pc-v1 --config "$config"`로 이전 키를 폐기합니다.
+- **안 되면** — 이전 키와 백업 설정을 유지하고 Agent의 읽기 권한과 새 키 등록 상태를 점검합니다.
 
 ## 보호 설정과 연결 확인
 

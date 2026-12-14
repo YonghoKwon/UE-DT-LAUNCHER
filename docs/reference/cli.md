@@ -4,6 +4,9 @@
 
 ## uedt-server
 
+> [!IMPORTANT]
+> 아래 `check`, `update`, `verify`, `rollback`과 `status`의 서비스 판정은 사용자 systemd가 전제입니다. crond 서버의 상태는 [crond 전용 상태 조회](../operations/server.md#반영-뒤-빠른-확인)를 사용합니다.
+
 RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에서 실행합니다. 설치 위치는 홈의 `~/bin`입니다. 회사 반영과 복구 순서는 [서버 운영](../operations/server.md#업데이트와-원복)을 참고하세요.
 
 | 명령 | 옵션과 결과 |
@@ -11,11 +14,11 @@ RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에�
 | `uedt-server check` | `--code` 또는 `--sha256`, `--previous-config`. 사전 검사를 실행합니다. |
 | `uedt-server update` | `check`와 같은 옵션. 계획 승인·키 백업 암호·검증을 대화형으로 처리합니다. |
 | `uedt-server verify` | `--version`으로 반영 기록을 지정할 수 있습니다. |
-| `uedt-server status` | 서버·서비스·두 OS 런처 권장판·등록 PC·용량을 조회합니다. |
+| `uedt-server status` | 사용자 systemd 서비스, 서버·두 OS 런처 권장판·등록 PC·용량을 조회합니다. [crond는 별도 상태 명령](../operations/server.md#반영-뒤-빠른-확인)을 사용합니다. |
 | `uedt-server rollback` | `--version`으로 반영 기록을 지정할 수 있습니다. 확인 문구를 입력하면 복구합니다. |
 | `uedt-server init` | `extract`(기본), `apply`, `verify`. `--code`, `--sha256`, `--version`은 초기 준비 및 대상 선택에 사용합니다. |
 | `uedt-server enroll` | 등록 승인용 서버 콘솔을 엽니다. |
-| `uedt-server app start` | `--project`, `--version`, `--platform`, `--folder`, `--env`, `--channel`. 생략한 대상 값은 화면에서 확인합니다. |
+| `uedt-server app start` | `--project`, `--version`, `--platform`, `--folder`, `--env`, `--channel`. 환경·채널 입력 질문은 없습니다. 기본은 `prod/stable`이고 Development 예시는 `--env dev --channel beta`입니다. |
 | `uedt-server app intake`, `app approve`, `app promote`, `app verify`, `app rollback`, `app status` | 현재 앱 접수 세션으로 처리합니다. 동작 생략 시 상태를 조회합니다. |
 | `uedt-server log clean` | `--keep`에 종류당 보관 개수 지정. 기본 20개이며 목록·용량 확인 후 승인합니다. |
 | `uedt-server help` | 전체 도움말을 표시합니다. `--help`로 옵션을 확인합니다. |
@@ -41,7 +44,7 @@ RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에�
 | `uedt-linux log clean` | 오래된 로그를 조회하고 승인 후 정리합니다. |
 | `uedt-linux help` | 적용 가능한 주요 명령을 조회합니다. |
 
-런처의 `install-cli [--launcher <기본 런처>] [--config <등록 설정>]`는 `~/bin`에 uedt-linux를 설치합니다. `export PATH="$HOME/bin:$PATH"`로 현재 터미널에 반영합니다. 새 로그인에서도 필요하면 셸 시작 파일에서 같은 값을 설정합니다.
+런처의 `install-cli [--launcher <기본 런처>] [--config <등록 설정>]`는 `~/bin`에 `uedt-linux`를 설치합니다. `export PATH="$HOME/bin:$PATH"`로 현재 터미널에 반영합니다. 새 로그인에서도 필요하면 셸 시작 파일에서 같은 값을 설정합니다.
 
 ## 런처와 Agent
 
@@ -133,7 +136,7 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 |---|---|
 | `sample-config` | `--mode distribution\|managed-client\|legacy-catalog`, `--output`, 기존 파일 교체의 `--force`. managed-client는 `--project-id`와 선택 관련 필드만 생성합니다. [설정 키](configuration.md) |
 | `credential keygen/status/delete/repair-permissions` | `--name`, 생성의 `--key-id`·`--public-out`, 지원 명령의 `--storage managed\|portable`. 권한 복구는 `--dry-run\|--apply`가 필요합니다. |
-| `enroll prepare/finish/reset` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 공개된 요청을 reset하려면 `--profile`·`--session`·`--output` 및 `--rejection <서버 거절 결과>`를 지정합니다. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [등록](../operations/server.md#등록-프로필과-pc-관리) |
+| `enroll prepare/finish/reset` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 공개된 요청을 reset하려면 `--profile`·`--session`·`--output` 및 `--rejection <서버 거절 결과>`를 지정합니다. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [프로필 등록](../operations/server.md#등록-프로필과-pc-관리) · [관리형 직접 등록](../clients/managed.md#관리형-pc-직접-등록) |
 | `prepare-package` | `--project-profile`, `--source`, `--version`, 선택 `--output-dir`, `--build shipping\|development`, `--include-debug-symbols`, `--dry-run`. 기본 동작은 확인 입력 없는 로컬 생성입니다. 기존 `--confirm`도 허용합니다. [패키지 준비](../operations/release.md#패키지-준비) |
 | `release-metadata` | 기존 ZIP, `--entry-point`, `--platform`, `--version` 및 프로젝트 선택. `--payload-root`, `--executable-paths`, `--notes` 또는 `--notes-file` 등 메타데이터 옵션을 지원합니다. |
 | `upload init/project-init/check/status` | 프로필 파일은 `--output`. check/status는 SSH 조회입니다. status의 `--wait` 기본 제한 1,800초/간격 5초. 종료 0 성공, 1 조회 실패, 2 입력 오류, 3 검사 실패·거절, 4 제한시간 초과. |
@@ -142,23 +145,27 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 
 ## 배포 서버
 
+> [!WARNING]
+> `release intake-ftp --source`와 `release accept --source`로 FTP를 접수하면 ZIP과 `release.json`을 게시 질문 전에 삭제합니다. 실행 전에 완료 폴더 밖에 두 파일의 독립 사본을 확보하세요.
+
 서버 명령은 Linux 운영자 Bash의 현재 DistributionServer 실행 파일에 전달합니다. 설정은 `--config`로 지정합니다. 콘솔 번호는 동일 게시본의 `console` 메뉴와 대조합니다.
 
 | 명령과 콘솔 | 옵션과 판정 |
 |---|---|
 | `serve/watch/list/inspect`, 콘솔 1·2 | 접수 처리·현황과 작업 snapshot을 조회합니다. `inspect`에 작업 ID를 지정합니다. `serve/watch` 로그에 `IntakeStorageIo`가 나오면 저장소 접근 권한·공간·마운트를 확인하고 지원 요청에 단계와 지원 ID를 첨부합니다. 같은 단계의 로그는 프로세스별로 1분에 한 번까지 출력됩니다. |
 | `approve/reject/retry`, 콘솔 3·4·5 | 작업 ID를 사용합니다. 승인 성공은 게시입니다. |
-| `release intake-ftp/accept`, 콘솔 12 | 직접 명령은 `--source`, `--ftp-upload-id`, `--incoming-name` 또는 충돌 없는 `--upload-id`를 사용합니다. 파일 요약 뒤 `y`로 게시합니다. 게시만 할 때 `--no-promote`, 승격에는 `--reason`과 별도 확인이 필요합니다. 콘솔 12는 요약 뒤 `y` 한 번으로 게시·승격 또는 게시만 진행합니다. [반입](../operations/release.md#기본-ftp-반입과-게시) |
+| `release intake-ftp` | **실행 전 독립 사본 확보.** `--source <완료 폴더>`로 즉시 접수합니다. 검증한 FTP의 ZIP과 `release.json`을 접수하면서 삭제하며 게시 질문은 없습니다. 출력에서 `pending`과 작업 ID를 확인하고, 오류면 `preservedAt` 또는 표시된 보존 경로를 확인합니다. 게시와 승격은 별도입니다. |
+| `release accept`, 콘솔 12 | **FTP 소스 사용 전 독립 사본 확보.** `--source`로 접수하면 게시 질문 전에 원본이 지워집니다. 기존 작업은 `--ftp-upload-id`, `--incoming-name` 또는 충돌 없는 `--upload-id`로 선택합니다. 게시만 하려면 `--no-promote`를 지정합니다. 게시 승인을 취소해도 접수된 FTP 원본은 돌아오지 않습니다. [반입과 게시](../operations/release.md#기본-ftp-반입과-게시) |
 | `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |
 | 콘솔 16 현재 상태 | 메인 메뉴에서도 Enter로 선택합니다. 트랙을 선택해 권장판·직전 권장판·버전별 승격 상태와 최근 작업을 조회합니다. |
 | `overview`, 콘솔 18 | 기본은 프로젝트·키·등록 PC·접수 상태를 텍스트로 조회합니다. 폴더별 용량은 `--section disk`로 조회합니다. `--section projects\|keys\|clients\|releases`, `--format text\|json`, `--output <새 파일>`을 지원합니다. [서버 한눈에 보기](../operations/server.md#반영-뒤-빠른-확인) |
 | `overview --rollout-check` | `--expect <버전> --active <실제 게시 링크> --config <서버 JSON>`으로 실행 서비스와 활성 게시본, 서버와 양 OS 권장 버전, 등록 권한·자격을 확인합니다. 기본 대상은 폐기되지 않은 전체 등록이며 `--clients <ID 목록>`으로 범위를 지정할 수 있습니다. 결과 한 줄과 로그 경로를 표시합니다. |
 | `enrollment-profile`, 콘솔 19 | `--project-id <ID> --output <새 company-enrollment.json> --config <server.json>`. 콘솔 20은 대기 요청, 21은 이름 확인입니다. [등록 관리](../operations/server.md#등록-프로필과-pc-관리) |
-| `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 기본 런처 트랙 제외는 `--no-launcher-track`, 별도 업로드는 `--allow-upload`. [PC 등록](../operations/server.md#등록-프로필과-pc-관리) |
-| `client list`, `client stale`, `client set-address`, 콘솔 13 | 목록 기본값은 등록 상태·런처 권한·마지막 접속·런처 버전 표입니다. `--details`는 키·주소·권한 상세, `--json`은 자동화용입니다. stale은 미접속·관측 없음·같은 단일 IP 등록을 관리자 검토 후보로 표시합니다. 주소 변경은 `--client`와 `--address`를 사용합니다. |
+| `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 기본 런처 트랙 제외는 `--no-launcher-track`, 별도 업로드는 `--allow-upload`. [단일 등록](../operations/server.md#등록-프로필과-pc-관리) · [관리형 일괄 등록](../clients/managed.md#서버에서-여러-pc-승인) |
+| `client list`, `client stale`, `client set-address`, 콘솔 13 | 목록 기본값은 등록 상태·런처 권한·마지막 접속·런처 버전 표입니다. `--details`는 키·주소·권한 상세, `--json`은 자동화용입니다. stale은 미접속·관측 없음·같은 단일 IP 등록을 관리자 검토 후보로 표시합니다. 주소 변경은 `--client`와 `--address`를 사용하며 기존 허용 주소 전체를 교체합니다. [권한 조정](../operations/client-registration-admin.md#등록-pc-주소와-트랙-조정) |
 | `client add-launcher-track`, 콘솔 17 | `--dry-run`으로 미리보기, 대화형 명령에서 `y`로 적용. [기존 PC](../operations/server.md#등록-프로필과-pc-관리) |
 | `client-key`, `client-upload`, 토큰 명령 | 키 add/list/revoke, upload list/grant/revoke. grant·revoke는 `--client`와 `--dry-run\|--confirm <fingerprint>`. 키·토큰 발급의 `--expires-at`는 UTC/오프셋 형식. [인증 경계](security.md) |
-| `usage`, `retention`, 콘솔 7·10 | 용량만 조회하는 `--capacity-only`, 실패 작업/임시 processing의 `plan`과 별도 `apply --plan --confirm`. |
+| `usage`, `retention`, 콘솔 7·10 | `--capacity-only`로 용량만 조회합니다. 운영 경고는 사용률 80% 이상 또는 여유가 최대 ZIP의 3배 미만이며, 위험은 90% 이상 또는 1.5배 미만입니다. 실패 작업·임시 처리 자료에는 `plan`과 별도 `apply --plan --confirm`을 사용합니다. [운영 점검](../operations/server.md#반영-뒤-빠른-확인) |
 | `release prune/delete/purge`, `retention-policy`, 콘솔 9·11 | 릴리스 계획은 `--dry-run` 또는 `--plan`. 적용은 검토한 `--plan`, `--apply --confirm`. 정책의 `--confirm <preview confirmation>`은 설정만 저장합니다. [정비](../operations/server.md) |
 | `backup`, `restore` | backup plan/create/verify, restore plan/stage/activate. activate는 `--target`·`--confirm`, 최신 생존 원본을 대조합니다. [백업과 복원](../operations/server.md#오프라인-백업과-복원) |
 | `project-info show/set/unset/rollback`, 콘솔 15 | `--project`, set의 `--display-name`, `--hero`, `--thumbnail`, unset의 `--field`. [프로젝트 표시](../operations/server.md#프로젝트-이름과-이미지) |
