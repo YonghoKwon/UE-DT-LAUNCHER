@@ -1034,12 +1034,15 @@ def print_help(key=()):
 
 def command_error(key):
     name = " ".join(key)
-    candidates = [" ".join(path) for path in COMMANDS]
-    children = [item for item in candidates if item.startswith(key[0] + " ")]
+    children = [" ".join(path) for path in COMMANDS if len(path) > 1 and path[0] == key[0]]
     message = "하위 명령을 지정하세요" if len(key) == 1 and children else "알 수 없는 명령입니다"
     write_line(sys.stderr, "{} · {}".format(message, name))
-    choices = children or list(dict.fromkeys(path[0] for path in COMMANDS))
-    suggestions = get_close_matches(name, choices, n=1)
+    suggestions = get_close_matches(name, children, n=1)
+    if not children:
+        roots = {path[0]: " ".join(path) for path in COMMANDS if path[0] not in POSITIONAL_ACTIONS}
+        roots.update((name, name) for name in POSITIONAL_ACTIONS)
+        match = get_close_matches(key[0], roots, n=1)
+        suggestions = [roots[match[0]]] if match else []
     if suggestions or children:
         write_line(sys.stderr, "다음 명령을 확인하세요 · uedt-server " + (suggestions or children)[0])
     write_line(sys.stderr, HELP_HINT)

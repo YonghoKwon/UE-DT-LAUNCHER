@@ -121,7 +121,8 @@ def test_help():
                             if name == "run":
                                 assert invoke(["run", "--help", "--", "-?"]) == result
 
-                        for args, suggestion in ((["updat"], "update"), (["disk"], "disk status"),
+                        for args, suggestion in ((["updat"], "update"), (["diks"], "disk status"),
+                                                 (["disk"], "disk status"),
                                                  (["log"], "log clean"), (["disk", "stats"], "disk status"),
                                                  (["location", "sett"], "location set")):
                             code, out, err = invoke(args)

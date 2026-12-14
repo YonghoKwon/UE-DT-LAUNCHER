@@ -124,7 +124,8 @@ class TestR13ServerContracts(unittest.TestCase):
                                         count += 1
                             self.assertEqual(invoke("init", "--version", "1.2.3", "-?", "verify"),
                                              invoke("help", "init", "verify"))
-                            for args, suggestion in ((("updat",), "update"), (("log",), "log clean"),
+                            for args, suggestion in ((("updat",), "update"), (("lg",), "log clean"),
+                                                     (("log",), "log clean"),
                                                      (("log", "cleen"), "log clean"),
                                                      (("app", "statuz"), "app status"),
                                                      (("init", "aply"), "init apply")):
