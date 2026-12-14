@@ -140,6 +140,8 @@ public sealed class LinuxCliAndPermissionTests
                 InstallDir = installDir,
                 StateRootDir = stateDir,
                 BackupDir = backupBase,
+                InstalledManifestPath = manifestPath,
+                InstallStatePath = statePath,
             };
             RuntimeTestSupport.Stopped(cfg);
             using var lease = InstallationMutationLease.Acquire(cfg);
