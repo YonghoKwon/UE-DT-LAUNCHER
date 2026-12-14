@@ -1,6 +1,6 @@
 # Windows 일반 PC에서 DT Launcher 사용
 
-승인된 일반 portable ZIP으로 처음 설치하거나 이미 등록한 Windows PC에서 앱을 관리할 때 사용합니다. 공용 폴더 배치와 수동 교체는 [Windows 관리자 안내](windows-support.md)를 사용합니다. MSI 설치는 [관리형 PC 안내](managed.md)를 따릅니다.
+승인된 일반 portable ZIP으로 처음 설치하거나 이미 등록한 Windows PC에서 앱을 관리할 때 사용합니다. [공용 폴더 배치](windows-support.md#공용-위치-준비)와 [업데이트 실패 후 확인](windows-support.md#업데이트-실패-후-확인)은 Windows 관리자 안내를 사용합니다. MSI 설치는 [관리형 PC 안내](managed.md)를 따릅니다.
 
 | 준비할 값 | 확인하는 곳 |
 |---|---|

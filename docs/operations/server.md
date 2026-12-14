@@ -34,9 +34,9 @@ command -v uedt-server
 짧은 명령을 설치한 뒤 `uedt-server -help`에서 자주 쓰는 `status`, `update`, `app`, `rollback`과 전체 목록을 확인합니다. `help`, `--help`, `-help`, `-h`, `-?`를 사용할 수 있습니다. `uedt-server help update`와 `uedt-server update --help`는 같은 도움말을 표시합니다. 하위 명령은 `uedt-server help app intake`처럼 지정합니다.
 
 1. **운영자 / 비root 계정**. 신규 회사 설치는 사용자 systemd와 linger를 전제로 합니다. 승인 번들과 체크섬, 운영 설정을 받은 뒤 짧은 명령이 설치되지 않은 새 서버는 회사 반영 가이드의 최초 설치를 사용합니다. 이 경로는 실행할 도구와 검증한 번들 위치를 안내합니다. crond 신규 배치가 필요하면 운영 담당자에게 문의하세요.
-2. **운영자 / 같은 계정**. 사용자 systemd로 배치하고 짧은 명령이 준비돼 있으면 승인 코드로 `uedt-server init --code`를 실행해 번들을 확인하고 초기 설정을 만듭니다. 생성된 설정에 운영 계정, 배포 주소, 기존 서명 키 ID와 정적 확인 경로를 반영합니다. `uedt-server init apply`를 실행하고 로그에 기록된 nginx 인계서를 전달합니다.
+2. **운영자 / 같은 계정**. 사용자 systemd로 배치하고 짧은 명령이 준비돼 있으면 `uedt-server init --code <승인 코드>`에서 자리표시자를 실제 승인 코드로 바꿔 번들을 확인하고 초기 설정을 만듭니다. 생성된 설정에 운영 계정, 배포 주소, 기존 서명 키 ID와 정적 확인 경로를 반영합니다. `uedt-server init apply --version <승인 버전>`에 방금 준비한 번들의 승인 버전을 넣어 실행하고, 로그에 기록된 nginx 인계서를 전달합니다.
 3. **nginx 담당자 / 승인 관리자 계정**. 인계서의 후보 설정·백업 위치를 대조하고 기존 설정을 백업합니다. `nginx -t`가 성공한 뒤 `systemctl reload nginx`를 실행합니다. 실패 시 인계서에 기록한 원본을 복원하고 구문·reload를 다시 확인합니다.
-4. **운영자 / 실제 계정**. `uedt-server init verify` 또는 가이드의 검증 명령으로 공개·loopback Catalog의 미인증 401과 정적 확인 경로의 기대 결과를 확인합니다. 등록 PC의 결과는 [운영 인수](operational-acceptance.md)에 기록합니다.
+4. **운영자 / 실제 계정**. `uedt-server init verify --version <승인 버전>`에 적용과 같은 승인 버전을 넣거나, 가이드의 검증 명령으로 공개·loopback Catalog의 미인증 401과 정적 확인 경로의 기대 결과를 확인합니다. 등록 PC의 결과는 [운영 인수](operational-acceptance.md)에 기록합니다.
 
 짧은 명령이 PATH에 없고 서버 번들에서 직접 실행할 때는 검증한 번들 안의 `tools/uedt-server`를 지정합니다. 최초 설치만 마친 서버와 이미 갱신한 서버는 명령 설치 위치가 다를 수 있습니다. 갱신 후 홈의 `~/bin`이 PATH에 빠졌다면 `export PATH="$HOME/bin:$PATH"`를 실행합니다.
 
@@ -87,7 +87,7 @@ curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$leg
 ## 업데이트와 원복
 
 > [!IMPORTANT]
-> 아래 `uedt-server check/update/verify/rollback` 반영 경로는 사용자 systemd 서비스가 전제입니다. crond 배치에는 이 반영 경로를 지원하지 않습니다. crond에서 systemd로 이관하는 제품 절차도 제공하지 않으므로 운영 담당자에게 문의하세요.
+> 아래 `uedt-server check`, `uedt-server update`, `uedt-server verify`, `uedt-server rollback`은 사용자 systemd 서비스가 전제입니다. crond 배치에는 이 반영 경로를 지원하지 않습니다. crond에서 systemd로 이관하는 제품 절차도 제공하지 않으므로 운영 담당자에게 문의하세요.
 
 **운영자 / 위 Linux 계정의 대화형 터미널**에서 합니다. 1.2.0 이상에서 1.2.3으로 바로 갱신합니다. 처음 한 번 짧은 명령이 필요하면 승인 가이드의 첫 반영용 부트스트랩을 사용합니다.
 

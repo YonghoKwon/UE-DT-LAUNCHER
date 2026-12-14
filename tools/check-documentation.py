@@ -10,6 +10,7 @@ import re
 import subprocess
 from markdown_anchors import anchors
 from markdown_shell_blocks import shell_block_errors
+from markdown_server_commands import load_server_parser, server_command_examples
 from rollout_guide_layout import CONTENTS, check_layout, format_guide
 
 root = Path(__file__).resolve().parents[1]
@@ -106,12 +107,20 @@ class MediaLinks(HTMLParser):
 
 errors = []
 links = 0
+server_examples = 0
+check_server_args = load_server_parser(root / "packaging/linux/dt-setup/tools/uedt-server")
 edges = defaultdict(set)
 canonical = {path.resolve() for path in files}
 
 for path in files:
     body = path.read_text(encoding="utf-8-sig")
     errors.extend(f"{path.relative_to(root)}:{line}: {message}" for line, message in shell_block_errors(body))
+    if path.is_relative_to(docs) or path == root / "README.md":
+        for line, args in server_command_examples(body):
+            server_examples += 1
+            status, detail = check_server_args(args)
+            if status:
+                errors.append(f"{path.relative_to(root)}:{line}: uedt-server {' '.join(args)}\n{detail}")
     prose = re.sub(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", "", body, flags=re.M | re.S)
     inline_links = re.findall(r"\]\(([^)\s]+)\)", prose)
     reference_links = re.findall(r"^\[[^\]\n]+\]:[ \t]+([^\s]+)", prose, re.M)
@@ -143,4 +152,5 @@ for path in sorted(canonical - reachable):
 
 assert not errors, "\n".join(errors)
 print(f"PASS: {len(managed)} root documents, {len(files)} reachable Markdown files, "
-      f"{links} local links, diagram inventory, rollout template, interactive shell examples")
+      f"{links} local links, {server_examples} uedt-server examples parsed without dispatch, "
+      "diagram inventory, rollout template, interactive shell examples")

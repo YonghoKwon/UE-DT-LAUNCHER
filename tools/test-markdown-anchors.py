@@ -3,6 +3,7 @@ from pathlib import Path
 
 from ci_text import configure_console
 from markdown_anchors import anchors
+from markdown_server_commands import load_server_parser, server_command_examples
 from markdown_shell_blocks import shell_block_errors
 
 configure_console()
@@ -36,6 +37,40 @@ class AnchorTests(unittest.TestCase):
         checklist = path.read_text(encoding="utf-8").partition("## GUI 수용 체크리스트")[2]
         self.assertIn("| 조합 | PASS | FAIL | NOT_RUN |", checklist)
         self.assertIn("| 사례 | 확인 기준 |", checklist)
+
+
+class ServerCommandExamplesTests(unittest.TestCase):
+    def test_scans_inline_commands_and_shell_lines(self):
+        body = (
+            'Run `uedt-server init --code <승인 코드>` using `tools/uedt-server`.\n'
+            '```bash\n'
+            'command -v uedt-server\n'
+            'su - operator && ~/bin/uedt-server init apply \\\n'
+            '  --version <승인 버전>\n'
+            'uedt-server log clean --keep <개수>\n'
+            '```\n'
+        )
+        self.assertEqual(list(server_command_examples(body)), [
+            (1, ["init", "--code", "0123456789abcdef"]),
+            (4, ["init", "apply", "--version", "1.2.3"]),
+            (6, ["log", "clean", "--keep", "20"]),
+        ])
+
+    def test_product_parser_rejects_missing_option_values_and_unknown_actions(self):
+        root = Path(__file__).resolve().parents[1]
+        check = load_server_parser(root / "packaging/linux/dt-setup/tools/uedt-server")
+        for command, expected in (
+            (["init", "--code"], 2),
+            (["init", "--code", "0123456789abcdef"], 0),
+            (["init", "apply", "--version", "1.2.3"], 0),
+            (["init", "verify", "--version", "1.2.3"], 0),
+            (["init", "bogus"], 2),
+            (["app", "intake", "-help"], 0),
+            (["log", "clean", "--keep", "20"], 0),
+        ):
+            with self.subTest(command=command):
+                status, detail = check(command)
+                self.assertEqual(expected, status, detail)
 
 
 class ShellBlockTests(unittest.TestCase):
