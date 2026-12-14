@@ -5,6 +5,7 @@ import argparse
 import hashlib
 from importlib import import_module
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -122,14 +123,19 @@ def record_candidate(root, version, commit):
     if (public / sums).read_bytes() != expected_sums.encode("ascii"):
         raise ValueError("SHA256SUMS does not match the candidate.")
     guide.check_guide((public / guide_name).read_text(encoding="utf-8"), inventory)
-    private = directory_records(root / "private")
-    if private.keys() != {guide.guide_name(version, private=True)}:
-        raise ValueError("Expected exactly one company guide in the private directory.")
-    guide.check_guide((root / "private" / next(iter(private))).read_text(encoding="utf-8"), inventory)
+    private_dir = root / "private"
+    if os.path.lexists(private_dir):
+        private = directory_records(private_dir)
+        if private.keys() != {guide.guide_name(version, private=True)}:
+            raise ValueError("Expected exactly one company guide in the private directory.")
+        guide.check_guide((private_dir / next(iter(private))).read_text(encoding="utf-8"), inventory)
+    else:
+        private = {}
     environment = root / "environment.json"
     environment_record = file_record(environment)
     document = {
         "schemaVersion": 1, "version": version, "sourceCommit": commit,
+        "publicOnly": not private,
         "environment": environment_record, "public": records, "private": private,
         "internal": internal_records(public, version),
     }
@@ -153,9 +159,20 @@ def verify(root, approved_sha, downloaded=None):
     if actual != expected:
         different = sorted(name for name in actual.keys() | expected.keys() if actual.get(name) != expected.get(name))
         raise ValueError("Public asset names, sizes or SHA-256 differ: " + ", ".join(different))
-    if downloaded is None and (directory_records(root / "private") != document["private"] or
-                               file_record(root / "environment.json") != document["environment"]):
-        raise ValueError("The company guide or build environment record differs.")
+    expected_private = document["private"]
+    if not isinstance(expected_private, dict):
+        raise ValueError("Invalid private candidate record.")
+    if "publicOnly" in document and document["publicOnly"] is not (not expected_private):
+        raise ValueError("Candidate publicOnly flag does not match the private record.")
+    if downloaded is None:
+        private_dir = root / "private"
+        if not expected_private:
+            if os.path.lexists(private_dir):
+                raise ValueError("Unexpected private directory in a public-only candidate.")
+        elif not os.path.lexists(private_dir) or directory_records(private_dir) != expected_private:
+            raise ValueError("The company guide or build environment record differs.")
+        if file_record(root / "environment.json") != document["environment"]:
+            raise ValueError("The company guide or build environment record differs.")
     return sorted(expected)
 
 

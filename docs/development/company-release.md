@@ -143,7 +143,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout
 
 ### 후보 인수와 GitHub Release 게시
 
-빌드가 출력한 `candidate.json`의 SHA-256, 전체 소스 SHA 및 후보 경로를 비공개 인수 기록에 남깁니다. `candidate.json`은 공개 자산 전체, 양 에디션의 업데이트 EXE·ELF, 설치 ZIP 내 실행 파일과 서버 번들의 제품 파일을 기록합니다. 회사 가이드를 함께 조립했다면 해당 파일의 이름·크기·SHA-256도 기록합니다. Windows 양 에디션 및 Linux 일반판의 설치 파일 바이트는 각각 업데이트 ZIP의 해당 실행 파일과 일치해야 합니다. Linux Developer는 업데이트 ZIP에 들어갑니다.
+빌드가 출력한 `candidate.json`의 SHA-256, 전체 소스 SHA 및 후보 경로를 비공개 인수 기록에 남깁니다. `candidate.json`은 공개 자산 전체, 양 에디션의 업데이트 EXE·ELF, 설치 ZIP 내 실행 파일과 서버 번들의 제품 파일을 기록합니다. 회사 가이드를 함께 조립했다면 해당 파일의 이름·크기·SHA-256도 기록하고, 공개본만 조립한 후보는 `publicOnly: true`와 빈 `private: {}`로 기록합니다. Windows 양 에디션 및 Linux 일반판의 설치 파일 바이트는 각각 업데이트 ZIP의 해당 실행 파일과 일치해야 합니다. Linux Developer는 업데이트 ZIP에 들어갑니다.
 
 인수 담당자는 후보 폴더를 쓰기 제한된 보관 위치에 두고 아래 값 세팅과 인수 검사를 실행합니다. 설치·압축 해제·가이드 실행은 후보에서 읽거나 별도 시험 폴더에 복사해서 진행합니다. 인수 결과와 후보 기록의 SHA-256을 함께 승인합니다.
 

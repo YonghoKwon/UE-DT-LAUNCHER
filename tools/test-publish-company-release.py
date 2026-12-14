@@ -188,12 +188,10 @@ FAKE_GH_SCRIPT = textwrap.dedent(
 )
 
 
-def build_candidate(base: Path, commit: str):
-    root = base / "candidate"
+def build_candidate(base: Path, commit: str, public_only: bool = False):
+    root = base / ("candidate-public-only" if public_only else "candidate")
     public = root / "public"
-    private = root / "private"
     public.mkdir(parents=True)
-    private.mkdir(parents=True)
     rollout_test.COMMIT = commit
     rollout_test.fixture(public, VERSION, short_update=True)
     subprocess.run(
@@ -211,11 +209,14 @@ def build_candidate(base: Path, commit: str):
         check=True,
     )
     checksums.write_manifest(public)
-    short = guide.short_rollout_guide
-    public_doc = (public / guide.guide_name(VERSION)).read_text(encoding="utf-8")
-    values = {name: item[1] for name, item in short.VALUES.items()}
-    (private / guide.guide_name(VERSION, private=True)).write_text(
-        short.render_company(public_doc, values), encoding="utf-8", newline="\n")
+    if not public_only:
+        private = root / "private"
+        private.mkdir(parents=True)
+        short = guide.short_rollout_guide
+        public_doc = (public / guide.guide_name(VERSION)).read_text(encoding="utf-8")
+        values = {name: item[1] for name, item in short.VALUES.items()}
+        (private / guide.guide_name(VERSION, private=True)).write_text(
+            short.render_company(public_doc, values), encoding="utf-8", newline="\n")
     (root / "environment.json").write_text(json.dumps({"sourceCommit": commit}), encoding="utf-8")
     approved_sha = candidate_tool.record_candidate(root, VERSION, commit)
     names = candidate_tool.verify(root, approved_sha)
@@ -243,8 +244,8 @@ def install_fake_gh(bin_dir: Path):
         shim.chmod(0o755)
 
 
-def run_case(pwsh: str, base: Path, candidate: Path, commit: str, approved_sha: str, hashes: dict, mode: str):
-    case_dir = base / f"case-{mode}"
+def run_case(pwsh: str, base: Path, candidate: Path, commit: str, approved_sha: str, hashes: dict, mode: str, stage: str = "Draft"):
+    case_dir = base / f"case-{mode}-{stage.lower()}"
     case_dir.mkdir(parents=True)
     notes = case_dir / "notes.md"
     notes_body = "Synthetic release notes.\n"
@@ -295,7 +296,7 @@ def run_case(pwsh: str, base: Path, candidate: Path, commit: str, approved_sha: 
         "-File",
         str(script),
         "-Stage",
-        "Draft",
+        stage,
         "-Repository",
         REPOSITORY,
         "-Candidate",
@@ -411,7 +412,17 @@ def main():
         res, _, st = run_case(args.pwsh, base, candidate, commit, approved_sha, hashes, "private_asset")
         assert res.returncode != 0 and not st["calls"], (res, st)
 
-    print("PASS: 7 publish retries and 4 private content/body guards (1.2.3).")
+        # Public-only candidate (no private directory) passes Verify and Draft end-to-end
+        pub_candidate, pub_sha, pub_hashes = build_candidate(base, commit, public_only=True)
+        res, elapsed, st = run_case(args.pwsh, base, pub_candidate, commit, pub_sha, pub_hashes, "public_only", stage="Verify")
+        assert res.returncode == 0 and f"OK Verify {TAG} {pub_sha}" in res.stdout, (res.stdout, res.stderr)
+        assert not st["calls"], st
+        res, elapsed, st = run_case(args.pwsh, base, pub_candidate, commit, pub_sha, pub_hashes, "public_only", stage="Draft")
+        assert res.returncode == 0 and f"OK Draft {TAG} {pub_sha}" in res.stdout, (res.stdout, res.stderr)
+        assert (st["create_count"], st["upload_count"], st["edit_count"]) == (1, 1, 0), st
+        print(f"PASS public_only Verify+Draft ({elapsed:.1f}s)")
+
+    print("PASS: 7 publish retries, 4 private content/body guards, and public-only candidate (1.2.3).")
     return 0
 
 
