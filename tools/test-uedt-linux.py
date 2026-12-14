@@ -161,10 +161,25 @@ def test_linux_behavior():
         wp.chmod(0o700)
         can_rm, _ = mod.inspect_wrapper_for_removal({"wrapperSha256": "b" * 64})
         assert not can_rm, "Modified wrapper must not be removable"
+        mod.__file__ = str(wp)
+        can_rm, _ = mod.inspect_wrapper_for_removal(None)
+        assert not can_rm, "Executing a wrapper is not proof that its contents were published"
         # Composite confirmation changes if is_last flips
         t_keep = mod.composite_confirmation("tok123", False, False, "kept")
         t_del = mod.composite_confirmation("tok123", True, True, "b" * 64)
         assert t_keep != t_del
+        state_path = fake_home / ".uedt-linux" / "install.json"
+        state_before = mod.removable_state_identity()
+        assert state_before is not None
+        state_data = json.loads(state_path.read_text(encoding="utf-8"))
+        mod.write_private_json(state_path, state_data)
+        state_after = mod.removable_state_identity()
+        assert state_after is not None and state_before != state_after
+        assert mod.composite_confirmation("tok123", True, True, "b" * 64, state_identity=state_before) != (
+            mod.composite_confirmation("tok123", True, True, "b" * 64, state_identity=state_after))
+        state_data["custom"] = "preserve"
+        mod.write_private_json(state_path, state_data)
+        assert mod.removable_state_identity() is None
         print("PASS blockers #1, #2, #3 unit regressions")
 
 

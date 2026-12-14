@@ -245,20 +245,31 @@ def lock_installation(install, create=True, config=None):
         yield
 
 
+def directory_mount_id(path):
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        with open("/proc/self/fdinfo/" + str(fd), encoding="ascii") as info:
+            for line in info:
+                if line.startswith("mnt_id:"):
+                    return int(line.split(":", 1)[1])
+    finally:
+        os.close(fd)
+    raise OSError("Cannot determine directory mount")
+
+
 def retained_installation(install, config, existing):
     """A completed local removal can leave app data alongside the next executable."""
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
     try:
-        home_dev = home.lstat().st_dev
+        home_mount = directory_mount_id(home)
     except OSError:
         return False
     receipt_dirs = [home / ".uedt-uninstall", home]
     for receipt_dir in receipt_dirs:
         try:
-            st = receipt_dir.lstat()
+            if directory_mount_id(receipt_dir) != home_mount:
+                continue
         except OSError:
-            continue
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_dev != home_dev:
             continue
         for path in receipt_dir.glob("uedt-uninstall-*.json"):
             try:
