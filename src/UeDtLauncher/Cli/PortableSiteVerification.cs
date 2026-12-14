@@ -58,7 +58,7 @@ public static partial class Program
         {
             var expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(ReadEmbeddedLinuxCliScript()));
             if (string.Equals(ReadLinuxCliDigest(target), expected, StringComparison.OrdinalIgnoreCase))
-                return await VerifyCurrentUpdateAsync(Path.GetFullPath(configPath), slotOnly: true);
+                return await VerifyCurrentUpdateAsync(Path.GetFullPath(configPath));
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
         {
