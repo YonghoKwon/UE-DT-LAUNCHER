@@ -1050,7 +1050,7 @@ def check_candidate(base, assets, private_guide):
 
 def check_first_server_update():
     with tempfile.TemporaryDirectory() as temporary:
-        assets = Path(temporary)
+        assets = Path(temporary).resolve()
         version = "1.2.3"
         fixture(assets, version, short_update=True)
         records = guide.inventory(assets, version, COMMIT)
