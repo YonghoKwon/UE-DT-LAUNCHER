@@ -1529,8 +1529,19 @@ def short_guide_tests(base):
     details = {name: short.check_cli_help(name, path.read_bytes(), func)
                for name, (path, func) in help_sources.items()}
     short.verify_detailed_help(public, details)
+    help_footers = check_command_table_results(public, details)
+    old_status = public.replace("| `저장한 파일 <경로>` |", "| `로그 폴더 <경로>` |", 1)
+    flags, options, results = details["uedt-linux"]
+    old_help = {**details, "uedt-linux": (flags, options, {**results, "status": "로그 폴더 <경로> 또는 지원 ID: …"})}
+    for document, help_details in ((old_status, details), (public, old_help)):
+        try:
+            check_command_table_results(document, help_details)
+        except AssertionError as error:
+            assert error.args[0][:2] == ("uedt-linux", "status"), error
+        else:
+            raise AssertionError("9장 status 결과 문구가 어긋난 문서를 허용했습니다.")
     if os.name != "nt":
-        verify_live_help(help_sources, details)
+        verify_live_help(help_sources, details, help_footers)
     checksums.write_manifest(root)
     names = subprocess.check_output([*command, "--list-release-assets"], encoding="utf-8").splitlines()
     assert len(names) == 17 and set(names) == {entry.name for entry in root.iterdir()}
@@ -1671,12 +1682,58 @@ def short_guide_tests(base):
     print(f"PASS: 1.2.3 guide, {len(mutations) + 1} rejected documents, 17 assets, GUI strings and private rendering")
 
 
-def verify_live_help(sources, details):
+def check_command_table_results(document, details):
+    def normalize(result):
+        return " ".join(re.sub(r"<[^>]+>|\.{3}|…", "", result).split())
+
+    footers = {}
+    short = guide.short_rollout_guide
+    for heading, program in short.HELP_SECTIONS.items():
+        section, = (section for label, section in short.split_steps(document) if label == heading)
+        _, _, results = details[program]
+        covered = set()
+        for name, result in re.findall(r"^\| `([a-z-]+(?: [a-z-]+)?)` \|[^\n]*\| ([^|\n]+) \|$", section, re.M):
+            fragments = re.findall(r"`([^`]+)`", result)
+            assert fragments, (program, name, result)
+            if name == "help":
+                footers[program], = fragments
+                continue
+            commands = [key for key in results if key == name or key.startswith(name + " ")]
+            if name == "location":
+                commands = [name]  # The summary's example is location show.
+            covered.update(commands)
+            if name == "app":
+                template, = (fragment for fragment in fragments if "<동작>" in fragment)
+                for command in commands:
+                    expected = template.replace("<동작>", command.split()[1])
+                    assert normalize(expected) in normalize(results[command]), (program, command, expected)
+                continue
+            assert commands, (program, name)
+            descriptions = []
+            for command in commands:
+                value = results[command]
+                if program == "uedt-linux" and name == "status" and not isinstance(value, str):
+                    value = value[0]  # Compare the primary result, not the save-failure fallback.
+                descriptions.append(normalize(value if isinstance(value, str) else " ".join(value)))
+            for fragment in fragments:
+                expected = normalize(fragment)
+                assert expected and any(expected in value for value in descriptions), (program, name, fragment)
+            assert all(any(normalize(fragment) in value for fragment in fragments) for value in descriptions), (program, name)
+        if program == "uedt-linux":
+            assert results["location adopt"] == results["adopt"]
+            assert "설치 위치를 저장했습니다." in " ".join(results["location set"])
+            covered.update(("location adopt", "location set"))
+        assert covered == set(results), (program, set(results) - covered)
+    return footers
+
+
+def verify_live_help(sources, details, footers):
     for program, (source, _) in sources.items():
         def invoke(*args):
             return subprocess.check_output([sys.executable, "-B", str(source), *args], encoding="utf-8")
 
         flags, options, results = details[program]
+        assert invoke("help").splitlines()[-1] == footers[program]
         for flag in flags:
             assert invoke(flag) == invoke("help")
         for command, success in results.items():
