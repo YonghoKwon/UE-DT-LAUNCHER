@@ -31,6 +31,8 @@ internal sealed partial class PortableUninstall
         if (string.IsNullOrEmpty(receiptRoot) ||
             SafePath.IsInside(current.root, receiptRoot, SafePath.FileSystemComparison) || Paths.Equals(current.root, receiptRoot))
             throw new IOException("삭제 대상 밖에 제거 기록을 만들 수 없습니다.");
+        if (OperatingSystem.IsLinux())
+            LogFileCleanup.EnsureLinuxReceiptDirectory(LinuxFileAccess.AccountHome(), receiptRoot);
 
         current.CheckDirectories(plan, new HashSet<string>(Paths), checkAccess: false);
         if (OperatingSystem.IsWindows() &&
@@ -222,6 +224,7 @@ internal sealed partial class PortableUninstall
                         linuxParents.Add(path, parent);
                         leases.Add(parent);
                     }
+                    catch (LogFileCleanup.BoundaryException error) { throw new Refused(error.Message); }
                     catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
                     { throw LockRefused(path); }
                 }
@@ -508,27 +511,37 @@ internal sealed partial class PortableUninstall
     }
 
     private static string AccountReceiptRoot(WindowsUninstallAccount? account) =>
-        OperatingSystem.IsLinux() ? LinuxFileAccess.AccountHome() :
+        OperatingSystem.IsLinux() ? Path.Combine(LinuxFileAccess.AccountHome(), ".uedt-uninstall") :
         OperatingSystem.IsWindows() ? (account ?? WindowsUninstallAccount.Current()).ReceiptRoot : "";
 
     private static IEnumerable<Receipt> ReadReceipts(string receiptRoot)
     {
         if (!Path.IsPathFullyQualified(receiptRoot)) yield break;
-        string[] paths;
-        try { paths = Directory.GetFiles(receiptRoot, "uedt-uninstall-*.json"); }
-        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { yield break; }
-        foreach (var path in paths)
+        var roots = OperatingSystem.IsLinux()
+            ? new[] { (Path: receiptRoot, LegacyHome: false), (Path: LinuxFileAccess.AccountHome(), LegacyHome: true) }
+            : new[] { (Path: receiptRoot, LegacyHome: false) };
+        foreach (var rootEntry in roots)
         {
-            Receipt? receipt;
-            try
-            {
-                _ = LogFileCleanup.ReadUninstallFile(path);
-                using var input = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : File.OpenRead(path);
-                if (input.Length > 64 * 1024 * 1024) continue;
-                receipt = JsonSerializer.Deserialize<Receipt>(input, JsonFiles.Options);
-            }
+            if (!Path.IsPathFullyQualified(rootEntry.Path)) continue;
+            string[] paths;
+            try { paths = Directory.GetFiles(rootEntry.Path, "uedt-uninstall-*.json"); }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { continue; }
-            if (receipt is { Removed: not null, Remaining: not null, Kept: not null }) yield return receipt;
+            foreach (var path in paths)
+            {
+                Receipt? receipt;
+                try
+                {
+                    if (OperatingSystem.IsLinux())
+                        LogFileCleanup.VerifyLinuxReceiptFile(path, allowMountedParent: rootEntry.LegacyHome);
+                    else
+                        _ = LogFileCleanup.ReadUninstallFile(path);
+                    using var input = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : File.OpenRead(path);
+                    if (input.Length > 64 * 1024 * 1024) continue;
+                    receipt = JsonSerializer.Deserialize<Receipt>(input, JsonFiles.Options);
+                }
+                catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { continue; }
+                if (receipt is { Removed: not null, Remaining: not null, Kept: not null }) yield return receipt;
+            }
         }
     }
 
