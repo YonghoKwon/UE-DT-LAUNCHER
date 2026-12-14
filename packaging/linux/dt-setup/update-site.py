@@ -789,7 +789,7 @@ class SiteUpdate:
             raise UpdateError("직전 설정을 찾지 못했습니다(후보 0개 · 검사: {}). {} 로 company-dt-setup.conf 경로를 지정하세요.".format(
                 ", ".join(searched) if searched else str(self.stages / "release-*"), explicit_field))
         if len(candidates) > 1:
-            raise UpdateError("직전 설정 후보가 여러 개입니다({}개: {}). {} 로 하나를 지정하세요.".format(
+            raise UpdateError("직전 설정 후보가 여러 개입니다(후보 {}개: {}). {} 로 하나를 지정하세요.".format(
                 len(candidates), ", ".join(str(c) for c in candidates), explicit_field))
         selected = candidates[0]
         safe_path(selected)

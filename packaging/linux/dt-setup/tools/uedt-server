@@ -95,6 +95,17 @@ def normalize_code(value):
     raise CliError("확인 코드는 16자리 또는 64자리 16진수여야 합니다 · 입력: " + value, rc=2)
 
 
+def parse_version(value):
+    return tuple(int(part) for part in value.split("."))
+
+
+def release_dir_sort_key(path):
+    match = re.fullmatch(r"release-(" + VERSION_RE + r")", path.name)
+    if match:
+        return (1, parse_version(match.group(1)), path.name)
+    return (0, (), path.name)
+
+
 def make_log_file(home, prefix):
     logs_root = home / "uedt-update-logs"
     logs_root.mkdir(mode=0o700, exist_ok=True)
@@ -307,7 +318,7 @@ def find_release_state(home, requested_version=None, for_rollback=False):
     if not logs_root.is_dir():
         raise CliError("반영 기록 폴더가 없습니다 · " + str(logs_root))
     candidates = []
-    for entry in sorted(logs_root.iterdir(), key=lambda p: p.name):
+    for entry in sorted(logs_root.iterdir(), key=release_dir_sort_key):
         if not re.fullmatch(r"release-" + VERSION_RE, entry.name):
             continue
         state_path = entry / "state.json"
@@ -476,7 +487,8 @@ def cmd_init(args):
     if args.version:
         stage = stages / ("release-" + args.version)
     else:
-        found = sorted(p for p in stages.iterdir() if re.fullmatch(r"release-" + VERSION_RE, p.name))
+        found = sorted((p for p in stages.iterdir() if re.fullmatch(r"release-" + VERSION_RE, p.name)),
+                       key=release_dir_sort_key)
         if not found:
             raise CliError("준비된 초기 설정 번들 폴더가 없습니다.")
         stage = found[-1]
@@ -512,7 +524,7 @@ def find_rollout_package_script(home):
     if ver:
         candidates.append(stages / ("release-" + ver) / BUNDLE)
     if stages.is_dir():
-        for entry in sorted(stages.iterdir(), key=lambda p: p.name, reverse=True):
+        for entry in sorted(stages.iterdir(), key=release_dir_sort_key, reverse=True):
             if re.fullmatch(r"release-" + VERSION_RE, entry.name):
                 candidates.append(entry / BUNDLE)
     for bundle in candidates:

@@ -221,8 +221,10 @@ def check_server_discovery(base):
     manifest = b"fixture release manifest\n"
     active = str(versions / ("release-" + hashlib.sha256(manifest).hexdigest()))
     write_json(state, {"active": active})
-    update.args = SimpleNamespace(previous_config=None, previous_version="1.1.5", site_values=base / "site.json")
-    update.json_command = lambda *_: {"version": "1.1.5+fixture"}
+    update.args = SimpleNamespace(version="1.2.3", previous_config=None, previous_version="1.1.4",
+                                  site_values=base / "site.json")
+    active_version = ["1.1.5+fixture"]
+    update.json_command = lambda *_: {"version": active_version[0]}
     update.command = lambda *_: None
     saved = {}
     update.save = lambda **fields: saved.update(fields)
@@ -241,7 +243,7 @@ def check_server_discovery(base):
         try:
             update.server_before()
         except module["UpdateError"] as exc:
-            assert "후보 {}개".format(count) in str(exc)
+            assert "후보 {}개".format(count) in str(exc), str(exc)
         else:
             raise AssertionError("Discovery accepted an ambiguous or missing configuration.")
 
@@ -249,20 +251,24 @@ def check_server_discovery(base):
     overrides = {"VERSIONS": versions, "OPERATOR_STATE": state, "PENDING": base / "pending",
                  "active_publish": lambda: active}
     with patch.dict(update.server_before.__func__.__globals__, overrides):
-        update.args.previous_version = "1.1.4"
-        try:
-            update.server_before()
-        except module["UpdateError"] as exc:
-            assert "현재 서버 1.1.5, 지정 1.1.4" in str(exc)
-            assert "1장 2단계 값 세팅 블록의 previous_version" in str(exc)
-            assert not saved
-        else:
-            raise AssertionError("Preflight accepted a stale previous server version")
-        update.args.previous_version = "1.1.5"
+        for bad_ver, expected_msg in (
+            ("1.1.5+fixture", "1.2.0 미만 서버(현재 1.1.5)"),
+            ("1.2.3+fixture", "이미 같은 버전(1.2.3)"),
+            ("1.2.4+fixture", "더 높은 버전"),
+        ):
+            active_version[0] = bad_ver
+            try:
+                update.server_before()
+            except module["UpdateError"] as exc:
+                assert expected_msg in str(exc), str(exc)
+                assert not saved
+            else:
+                raise AssertionError("Preflight accepted unsupported server version: " + bad_ver)
+        active_version[0] = "1.2.0+fixture"
         reject(0)
-        first = make_candidate("release-1.1.5")
+        first = make_candidate("release-1.2.0")
         update.server_before()
-        assert saved["previous_config"] == str(first)
+        assert saved["previous_config"] == str(first) and saved["previous_version"] == "1.2.0"
         second = make_candidate("release-other")
         reject(2)
         assert str(first) in update.log.getvalue() and str(second) in update.log.getvalue()

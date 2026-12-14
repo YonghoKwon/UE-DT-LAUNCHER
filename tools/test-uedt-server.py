@@ -102,6 +102,10 @@ class TestR13ServerContracts(unittest.TestCase):
             for bad in ("1234", "g" * 16, "a" * 32, "a" * 63):
                 with self.assertRaises(mod["CliError"]):
                     mod["normalize_code"](bad)
+            # Numeric version sorting: 1.2.10 must sort AFTER 1.2.9
+            paths = [Path("release-1.2.10"), Path("release-1.2.9"), Path("release-1.2.2"), Path("release-1.10.0")]
+            ordered = [p.name for p in sorted(paths, key=mod["release_dir_sort_key"])]
+            self.assertEqual(ordered, ["release-1.2.2", "release-1.2.9", "release-1.2.10", "release-1.10.0"])
 
     @unittest.skipUnless(os.name == "posix", "POSIX ownership/symlink checks run on Linux")
     def test_log_clean_protects_receipts_keys_symlinks_hardlinks(self):
