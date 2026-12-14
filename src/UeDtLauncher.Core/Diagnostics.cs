@@ -339,7 +339,8 @@ public static class CrashReporter
             var cause = exception.GetBaseException();
             var root = logRoot ?? _logRoot ?? LauncherSlotPaths.Default(Path.Combine(AppContext.BaseDirectory, "logs"));
             LauncherSlotPaths.CheckWrite(root);
-            Directory.CreateDirectory(root);
+            if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(root);
+            else Directory.CreateDirectory(root);
             var path = Path.Combine(root, $"crash-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Environment.ProcessId}.json");
             var payload = new
             {
@@ -357,7 +358,19 @@ public static class CrashReporter
                 exception = DiagnosticRedactor.Redact(exception.ToString()),
                 stackTrace = DiagnosticRedactor.Redact(exception.StackTrace)
             };
-            File.WriteAllText(path, JsonSerializer.Serialize(payload, JsonFiles.Options));
+            var json = JsonSerializer.Serialize(payload, JsonFiles.Options);
+            if (OperatingSystem.IsLinux())
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                };
+                using var stream = new FileStream(path, options);
+                using var writer = new StreamWriter(stream, System.Text.Encoding.UTF8);
+                writer.Write(json);
+            }
+            else File.WriteAllText(path, json);
             return path;
         }
         catch { return null; }
