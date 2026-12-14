@@ -163,7 +163,7 @@ class TestR13ServerContracts(unittest.TestCase):
             home = Path(tmp)
             # 3 home logs + 2 .uedt-tool-prepare logs (keep=2 -> 3 deleted)
             for idx in range(3):
-                p = home / "uedt-server-values-20261214-{:02d}.log".format(idx)
+                p = home / "uedt-server-values-value0{:02d}.log".format(idx)
                 write_file(p, "log {}\n".format(idx))
                 os.utime(str(p), (1000 + idx, 1000 + idx))
             for idx in range(2):
@@ -177,17 +177,19 @@ class TestR13ServerContracts(unittest.TestCase):
             dirty_preflight = home / "uedt-update-logs/preflight-abcd1234/notes.txt"
             write_file(dirty_preflight, "unknown file\n")
             # Valid preflight log dir (8-char suffix + only step-*.log)
-            clean_preflight = home / "uedt-update-logs/preflight-12345678/step-01.log"
-            write_file(clean_preflight, "step log\n")
+            clean_preflight = home / "uedt-update-logs/preflight-12345678/step-00000001.log"
+            write_file(clean_preflight, "preflight\n")
 
             # Protected items
             release_log = home / "uedt-update-logs/release-1.2.3/state.json"
             write_file(release_log, "{}\n")
+            rollback_log = home / "uedt-update-logs/release-1.2.3.rolled-back-20261214T000000Z-abcd12/step-00000003.log"
+            write_file(rollback_log, "restore\n")
             key_backup = home / "uedt-key-backup/release-1.2.3.abcd1234/signing-1.pem"
             write_file(key_backup, "encrypted\n")
             target_file = home / "real-precious.txt"
             write_file(target_file, "keep me\n")
-            sym = home / "uedt-server-values-symlink.log"
+            sym = home / "uedt-server-values-symlink0.log"
             sym.symlink_to(target_file)
             hard = home / "uedt-server-values-hardlink.log"
             os.link(str(target_file), str(hard))
@@ -195,7 +197,7 @@ class TestR13ServerContracts(unittest.TestCase):
             tmp_dir = home / "fake-tmp"
             tmp_dir.mkdir()
             for idx in range(3):
-                tp = tmp_dir / "uedt-server-check-20261214-{:02d}.log".format(idx)
+                tp = tmp_dir / "uedt-server-check-20261214T000000Z-check0{:02d}.log".format(idx)
                 write_file(tp, "chk {}\n".format(idx))
                 os.utime(str(tp), (3000 + idx, 3000 + idx))
 
@@ -203,13 +205,22 @@ class TestR13ServerContracts(unittest.TestCase):
             del_paths = {item[1] for item in to_delete}
             self.assertIn(home / ".uedt-tool-prepare.abcd1230.log", del_paths)
             self.assertIn(clean_preflight.parent, del_paths)
-            self.assertIn(tmp_dir / "uedt-server-check-20261214-00.log", del_paths)
+            self.assertIn(tmp_dir / "uedt-server-check-20261214T000000Z-check000.log", del_paths)
             self.assertNotIn(personal.parent, del_paths)
             self.assertNotIn(dirty_preflight.parent, del_paths)
             self.assertNotIn(sym, del_paths)
             self.assertNotIn(hard, del_paths)
             self.assertNotIn(release_log, del_paths)
             self.assertNotIn(key_backup, del_paths)
+            self.assertNotIn(rollback_log.parent, del_paths)
+            self.assertEqual(kept, 0)
+            trimmed, kept = mod["collect_cleanable_logs"](home, keep=2, tmp_dir=tmp_dir)
+            self.assertEqual(len(trimmed), 4)
+            self.assertEqual(kept, 5)
+            self.assertEqual({p for _, p, *_ in trimmed}, {
+                *(home / "uedt-server-values-value0{:02d}.log".format(i) for i in range(3)),
+                tmp_dir / "uedt-server-check-20261214T000000Z-check000.log",
+            })
 
             # Active exclusive lock on $HOME must block log clean
             fd = os.open(str(home), os.O_RDONLY | os.O_DIRECTORY)
@@ -278,6 +289,8 @@ class TestR13ServerContracts(unittest.TestCase):
             # 2. Removable old tools (1.2.0) + empty SHA256SUMS tools (must be skipped!)
             old_tools = home / "uedt-tools-1.2.0-1111222233334444"
             make_tools_dir(old_tools, {"rollout-guide.py": "ok\n"})
+            dirty_tools = home / "uedt-tools-1.2.0-0123456789abcdef"
+            make_tools_dir(dirty_tools, {"rollout-guide.py": "ok\n"}, extra={"notes.txt": "personal\n"})
             empty_tools = home / "uedt-tools-1.2.1-5555666677778888"
             empty_tools.mkdir(mode=0o700)
             write_file(empty_tools / "SHA256SUMS", "")
@@ -294,6 +307,9 @@ class TestR13ServerContracts(unittest.TestCase):
             init_rel = stages / "release-1.1.7"
             make_release_dir(init_rel, req_bundle_files, include_site=False)
             # - release-1.2.2 rollback target -> PROTECTED
+            tampered_rel = stages / "release-1.1.9"
+            make_release_dir(tampered_rel, req_bundle_files)
+            write_file(tampered_rel / "ue-dt-server-rhel84/update-site.py", "# modified\n")
             prev_rel = stages / "release-1.2.2"
             make_release_dir(prev_rel, req_bundle_files)
 
@@ -320,19 +336,14 @@ class TestR13ServerContracts(unittest.TestCase):
                 skip_set = {p for p, _ in skipped}
                 self.assertEqual(rem_set, {old_tools, valid_old_rel})
                 self.assertIn(empty_tools, skip_set)
+                self.assertIn(dirty_tools, skip_set)
+                self.assertIn(tampered_rel, skip_set)
                 self.assertIn(mod_conf_rel, skip_set)
                 self.assertIn(init_rel, skip_set)
                 self.assertIn(unreadable_tools, skip_set)
                 self.assertNotIn(prev_tools, rem_set)
                 self.assertNotIn(curr_tools, rem_set)
                 self.assertNotIn(prev_rel, rem_set)
-
-                # Blocker 3: already-completed same version exits cleanly with zero changes
-                buf = StringIO()
-                with redirect_stdout(buf):
-                    site.apply()
-                self.assertIn("이미 반영됨, 확인은 uedt-server verify", buf.getvalue())
-                self.assertTrue(old_tools.exists())
 
                 # Blocker 6: strict_bundle rejects missing launcher-checksums.json & missing .sha256
                 with self.assertRaises(mod["UpdateError"]) as ctx_lc:
@@ -354,6 +365,142 @@ class TestR13ServerContracts(unittest.TestCase):
                 self.assertIn("이전 버전(1.2.2)의 복구가 끝나지 않았습니다", str(ctx_rb.exception))
             finally:
                 unreadable_tools.chmod(0o700)
+
+
+    @unittest.skipUnless(os.name == "posix", "POSIX log ownership checks")
+    def test_log_cleanup_preserves_documents_that_resemble_logs(self):
+        mod = runpy.run_path(str(REPO / "packaging/linux/dt-setup/tools/uedt-server"))
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            logs = home / "uedt-update-logs"
+            documents = [logs / name for name in ("error-report.xlsx", "crash-notes.txt", "verify-memo.log",
+                                                  "verify-abcdefgh/step-personal.log")]
+            for path in documents:
+                write_file(path, "personal\n")
+            actual = logs / "verify-20261214T000000Z-a0b1c2d3.log"
+            write_file(actual, "generated\n")
+            deleted, _ = mod["collect_cleanable_logs"](home, keep=0, tmp_dir=home)
+            self.assertEqual({row[1] for row in deleted}, {actual})
+
+    def completed_site(self, home, cleanup_done=False, final_verified=False):
+        mod = runpy.run_path(str(REPO / "packaging/linux/dt-setup/update-site.py"))
+        args = SimpleNamespace(version="1.2.3", sha256="a" * 64, site_values=None,
+                               previous_config=None, archive=None, strict_bundle=True,
+                               cleanup_old_folders=True, operation="apply")
+        site = mod["SiteUpdate"](args, home)
+        site.home = home
+        site.stages = home / "uedt-bundle"
+        site.logs_root = home / "uedt-update-logs"
+        site.log = StringIO()
+        site.state = {"completed": 9, "candidate": "/dt/publish/dt-versions/release-fixture",
+                      "cleanup_pending": [], "cleanup_done": cleanup_done,
+                      "final_verified": final_verified}
+        site.with_current_publish = lambda operation: operation()
+        site.json_command = lambda *args: {"version": "1.2.3-unsigned-dev+test"}
+        site.begin_changes = lambda: setattr(site, "approved", False)
+        site.step = lambda label, operation, **kwargs: operation()
+        return mod, site
+
+    @unittest.skipUnless(os.name == "posix", "POSIX update-site checks")
+    def test_completed_apply_is_noop_for_matching_active_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mod, site = self.completed_site(Path(tmp), cleanup_done=True, final_verified=True)
+            site.begin_changes = lambda: self.fail("completed update changed the journal")
+            output = StringIO()
+            with patch.dict(site.apply.__globals__, {"active_publish": lambda: site.state["candidate"],
+                                                    "PENDING": Path(tmp) / "absent"}), redirect_stdout(output):
+                site.apply()
+            self.assertIn("\uc774\ubbf8 \ubc18\uc601\ub428, \ud655\uc778\uc740 uedt-server verify", output.getvalue())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX update-site checks")
+    def test_stale_completed_apply_rejects_newer_active_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mod, site = self.completed_site(Path(tmp), final_verified=True)
+            site.cleanup_old_folders = lambda: self.fail("stale update executed cleanup")
+            site.json_command = lambda *args: {"version": "1.2.4+test"}
+            with patch.dict(site.apply.__globals__, {"active_publish": lambda: "/dt/publish/dt-versions/new",
+                                                    "PENDING": Path(tmp) / "absent"}):
+                with self.assertRaisesRegex(mod["UpdateError"], "1.2.4.*uedt-server rollback"):
+                    site.apply()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX update-site checks")
+    def test_final_verification_failure_repeats_without_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mod, site = self.completed_site(Path(tmp))
+            checked = []
+
+            def fail_verification():
+                checked.append("verify")
+                raise mod["UpdateError"]("fixture verification failed")
+
+            site.verify = fail_verification
+            site.cleanup_old_folders = lambda: self.fail("unverified update cleaned files")
+            with patch.dict(site.apply.__globals__, {"active_publish": lambda: site.state["candidate"],
+                                                    "PENDING": Path(tmp) / "absent"}):
+                for _ in range(2):
+                    with self.assertRaisesRegex(mod["UpdateError"], "fixture verification failed"):
+                        site.apply()
+                    self.assertFalse(site.state["final_verified"])
+                site.verify = lambda: checked.append("verify")
+                site.cleanup_old_folders = lambda: self.assertTrue(site.state["final_verified"])
+                site.apply()
+            self.assertEqual(checked, ["verify", "verify", "verify"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX update-site checks")
+    def test_cleanup_resume_preserves_added_or_edited_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            _, site = self.completed_site(home, final_verified=True)
+            with redirect_stdout(StringIO()) as output:
+                for change in ("none", "added", "edited"):
+                    folder = home / ("uedt-tools-1.2.0-" + {"none": "aaa", "added": "bbb", "edited": "ccc"}[change])
+                    remaining = folder / "SHA256SUMS"
+                    write_file(remaining, "manifest\n")
+                    inventory = {"SHA256SUMS": [sha256_bytes(b"manifest\n"), 9],
+                                 "rollout-guide.py": [sha256_bytes(b"approved\n"), 9]}
+                    site.state.update(cleanup_pending=[str(folder)], cleanup_inventory={str(folder): inventory},
+                                      cleanup_in_progress=str(folder), cleanup_done=False)
+                    if change == "added":
+                        write_file(folder / "notes.txt", "personal\n")
+                    if change == "edited":
+                        write_file(remaining, "edited\n")
+                    site.cleanup_old_folders()
+                    self.assertEqual(folder.exists(), change != "none")
+                    if change != "none":
+                        self.assertTrue(remaining.is_file())
+            self.assertIn("\ub0a8\uc740 \uc6a9\ub7c9 \ubbf8\uc9d1\uacc4", output.getvalue())
+            self.assertIn("\uc2b9\uc778 \ubaa9\ub85d\uc5d0 \uc5c6\uac70\ub098 \ubcc0\uacbd\ub41c \ud56d\ubaa9", output.getvalue())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions checks")
+    def test_historical_shared_folder_does_not_block_check_and_apply_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            mod, site = self.completed_site(home)
+            baseline = site.stages / "release-1.2.2/ue-dt-server-rhel84"
+            config = baseline / "company-dt-setup.conf"
+            historical = site.stages / "release-1.1.7/ue-dt-server-rhel84"
+            write_file(config, "{}\n")
+            write_file(baseline / "SHA256SUMS", "active\n")
+            write_file(historical / "SHA256SUMS", "different\n")
+            write_file(historical / config.name, "{}\n")
+            historical.chmod(0o775)
+            historical.parent.chmod(0o775)
+            publish = str(mod["VERSIONS"] / ("release-" + sha256_bytes(b"active\n")))
+            op_state = home / "state.json"
+            write_file(op_state, json.dumps({"active": publish}))
+            site.command = lambda *args: None
+            site.json_command = lambda *args: {"version": "1.2.2"}
+            with patch.dict(site.server_before.__globals__, {"active_publish": lambda: publish,
+                            "OPERATOR_STATE": op_state, "PENDING": home / "absent"}):
+                for operation in ("preflight", "apply"):
+                    site.args.operation = operation
+                    site.server_before()
+                    self.assertEqual(site.state["previous_config"], str(config))
+                self.assertEqual(site.recorded_previous_config(), b"{}\n")
+                self.assertEqual(stat.S_IMODE(historical.stat().st_mode), 0o775)
+                baseline.chmod(0o775)
+                with self.assertRaisesRegex(mod["UpdateError"], "\uacf5\uc720 \uc4f0\uae30"):
+                    site.server_before()
 
 
 if __name__ == "__main__":

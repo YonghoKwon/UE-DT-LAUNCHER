@@ -337,6 +337,7 @@ class SiteUpdate:
         self.prior_rolled_back = False
         self.expected_launchers = None
         self.cleanup_plan = None
+        self.cleanup_inventory = {}
         self.rollback_plan = None
 
     def check_account(self):
@@ -760,15 +761,19 @@ class SiteUpdate:
                 checked.append(name)
         print("확인한 파일: " + ", ".join(checked), file=self.log)
 
+    def published_version(self, publish):
+        build = self.json_command([Path(publish) / LAUNCHER, "--build-info"], "현재 서버 버전을 읽을 수 없습니다.")
+        version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
+        require(re.fullmatch(VERSION, version), "현재 버전 형식을 확인하세요.")
+        return version
+
     def server_before(self):
         previous = active_publish()
         self.command(SERVICE, "현재 사용자 서비스가 active 상태인지 확인하세요.")
         safe_path(OPERATOR_STATE)
         installed = document(OPERATOR_STATE)
         require(installed["active"] == previous and not exists(PENDING), "설치 진행 기록과 활성 게시본을 확인하세요.")
-        build = self.json_command([Path(previous) / LAUNCHER, "--build-info"], "직전 버전을 읽을 수 없습니다.")
-        previous_version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
-        require(re.fullmatch(VERSION, previous_version), "현재 버전 형식을 확인하세요.")
+        previous_version = self.published_version(previous)
         prev_tuple = parse_version(previous_version)
         target_tuple = parse_version(self.args.version)
         if prev_tuple < SUPPORTED_MIN_VERSION:
@@ -777,7 +782,7 @@ class SiteUpdate:
         if prev_tuple == target_tuple:
             raise UpdateError("이미 같은 버전({})이 반영되어 있습니다. 변경 없이 종료합니다.".format(previous_version))
         if prev_tuple > target_tuple:
-            raise UpdateError("현재 서버({})가 새 번들({})보다 더 높은 버전입니다. 변경 없이 종료합니다.".format(
+            raise UpdateError("현재 서버({})가 새 번들({})보다 더 높은 버전입니다. 낮추려면 uedt-server rollback 을 실행하세요.".format(
                 previous_version, self.args.version))
         if self.args.previous_config is not None:
             selected = self.args.previous_config
@@ -801,15 +806,10 @@ class SiteUpdate:
                     if (safe_path(folder, is_directory=True, allow_shared_write=True, missing_ok=True) is None or
                             safe_path(old_bundle, is_directory=True, allow_shared_write=True, missing_ok=True) is None):
                         continue
-                    if self.matches_previous_config(conf, previous, allow_missing=True,
-                                                      allow_shared_write=(getattr(self.args, "operation", None) == "preflight")):
+                    if self.matches_previous_config(conf, previous, allow_missing=True, allow_shared_write=True):
                         candidates.append(conf)
                 except (OSError, UpdateError) as error:
-                    if self.args.site_values is not None:
-                        print("직전 설정 후보 검사 실패: {!r} · {}".format(str(conf), error), file=self.log)
-                        raise UpdateError("직전 설정 후보를 확인할 수 없습니다. 로그를 확인하세요.")
-                    raise UpdateError("직전 설정 후보를 확인할 수 없습니다. {} · {} · "
-                                      "경로를 확인하거나 --previous-config를 지정하세요.".format(conf, error)) from error
+                    print("직전 설정 후보 검사 제외: {!r} · {}".format(str(conf), error), file=self.log)
         for conf in candidates:
             print("설정 후보: " + repr(str(conf)), file=self.log)
         explicit_field = "site-values의 server.previousConfig" if self.args.site_values is not None else "--previous-config"
@@ -820,7 +820,8 @@ class SiteUpdate:
             raise UpdateError("직전 설정 후보가 여러 개입니다(후보 {}개: {}). {} 로 하나를 지정하세요.".format(
                 len(candidates), ", ".join(str(c) for c in candidates), explicit_field))
         selected = candidates[0]
-        safe_path(selected, allow_shared_write=(getattr(self.args, "operation", None) == "preflight"))
+        require(self.matches_previous_config(selected, previous),
+                "직전 설정과 같은 폴더의 매니페스트가 활성 게시본과 다릅니다.")
         self.save(previous=previous, previous_version=previous_version,
                   previous_config=str(selected), previous_config_sha=digest(selected))
 
@@ -1052,6 +1053,7 @@ class SiteUpdate:
         print("등록 PC 권한 추가 대상 {}대".format(plan["count"]))
         for row in plan["rows"]:
             print("  {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(row["status"]))))
+        self.cleanup_inventory = {}
         self.cleanup_plan = self.plan_old_folders()
         removable, skipped = self.cleanup_plan
         if removable:
@@ -1499,20 +1501,36 @@ class SiteUpdate:
                 return False, "설정 파일을 읽을 수 없음", 0
         return True, "", total_bytes
 
-    def _safe_owned_no_symlink_tree(self, folder):
+    @staticmethod
+    def cleanup_tree(folder):
+        safe_path(folder, is_directory=True)
+        entries = {}
+
+        def raise_walk_error(error):
+            raise error
+
+        for root, dirs, files in os.walk(str(folder), followlinks=False, onerror=raise_walk_error):
+            for name in dirs:
+                path = Path(root) / name
+                safe_path(path, is_directory=True)
+                entries[path.relative_to(folder).as_posix()] = None
+            for name in files:
+                path = Path(root) / name
+                info = safe_path(path)
+                entries[path.relative_to(folder).as_posix()] = [digest(path), info.st_size]
+        return entries
+
+    def plan_cleanup_folder(self, entry, is_release_stage, removable, skipped):
         try:
-            info = folder.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-                return False
-            for root_str, dirs, files in os.walk(str(folder), followlinks=False):
-                rp = Path(root_str)
-                for name in (*dirs, *files):
-                    pinfo = (rp / name).lstat()
-                    if stat.S_ISLNK(pinfo.st_mode) or pinfo.st_uid != os.getuid():
-                        return False
-            return True
-        except OSError:
-            return False
+            inventory = self.cleanup_tree(entry)
+            ok, reason, size = self._verify_cleanable_tree(entry, is_release_stage)
+            if ok:
+                self.cleanup_inventory[str(entry)] = inventory
+                removable.append((entry, size))
+            else:
+                skipped.append((entry, reason))
+        except (OSError, UpdateError) as error:
+            skipped.append((entry, "폴더 내용을 확인할 수 없음 · " + str(error)))
 
     def plan_old_folders(self):
         protected_versions = {self.args.version}
@@ -1540,11 +1558,7 @@ class SiteUpdate:
         for entry in home_entries:
             m = re.fullmatch(r"uedt-tools-(" + VERSION + r")-[a-f0-9]+", entry.name)
             if m and m.group(1) not in protected_versions:
-                ok, reason, size = self._verify_cleanable_tree(entry, is_release_stage=False)
-                if ok:
-                    removable.append((entry, size))
-                else:
-                    skipped.append((entry, reason))
+                self.plan_cleanup_folder(entry, False, removable, skipped)
         # 2. ~/uedt-bundle/release-<ver> (keep current + rollback target; never touch .rolled-back-*)
         try:
             stage_entries = (sorted(self.stages.iterdir(), key=lambda p: p.name)
@@ -1554,74 +1568,88 @@ class SiteUpdate:
             skipped.append((self.stages, "번들 상위 폴더를 읽을 수 없음({})".format(error.strerror)))
         for entry in stage_entries:
             if re.fullmatch(r"release-" + VERSION, entry.name) and entry.name not in protected_releases:
-                ok, reason, size = self._verify_cleanable_tree(entry, is_release_stage=True)
-                if ok:
-                    removable.append((entry, size))
-                else:
-                    skipped.append((entry, reason))
+                self.plan_cleanup_folder(entry, True, removable, skipped)
         return removable, skipped
 
     def cleanup_old_folders(self):
-        try:
-            pending_list = list(self.state.get("cleanup_pending", []))
-            in_progress = self.state.get("cleanup_in_progress")
-            deleted = []
-            skipped = []
-            freed = 0
-            remaining = list(pending_list)
-            for raw_path in pending_list:
-                folder = Path(raw_path)
-                if not exists(folder):
-                    remaining.remove(raw_path)
-                    if in_progress == raw_path:
-                        in_progress = None
-                    self.save(cleanup_pending=remaining, cleanup_in_progress=in_progress)
-                    continue
-                is_stage = folder.parent == self.stages
-                if in_progress == raw_path:
-                    # Resuming an interrupted rmtree on an already-approved folder
-                    if not self._safe_owned_no_symlink_tree(folder):
-                        skipped.append((folder, "중단된 폴더에 링크 또는 타인 소유 항목이 있어 보존"))
-                        remaining.remove(raw_path)
-                        in_progress = None
-                        self.save(cleanup_pending=remaining, cleanup_in_progress=in_progress)
-                        continue
-                    size = 0
+        pending = list(self.state.get("cleanup_pending", []))
+        inventories = dict(self.state.get("cleanup_inventory", {}))
+        in_progress = self.state.get("cleanup_in_progress")
+        for raw_path in list(pending):
+            folder = Path(raw_path)
+            try:
+                self.remove_approved_folder(folder, inventories.get(raw_path), in_progress == raw_path)
+            except (OSError, UpdateError) as error:
+                print("  보존됨(정리 제외) · {} · {}".format(clean(raw_path), clean(str(error))), flush=True)
+            pending.remove(raw_path)
+            inventories.pop(raw_path, None)
+            self.save(cleanup_in_progress=None, cleanup_pending=pending, cleanup_inventory=inventories)
+        self.save(cleanup_done=True)
+
+    def remove_approved_folder(self, folder, approved, resume):
+        require((folder.parent == self.home and re.fullmatch(r"uedt-tools-" + VERSION + r"-[a-f0-9]+", folder.name)) or
+                (folder.parent == self.stages and re.fullmatch(r"release-" + VERSION, folder.name)),
+                "정리 대상 경로를 확인할 수 없습니다.")
+        if not exists(folder):
+            return
+        require(isinstance(approved, dict) and approved, "승인 당시 파일 목록이 없습니다.")
+        actual = self.cleanup_tree(folder)
+        require(all(name in approved and value == approved[name] for name, value in actual.items()) and
+                (resume or actual.keys() == approved.keys()), "승인 목록에 없거나 변경된 항목이 있습니다.")
+        self.save(cleanup_in_progress=str(folder))
+        ordered = sorted(actual, key=lambda name: (name.count("/"), name), reverse=True)
+        for name in ordered:
+            path = folder / name
+            # Never recursively delete an entry added after the inventory check.
+            with pinned_parent(path, True) as parent:
+                if actual[name] is None:
+                    os.rmdir(path.name, dir_fd=parent)
                 else:
-                    ok, reason, size = self._verify_cleanable_tree(folder, is_release_stage=is_stage)
-                    if not ok:
-                        skipped.append((folder, reason))
-                        remaining.remove(raw_path)
-                        self.save(cleanup_pending=remaining)
-                        continue
-                self.save(cleanup_in_progress=raw_path)
-                shutil.rmtree(str(folder))
-                remaining.remove(raw_path)
-                in_progress = None
-                self.save(cleanup_pending=remaining, cleanup_in_progress=None)
-                deleted.append((folder, size))
-                freed += size
-            self.save(cleanup_done=True, cleanup_pending=[], cleanup_in_progress=None)
-            if deleted:
-                msg = "오래된 폴더 {}개 정리 완료 ({})".format(len(deleted), format_bytes(freed))
-                print(msg, flush=True)
-                for folder, size in deleted:
-                    print("  삭제됨 · {} ({})".format(clean(str(folder)), format_bytes(size)), flush=True)
-            for folder, reason in skipped:
-                print("  보존됨(정리 제외) · {} · {}".format(clean(str(folder)), clean(reason)), flush=True)
-        except Exception as error:
-            print("주의: 오래된 폴더 정리 중 일부를 건너뛰었습니다(업데이트 자체는 정상 완료) · " + clean(str(error)),
-                  flush=True)
+                    fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                    try:
+                        info = os.fstat(fd)
+                        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1 and
+                                [digest(Path("/proc/self/fd") / str(fd)), info.st_size] == actual[name] and
+                                os.path.samestat(info, os.stat(path.name, dir_fd=parent, follow_symlinks=False)),
+                                "삭제 전 파일 내용이 바뀌었습니다.")
+                        os.unlink(path.name, dir_fd=parent)
+                    finally:
+                        os.close(fd)
+        with pinned_parent(folder, True) as parent:
+            os.rmdir(folder.name, dir_fd=parent)
+        size = "남은 용량 미집계" if resume else format_bytes(sum(value[1] for value in actual.values()
+                                                              if value is not None))
+        print("  삭제됨 · {} ({})".format(clean(str(folder)), size), flush=True)
+
+    def finish_verified_update(self):
+        if self.state.get("final_verified") is not True:
+            self.step("결과 확인", self.verify, show=True, progress=False)
+            if not self.approved:
+                self.begin_changes()
+            self.save(final_verified=True)
+        if getattr(self.args, "cleanup_old_folders", False) and not self.state.get("cleanup_done", True):
+            if not self.approved:
+                self.begin_changes()
+            self.cleanup_old_folders()
+
+    def resume_completed_update(self):
+        current = active_publish()
+        version = self.published_version(current)
+        require(parse_version(version) <= parse_version(self.args.version),
+                "현재 서버({})가 새 번들({})보다 더 높은 버전입니다. 낮추려면 uedt-server rollback 을 실행하세요.".format(
+                    version, self.args.version))
+        require(current == self.state["candidate"] and version == self.args.version,
+                "현재 활성 게시본 또는 버전이 완료 기록과 다릅니다. uedt-server status 로 확인하세요.")
+        if self.state.get("final_verified") is True and (
+                self.state.get("cleanup_done", True) or not getattr(self.args, "cleanup_old_folders", False)):
+            print("이미 반영됨, 확인은 uedt-server verify", flush=True)
+            return
+        self.finish_verified_update()
 
     def apply(self):
         if (self.state["completed"] == len(STEPS) and not self.state.get("rollback_started") and
                 not exists(PENDING)):
-            if self.state.get("cleanup_done", True) or not getattr(self.args, "cleanup_old_folders", False):
-                print("이미 반영됨, 확인은 uedt-server verify", flush=True)
-                return
-            # Resume only the previously approved cleanup list without re-scanning or modifying server.
-            self.begin_changes()
-            self.cleanup_old_folders()
+            self.with_current_publish(self.resume_completed_update)
             return
         require_tty()
         has_stage = exists(self.stage) and not self.prior_rolled_back
@@ -1641,7 +1669,8 @@ class SiteUpdate:
             self.save(previous_recommended={p: promotions[p]["recommendedRelease"] for p in PLATFORMS})
         if getattr(self.args, "cleanup_old_folders", False) and "cleanup_pending" not in self.state:
             removable = (self.cleanup_plan[0] if self.cleanup_plan else [])
-            self.save(cleanup_pending=[str(p) for p, _ in removable], cleanup_done=False, cleanup_in_progress=None)
+            self.save(cleanup_pending=[str(p) for p, _ in removable], cleanup_inventory=self.cleanup_inventory,
+                      cleanup_done=False, cleanup_in_progress=None)
         if self.state["completed"] < 4:
             self.step(STEPS[1], lambda: self.upload_permissions(fix=True), 2, progress=False)
             self.step(STEPS[2], lambda: self.selection(False), 3, progress=False)
@@ -1717,8 +1746,11 @@ class SiteUpdate:
         host = clean(socket.gethostname())
         print("========================================")
         print("복구 확인 · 서버 {}   계정 {}".format(host, clean(self.user.pw_name)))
-        print("서버 게시본 · {} → {}".format(self.args.version, prev_ver))
-        print("활성 경로 · {} → {}".format(self.state["candidate"], self.state["previous"]))
+        if active_publish() == self.state["previous"]:
+            print("서버 {} 복구 완료 · 활성 경로 {}".format(prev_ver, self.state["previous"]))
+        else:
+            print("서버 게시본 · {} → {}".format(self.args.version, prev_ver))
+            print("활성 경로 · {} → {}".format(self.state["candidate"], self.state["previous"]))
         plan = self.rollback_plan or {"legacy": True, "platforms": {}}
         if plan["legacy"]:
             print("런처 권장판 · 이전 권장판 기록이 없어(1.2.2 이하 도구 반영) 서버만 되돌립니다.")

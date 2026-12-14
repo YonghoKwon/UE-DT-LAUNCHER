@@ -214,6 +214,8 @@ def safe_copy_upload_archive(user, home, code, work_parent=None):
         entered = prompt_tty("가이드에 적힌 확인 코드 16자리를 입력하세요: ")
         try:
             code = normalize_code(entered)
+            if code is None:
+                raise CliError("가이드의 확인 코드를 입력하세요.")
         except CliError:
             shutil.rmtree(str(work_dir), ignore_errors=True)
             raise
@@ -221,8 +223,7 @@ def safe_copy_upload_archive(user, home, code, work_parent=None):
     matched = actual_sha == code if len(code) == 64 else actual_sha.startswith(code)
     if not matched:
         shutil.rmtree(str(work_dir), ignore_errors=True)
-        raise CliError("확인 코드가 다릅니다(입력 {}, 실제 {}) · 파일이 변조되었거나 다른 버전입니다 · {}".format(
-            code, actual_sha[:len(code)], archive))
+        raise CliError("확인 코드가 다릅니다 · 가이드의 코드와 업로드 버전을 다시 확인하세요 · {}".format(archive))
 
     return work_dir, snapshot, actual_sha
 
@@ -301,7 +302,11 @@ def cmd_update_or_check(args, is_update):
     op_name = "update" if is_update else "check"
     code = normalize_code(args.code or args.sha256)
     if is_update:
-        require_tty()
+        try:
+            require_tty()
+        except CliError as error:
+            raise CliError(str(error) + " 승인과 키 백업 암호 입력이 필요합니다. "
+                           "확인 코드는 --code <16자리 또는 64자리>로 지정할 수 있습니다.") from None
     work_parent = None if (is_update or tmp_is_noexec()) else Path("/tmp")
     work_dir, snapshot, actual_sha = safe_copy_upload_archive(user, home, code, work_parent=work_parent)
     try:
@@ -665,8 +670,15 @@ def _is_owned_regular(path, uid):
     return info
 
 
+PY_LOG_ID = r"[a-z0-9_]{8}"
+SHELL_LOG_ID = r"[A-Za-z0-9]{8}"
+LOG_SUFFIX = r"\.log(?:\.share\.log)?"
+LOG_STAMP = r"[0-9]{8}T[0-9]{6}Z"
+CHECK_LOG_HEADERS = {"운영 계정과 로그", "사전 점검", "결과 확인", "preflight", "verify"}
+
+
 def _is_owned_log_dir(path, uid):
-    if not re.fullmatch(r"(?:preflight|verify)-[A-Za-z0-9_]{8}", path.name):
+    if not re.fullmatch(r"(?:preflight|verify)-" + PY_LOG_ID, path.name):
         return None
     try:
         info = path.lstat()
@@ -686,7 +698,17 @@ def _is_owned_log_dir(path, uid):
             return None
         if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != uid or finfo.st_nlink != 1:
             return None
-        if not re.fullmatch(r"(?:step-[A-Za-z0-9_]+\.log(?:\.share\.log)?|error\.log(?:\.share\.log)?)", child.name):
+        if not re.fullmatch(r"(?:step-" + PY_LOG_ID + r"|error)" + LOG_SUFFIX, child.name):
+            return None
+        try:
+            with child.open("rb") as stream:
+                header = stream.readline(256).decode("utf-8").rstrip("\r\n")
+        except (OSError, UnicodeError):
+            return None
+        if child.name.startswith("step-"):
+            if header not in CHECK_LOG_HEADERS:
+                return None
+        elif header != "Traceback (most recent call last):":
             return None
         total += finfo.st_size
     return info, total
@@ -703,8 +725,9 @@ def collect_cleanable_logs(home, keep, tmp_dir=Path("/tmp")):
 
     # 1. Home logs (never touch release-*, uedt-key-backup, uedt-bundle, uedt-upload, .uedt-package)
     home_patterns = (
-        r"uedt-(?:server-values|stage-launchers|prepare|extract|server-setup|server-verify|package-[a-z-]+)-.+\.log(?:\.share\.log)?",
-        r"\.uedt-tool-prepare\.[A-Za-z0-9_]+\.log(?:\.share\.log)?",
+        r"uedt-(?:server-values|stage-launchers|extract|server-setup|server-verify|"
+        r"package-(?:start|intake|approve|promote|verify|rollback|status))-" + PY_LOG_ID + LOG_SUFFIX,
+        r"\.uedt-tool-prepare\." + SHELL_LOG_ID + r"(?:\.share)?\.log",
     )
     if home.is_dir():
         for entry in home.iterdir():
@@ -719,7 +742,7 @@ def collect_cleanable_logs(home, keep, tmp_dir=Path("/tmp")):
         checks_dir = logs_root / "checks"
         if checks_dir.is_dir() and not checks_dir.is_symlink():
             for entry in checks_dir.iterdir():
-                if re.fullmatch(r"uedt-overview\..+\.log", entry.name):
+                if re.fullmatch(r"uedt-overview\.[0-9]{14}\.[a-f0-9]{32}\.log", entry.name):
                     info = _is_owned_regular(entry, uid)
                     if info is not None:
                         categories["점검·확인 기록 (~/uedt-update-logs)"].append(
@@ -728,24 +751,25 @@ def collect_cleanable_logs(home, keep, tmp_dir=Path("/tmp")):
             # Strictly NEVER touch release-* (including .rolled-back-*)
             if entry.name.startswith("release-"):
                 continue
-            if re.fullmatch(r"(?:preflight|verify)-[A-Za-z0-9_]{8}", entry.name):
+            if re.fullmatch(r"(?:preflight|verify)-" + PY_LOG_ID, entry.name):
                 res = _is_owned_log_dir(entry, uid)
                 if res is not None:
                     info, size = res
                     categories["점검·확인 기록 (~/uedt-update-logs)"].append((entry, info.st_mtime_ns, size, True, info))
-            elif re.fullmatch(r"(?:status|verify|init-[a-z-]+|app-[a-z-]+)-.+\.log(?:\.share\.log)?", entry.name):
+            elif re.fullmatch(r"(?:status|verify|init-(?:extract|apply|verify)|"
+                              r"app-(?:start|intake|approve|promote|verify|rollback|status))-"
+                              + LOG_STAMP + "-" + PY_LOG_ID + LOG_SUFFIX, entry.name):
                 info = _is_owned_regular(entry, uid)
                 if info is not None:
                     categories["점검·확인 기록 (~/uedt-update-logs)"].append(
                         (entry, info.st_mtime_ns, info.st_size, False, info))
-            elif re.fullmatch(r"(?:crash|error)-.+", entry.name):
-                info = _is_owned_regular(entry, uid)
-                if info is not None:
-                    categories["비정상 종료 기록"].append((entry, info.st_mtime_ns, info.st_size, False, info))
 
     # 3. /tmp operator-owned share/check/error logs
-    tmp_share_pat = r"(?:uedt-update-check|uedt-server-check|uedt-guide)-.+\.log(?:\.share\.log)?"
-    tmp_crash_pat = r"(?:uedt-update-error|uedt-operator-error|uedt-server-error)-.+\.log(?:\.share\.log)?"
+    tmp_share_pat = (r"(?:uedt-update-check-" + PY_LOG_ID + LOG_SUFFIX
+                     + r"|uedt-server-(?:check|update)-" + LOG_STAMP + "-" + PY_LOG_ID + LOG_SUFFIX
+                     + r"|uedt-guide(?:-" + PY_LOG_ID + r"|\." + SHELL_LOG_ID + r")\.share\.log)")
+    tmp_crash_pat = (r"(?:uedt-(?:update-error|operator-error|server-error)-" + PY_LOG_ID
+                     + r"|uedt-operator-error\." + SHELL_LOG_ID + ")" + LOG_SUFFIX)
     if tmp_dir.is_dir():
         for entry in tmp_dir.iterdir():
             if re.fullmatch(tmp_share_pat, entry.name):
