@@ -656,6 +656,16 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
         assert "chmod u+w -- " + shlex.quote(str(f5_install)) in f5_visible, f5_visible
         assert f5_req_file.read_text(encoding="utf-8") == "{}"
         assert stat.S_IMODE(f5_req_file.lstat().st_mode) == 0o664
+
+        # With only the stale request mode blocking a fresh install, report the preserved file directly.
+        f5_install.chmod(0o700)
+        f5_leftover = run_env([*driver, str(f5_upload), str(f5_install), str(f5_config), str(f5_request), "f5-pc"],
+                              f5_data, expected=1)
+        assert "기존 경로를 보존했습니다" in f5_leftover and str(f5_request) in f5_leftover, f5_leftover
+        assert f5_req_file.name in f5_leftover and "chmod" not in f5_leftover, f5_leftover
+        assert f5_req_file.read_text(encoding="utf-8") == "{}"
+        assert stat.S_IMODE(f5_req_file.lstat().st_mode) == 0o664
+        assert not (f5_install / ".linux-enrollment.json").exists() and not f5_config.exists()
     finally:
         f5_install.chmod(0o700)
         f5_upload.chmod(0o700)

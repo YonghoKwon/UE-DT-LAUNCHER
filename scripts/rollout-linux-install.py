@@ -125,12 +125,14 @@ def collect_directory_issues(path, issues, seen_paths, seen_targets, require_wri
                     issues.append(issue)
 
 
-def collect_file_issue(path, issues, seen_paths, allow_root=False):
+def collect_file_issue(path, issues, seen_paths, allow_root=False, ignore_nonregular=False):
     if path in seen_paths or not os.path.lexists(path):
         return
     seen_paths.add(path)
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if ignore_nonregular:
+            return
         raise InstallError("현재 사용자가 소유한 링크 없는 일반 파일이 필요합니다: " + str(path))
     uid = os.geteuid()
     allowed = (0, uid) if allow_root else (uid,)
@@ -594,12 +596,18 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
         collect_directory_issues(folder, issues, seen_paths, seen_targets, require_writable=writable)
     collect_file_issue(upload / PROFILE, issues, seen_paths)
     collect_file_issue(upload / ZIP_ARCHIVE, issues, seen_paths, allow_root=True)
-    if os.path.lexists(install / STATE) and request.exists() and stat.S_ISDIR(request.lstat().st_mode) and os.access(str(request), os.R_OK | os.X_OK):
+    resuming = os.path.lexists(install / STATE)
+    request_issues = []
+    if request.exists() and stat.S_ISDIR(request.lstat().st_mode) and os.access(str(request), os.R_OK | os.X_OK):
         for entry in sorted(request.iterdir()):
-            collect_file_issue(entry, issues, seen_paths)
+            collect_file_issue(entry, request_issues, seen_paths, ignore_nonregular=not resuming)
     if install.exists() and stat.S_ISDIR(install.lstat().st_mode) and os.access(str(install), os.R_OK | os.X_OK):
         for extra in (install / PROFILE, install / STATE):
             collect_file_issue(extra, issues, seen_paths)
+    # On a fresh install, let bind_enrollment report the preserved request entries
+    # together unless another permission issue already blocks the installation.
+    if issues or resuming:
+        issues.extend(request_issues)
     raise_permission_issues(issues)
     portable["check_destination"](install)
     checksum = (HERE / (archive.name + ".sha256")).read_text(encoding="ascii")
