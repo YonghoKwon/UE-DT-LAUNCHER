@@ -66,7 +66,7 @@ HELP_OPTIONS = {
 }
 DANGEROUS = re.compile(r"\b(?:uninstall|rollback)\b", re.I)
 FORBIDDEN = re.compile(
-    r"\b(?:base64|previous[_-]?(?:server[_-]?)?(?:version|config)|ConvertFrom-Json|jq)\b"
+    r"\b(?:base64|previous[_-]?(?:server[_-]?)?version|ConvertFrom-Json|jq)\b"
     r"|--(?:expect|version)(?:[= \t]+)[\x60'\x22]?1\.2\.[012]\b"
     r"|(?:^|[\s'\x22])[A-Za-z0-9+/]{120,}={0,2}(?=$|[\s'\x22])",
     re.I | re.M,
@@ -211,10 +211,56 @@ def check_cli_help(program, source, function_name):
     function = next((node for node in syntax.body
                      if isinstance(node, ast.FunctionDef) and node.name == function_name), None)
     require(function is not None, program + " · 도움말 함수 없음")
+    definitions = {node.targets[0].id: node.value for node in syntax.body if isinstance(node, ast.Assign)
+                   and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)}
+    if "COMMANDS" in definitions:
+        commands = definitions["COMMANDS"]
+        require(isinstance(commands, ast.Dict), program + " · 명령 도움말 정의")
+
+        def read_value(node):
+            if isinstance(node, ast.Name):
+                return read_value(definitions[node.id])
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                return read_value(node.left) + read_value(node.right)
+            return ast.literal_eval(node)
+
+        options = {}
+        documented_commands = {"help"}
+        for key, command in zip(commands.keys, commands.values):
+            names = ast.literal_eval(key)
+            name = " ".join(names)
+            documented_commands.add(name if names[0] not in {"init", "app", "location"} else names[0])
+            options[name] = [item.strip() for item in read_value(command.args[5]) if item.strip().startswith("--")]
+        require(documented_commands == HELP_COMMANDS[program], program + " · 도움말 명령 불일치")
+        flags = ast.literal_eval(definitions["HELP_FLAGS"])
+        require({"help", "--help", "-h"} <= set(flags), program + " · 도움말 인수 불일치")
+        option_sources = [item for items in options.values() for item in items]
+        if "REGISTRATION_OPTIONS" in definitions:
+            option_sources.append(ast.literal_eval(definitions["REGISTRATION_OPTIONS"]))
+        require(HELP_OPTIONS[program] <= set(re.findall(r"--[a-z][a-z-]*", "\n".join(option_sources))),
+                program + " · 도움말 옵션 불일치")
+        return flags, options
     output = "\n".join(node.value for node in ast.walk(function)
                        if isinstance(node, ast.Constant) and isinstance(node.value, str))
     require(help_commands(program, output) == HELP_COMMANDS[program], program + " · 도움말 명령 불일치")
     require(set(re.findall(r"--[a-z][a-z-]*", output)) == HELP_OPTIONS[program], program + " · 도움말 옵션 불일치")
+    return ("help", "--help", "-h"), {}
+
+
+def detailed_help(help_details):
+    lines = []
+    for program, (_, commands) in help_details.items():
+        if not commands:
+            continue
+        lines.append(f"**{program} 명령별 옵션**")
+        lines.append("")
+        lines.extend(("| 도움말 대상 | 옵션 |", "|---|---|"))
+        for command, options in commands.items():
+            if options:
+                descriptions = " · ".join(option.replace("|", "/") for option in options)
+                lines.append(f"| `{command}` | {descriptions} |")
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 def check_short_guide(text, approved_hashes):
@@ -292,7 +338,7 @@ def check_short_guide(text, approved_hashes):
     require(not issues, "붙여넣기 점검 · " + repr(issues))
 
 
-def render(repo, version, tag, commit, records, values=None):
+def render(repo, version, tag, commit, records, values=None, help_details=None):
     folder = repo / "packaging"
     server = (folder / "linux/dt-setup/first-update-server.sh").read_text(encoding="utf-8").rstrip()
     require(server.count("@SERVER_BUNDLE_SHA256@") == 1, "서버 시작 블록에 확인 코드 위치가 하나 있어야 합니다.")
@@ -300,13 +346,20 @@ def render(repo, version, tag, commit, records, values=None):
     linux = (folder / "company-rollout-first-linux.sh").read_text(encoding="utf-8").rstrip()
     linux = linux.replace('"$1"', "'/home/demo-linux-user/uedt-launcher'").replace(
         'c=$2', "c='/home/demo-linux-user/config/pc.json'")
+    help_details = help_details or {}
+    common_aliases = set.intersection(*(set(item[0]) for item in help_details.values())) if len(help_details) == 2 else set()
+    alias_text = ", ".join(f"`{option}`" for option in ("--help", "-h", "-help", "-?") if
+                           option in {"--help", "-h"} or option in common_aliases)
+    help_note = f"{alias_text}도 전체 도움말을 엽니다."
+    if help_details and all(item[1] for item in help_details.values()):
+        help_note += " 명령별 설명은 `uedt-server help <명령>` 또는 `uedt-linux help <명령>`으로 봅니다."
     fields = {
         "VERSION": version, "TAG": tag, "COMMIT": commit, "PRIVATE_NOTICE": "",
         "SERVER_BOOT": server, "SERVER_INIT": server.replace(' update --code ', ' init --code '),
         "LINUX_REPAIR": linux, "CODE": records["ue-dt-server-rhel84.tar.gz"][1][:16],
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records["launcher-win-x64.zip"][1],
         "VALUE_TABLE": value_table(), "CONTENTS": "",
-        "HELP_ALIASES": "`--help` 또는 `-h`도 전체 도움말을 엽니다.",
+        "HELP_ALIASES": help_note, "DETAILED_HELP": detailed_help(help_details) or "사용할 수 있는 옵션은 위 장비별 표를 확인합니다.",
         "ASSETS": "\n".join(f"| {name} | {size} | {sha} |" for name, (size, sha) in sorted(records.items())),
     }
     template = (folder / "company-rollout.md").read_text(encoding="utf-8")

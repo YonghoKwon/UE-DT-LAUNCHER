@@ -7,6 +7,7 @@
 ## 회사 값
 
 표의 **회사 값** 칸에 운영자가 확인한 값을 적습니다. 빈 칸은 이전에 저장한 값으로 채웁니다. 비밀번호, 키 암호, 토큰은 입력하지 마세요.
+공용 PC를 쓰지 않으면 두 공용 PC 칸에는 예시 값을 적어도 됩니다. 공용 PC가 여러 대면 이번에 배치할 PC의 계정과 폴더를 지정합니다.
 
 {{VALUE_TABLE}}
 
@@ -153,6 +154,15 @@ chmod 700 -- "$d" && "$d" init apply
 
 여기까지 하면 이 장은 끝입니다.
 
+### [선택] 새 PC를 받기 전 권장판 게시
+
+[장비 · 계정] 패키징 서버 Bash · `demo-server-user`
+
+완전히 새 서버에는 PC를 등록하기 전에 사용자에게 제공할 앱과 런처 권장판이 있어야 합니다.
+[8장](#8-3d-앱-패키지-올리기와-등록) 순서로 배포할 3D 앱을 등록합니다. 두 OS의 런처 ZIP과 각 `.release.json`도 같은 순서로 등록합니다. 런처 프로젝트 ID는 `ue-dt-launcher`입니다.
+
+정상 화면 · `✅ app verify 완료 · 로그 ...`
+
 #### 이 장에서 쓰는 명령
 
 | 명령 | 하는 일 |
@@ -223,7 +233,7 @@ x86-64, glibc 2.28 이상, Python 3과 `readelf`가 필요합니다.
 
 [장비 · 계정] 서버 Bash · `demo-server-user` / Linux PC FTP · `demo-linux-user`
 
-`su - demo-server-user`로 바꿉니다. 콘솔의 **19 등록 프로필 발급**에서 프로젝트와 일반 에디션을 고릅니다.
+`su - demo-server-user`로 바꿉니다. 콘솔의 **19 등록 프로필 저장**에서 프로젝트 ID와 **1 일반**을 고르고 새 `company-enrollment.json`의 경로를 입력합니다.
 발급한 `company-enrollment.json`과 승인된 `launcher-linux-x64.zip`을 Linux PC의 `~/uedt-upload`에 올립니다. 콘솔은 `0`으로 나옵니다.
 
 ```bash
@@ -285,7 +295,9 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" "$r" 'demo-lin
 ~/bin/uedt-linux run
 ```
 
-정상 화면 · `OK ... 프로그램 시작 확인을 마쳤습니다. log=...`
+`OK ... 프로그램 시작 확인을 마쳤습니다. log=...`에서 실행을 확인합니다.
+
+정상 화면 · `런처 최신 버전 사용 중`
 
 여기까지 하면 이 장은 끝입니다.
 
@@ -342,7 +354,7 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" "$r" 'demo-lin
 
 [장비 · 계정] Windows 일반 PC · 실제 사용자
 
-서버 운영자에게 승인된 `launcher-win-x64.zip`과 `company-enrollment.json`을 받습니다.
+서버 운영자에게 승인된 `launcher-win-x64.zip`과 `company-enrollment.json`을 받습니다. 프로필이 없으면 운영자가 [4장의 프로필 저장 단계](#14-파일-받기)를 사용합니다.
 ZIP을 오른쪽 클릭해 **모두 압축 풀기**를 선택합니다. 대상 칸에 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 넣습니다.
 승인된 D:·E:의 로컬 NTFS 사용자 폴더도 쓸 수 있습니다. 경로 오류가 나오면 화면의 경로와 지원 ID를 전달합니다.
 풀린 폴더에 프로필을 넣고 `UeDtLauncher.exe`를 실행합니다.
@@ -596,6 +608,14 @@ $build = '{{VERSION}}+{{COMMIT}}'
 
 정상 화면 · 각 명령의 마지막 출력은 표에서 확인합니다.
 
+### [선택] 명령별 옵션
+
+[장비 · 계정] 패키징 서버 Bash · `demo-server-user` / Linux PC Bash · `demo-linux-user`
+
+{{DETAILED_HELP}}
+
+정상 화면 · 도움말 끝에 예시와 정상 결과를 확인합니다.
+
 여기까지 하면 이 장은 끝입니다.
 
 ## 10. 제거와 복구
@@ -614,7 +634,7 @@ $build = '{{VERSION}}+{{COMMIT}}'
 ~/bin/uedt-linux uninstall
 ```
 
-정상 화면 · 제거 결과 목록의 마지막 `지움` 또는 `남김` 줄
+정상 화면 · `완료 · 제거 기록 ...` 뒤에 마지막 등록이면 `지움 · .../bin/uedt-linux · 마지막 등록 제거 후 짧은 명령 삭제`가 나옵니다. 다른 등록이 남아 있으면 `남김`으로 표시합니다.
 
 > **하면 안 되는 때** · 업데이트 중이거나 런처를 계속 쓸 PC에서는 실행하지 마세요.
 

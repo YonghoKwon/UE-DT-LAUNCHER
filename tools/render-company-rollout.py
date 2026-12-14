@@ -126,7 +126,7 @@ def inventory(root, version, commit):
     return records
 
 
-def server_tool_hashes(path, short=False):
+def server_tool_hashes(path, short=False, help_details=None):
     prefix = SERVER.removesuffix(".tar.gz") + "/"
     names = (*SERVER_TOOLS, SERVER_UPDATE_TOOL) if short else SERVER_TOOLS
     with tarfile.TarFile.gzopen(str(path), "r") as bundle:
@@ -145,7 +145,9 @@ def server_tool_hashes(path, short=False):
                     "Missing or mismatched approved server guide tool: " + name)
             pinned[name] = sha
         if short:
-            short_rollout_guide.check_cli_help("uedt-server", members[prefix + SERVER_UPDATE_TOOL], "print_help")
+            details = short_rollout_guide.check_cli_help("uedt-server", members[prefix + SERVER_UPDATE_TOOL], "print_help")
+            if help_details is not None:
+                help_details["uedt-server"] = details
     return pinned
 
 
@@ -277,10 +279,10 @@ def rollout_changes(transfer_root, version, previous):
 
 
 def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None,
-           previous_version=None):
+           previous_version=None, help_details=None):
     if uses_short_guide(version):
         require(previous_version is None, "1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.")
-        guide = short_rollout_guide.render(REPO, version, tag, commit, records, site)
+        guide = short_rollout_guide.render(REPO, version, tag, commit, records, site, help_details)
         check_guide(guide, records)
         return guide
     default_previous = PUBLIC_PREVIOUS_SERVER.get(version, "1.2.0")
@@ -641,9 +643,11 @@ def main():
                 "--company-previous-server-version requires --site-values.")
         label = tag_label(args.tag, args.commit, args.require_tag)
         records = inventory(root, args.version, args.commit)
-        hashes = server_tool_hashes(root / SERVER, short=uses_short_guide(args.version))
+        help_details = {}
+        hashes = server_tool_hashes(root / SERVER, short=uses_short_guide(args.version), help_details=help_details)
         if uses_short_guide(args.version):
-            short_rollout_guide.check_cli_help("uedt-linux", (REPO / "scripts/uedt-linux").read_bytes(), "cmd_help")
+            help_details["uedt-linux"] = short_rollout_guide.check_cli_help(
+                "uedt-linux", (REPO / "scripts/uedt-linux").read_bytes(), "cmd_help")
         linux_setup_members = linux_setup_inventory(root / "launcher-linux-x64.zip")
         linux_hashes = linux_update_hashes(root, args.version) if tuple(map(int, args.version.split("."))) >= (1, 2, 0) else None
         generated = {
@@ -655,7 +659,8 @@ def main():
         site, staging = private_inputs(args.site_values, args.private_output, args.private_staging,
                                        args.public_output.resolve(),
                                        (args.assets.absolute().parent.resolve(), root.parent), generated)
-        build_tools = dict(tool_hashes=hashes, linux_hashes=linux_hashes, linux_setup_members=linux_setup_members)
+        build_tools = dict(tool_hashes=hashes, linux_hashes=linux_hashes, linux_setup_members=linux_setup_members,
+                           help_details=help_details)
         public = render(args.version, label, args.commit, records,
                         previous_version=args.previous_server_version, **build_tools)
         private = render(args.version, label, args.commit, records, site,
