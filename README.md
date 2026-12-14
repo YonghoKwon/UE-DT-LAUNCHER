@@ -50,7 +50,7 @@ Windows 등록 화면입니다. 합성 프로젝트와 시험용 주소를 사�
 
 `uedt-server -help`와 `uedt-linux -help`는 자주 쓰는 명령과 전체 목록을 표시합니다. 실행 전에 `uedt-server help update` 또는 `uedt-linux help update`로 변경 범위, 옵션과 정상 완료 출력을 확인하세요.
 
-공개 자산과 함께 받은 [회사 반영 가이드](docs/operations/company-update-guide.md)에서 설치 및 업데이트 순서를 확인하세요. [명령 참조](docs/reference/cli.md)
+공개 릴리스의 가이드에서 회사 값을 채워 변환합니다. 기존 장비는 1장 → 3장 → 5장, 신규 설치는 장비별로 2장·4장·6장을 사용합니다. [회사 값 변환과 가이드 목차](docs/operations/company-update-guide.md) · [명령 참조](docs/reference/cli.md)
 
 ## 지원 환경과 버전
 

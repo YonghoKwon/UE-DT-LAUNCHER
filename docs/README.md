@@ -9,9 +9,9 @@
 | 서버 세팅, PC 승인, 앱 게시·승격, 복구와 정비 | [배포 서버 운영자](operations/server.md) |
 | ZIP 준비, 반입, 개발 채널 검증 | [UE 패키지 개발자](operations/release.md) |
 | 제품 빌드·시험과 회사 저장소 이관 | [런처 개발과 이관](development/build-test-release.md) |
-| Windows 공용 PC와 수동 런처 복구 | [Windows 관리자](clients/windows-support.md) |
+| Windows 공용 PC와 런처 업데이트 오류 | [Windows 관리자](clients/windows-support.md) |
 | MSI/RPM이나 Agent 운영 | [관리형 PC](clients/managed.md) |
-| 운영 적용과 인수 | [회사 반영 안내](operations/company-update-guide.md) · [운영 인수](operations/operational-acceptance.md) |
+| 회사 값 변환, 반영 가이드 목차와 운영 인수 | [회사 반영 안내](operations/company-update-guide.md) · [운영 인수](operations/operational-acceptance.md) |
 | PC 등록 권한 변경·폐기 | [등록 PC 관리](operations/client-registration-admin.md) |
 | 합성 환경으로 검증 | [Windows 시험 서버](development/windows-lab.md) · [시험 도구](../tools/README.md) |
 | 구현을 변경할 때 | [구현 계약](development/engineering-contracts.md) · [작업 규칙](../AGENTS.md) · [조정자 안내](../CLAUDE.md) |

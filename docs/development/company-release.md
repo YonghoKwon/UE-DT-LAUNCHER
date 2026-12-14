@@ -2,7 +2,7 @@
 
 > **이 PC에 맞게 바꿀 값**
 >
-> 승인된 원본 SHA와 소스 폴더, 대상 버전과 확인한 직전 서버 버전, 승인된 SDK·NuGet 원본·CA, WSL 배포판, 새 출력과 전송 확인 폴더, 새 이관 폴더를 확인합니다. Windows 저장소 루트에서 `git rev-parse --show-toplevel`, `git status --short`, `Get-PSDrive -PSProvider FileSystem`, `wsl.exe --list --verbose`로 현재 위치와 개발 환경을 찾습니다.
+> 승인된 원본 SHA와 소스 폴더, 대상 버전, 승인된 SDK·NuGet 원본·CA, WSL 배포판, 새 출력과 전송 확인 폴더, 새 이관 폴더를 확인합니다. Windows 저장소 루트에서 `git rev-parse --show-toplevel`, `git status --short`, `Get-PSDrive -PSProvider FileSystem`, `wsl.exe --list --verbose`로 현재 위치와 개발 환경을 찾습니다.
 
 회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 아래 개발자 PC에서 수행합니다. 승인된 `main` SHA를 사용하고 로그와 산출물 SHA-256을 비공개 승인 기록에 남기세요.
 
@@ -35,16 +35,11 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
     # 이 PC에 맞게 바꿀 값
     $approvedCommit = '<승인된-전체-SHA>'
     $version = '1.2.3'
-    $previousServerVersion = '1.2.0'
     $tag = 'v1.2.3'
     $checkout = 'D:\DT\source-1.2.3-candidate-01'
     $candidate = 'D:\Private\release-1.2.3-candidate-01'
     $wslDistribution = 'Ubuntu'
-    $company = @{
-        SiteValuesPath = 'D:\Private\site-values.json'
-        CompanyPreviousServerVersion = '1.2.0'
-        PrivateOutputDirectory = (Join-Path $candidate 'private')
-    }
+    $company = @{}
 
     if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7에서 실행하세요.' }
     if ($approvedCommit -cnotmatch '^[a-f0-9]{40}$') { throw '승인된 전체 SHA를 입력하세요.' }
@@ -80,7 +75,7 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
             wslTools = $wsl
             sbomTool = 'Microsoft.Sbom.DotNetTool 4.1.5'
         } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $candidate 'environment.json') -ErrorAction Stop
-        .\scripts\build-company-release.ps1 -Version $version -PreviousServerVersion $previousServerVersion -Tag $tag -OutputDirectory (Join-Path $candidate 'public') -WslDistribution $wslDistribution @company
+        .\scripts\build-company-release.ps1 -Version $version -Tag $tag -OutputDirectory (Join-Path $candidate 'public') -WslDistribution $wslDistribution @company
         $candidateSha256 = python tools/company-release-candidate.py record $candidate $version $approvedCommit
         if ($LASTEXITCODE -ne 0) { throw '후보 인벤토리를 만들지 못했습니다.' }
         $candidateSha256
@@ -109,65 +104,40 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
 
 ### 장비 값이 포함된 가이드 만들기
 
-빌드 담당자는 저장소 밖의 비공개 JSON 파일에 장비별 값을 기록합니다. Windows 각 PC의 `launcher`와 `config`에 등록 바로가기의 기본 EXE와 설정 JSON 절대 경로를 지정합니다. `version`, 서버 번들의 `sha256`, PC의 `commit`은 빌드가 채웁니다.
+1.2.3 이상은 실행 중인 서버에서 이전 버전을 확인합니다. 조립과 게시 명령에 `-PreviousServerVersion`이나 `-CompanyPreviousServerVersion`을 넣지 않습니다.
 
-직접 지정한 경우 이번 산출물과 일치해야 합니다. 비밀번호와 등록 키는 기존 보호 저장소에서 관리하세요. `server.previousConfig`를 비우면 서버는 현재 활성 게시본과 일치하는 직전 설정을 찾습니다.
+1. 승인된 공개 `UPDATE-GUIDE-<버전>.md`의 **회사 값** 열을 채웁니다. 표의 예시는 장비에 확인한 값으로 바꿉니다. 빈 칸은 이전에 저장한 값이 있을 때 재사용합니다. 비밀번호·키 암호·토큰은 입력하지 않습니다.
+2. 가이드가 링크하는 해당 커밋의 `Convert-CompanyRollout.ps1`을 공개 가이드와 같은 폴더에 내려받습니다. 그 폴더에서 Windows PowerShell로 실행합니다.
 
-후보가 여러 개이거나 하나도 없으면 단계 로그를 확인하고 정확한 값을 지정하세요. Windows `account`를 생략하거나 비우면 현재 로그인 계정을 사용하며 지정한 설정의 소유자를 확인합니다.
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GUIDE-1.2.3.md
+```
 
-`-PreviousServerVersion`은 공개 가이드의 승인된 업그레이드 시작 버전입니다. 기존 서버 상태를 사전에 고정하고 싶으면 지정합니다. 일반 반영은 실행 중 서버 버전을 자동으로 확인합니다.
+- **정상 결과** — `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout`에 `COMPANY-UPDATE-1.2.3.md`와 다음 판에서 재사용할 `site-values.json`이 생성됩니다. 승인된 사내 위치에 보관합니다.
+- **안 되면** — 파일명과 가이드 제목의 버전, 원본의 마지막 확인 줄과 표 입력을 대조합니다. 회사 값 열 외의 내용이 바뀌었다면 승인된 공개 원본에서 다시 시작합니다.
 
-대상에 확인한 이전 버전 힌트를 넣으려면 운영자가 대상 서버의 활성 게시본에서 `--build-info`로 확인한 숫자 버전을 `-CompanyPreviousServerVersion`으로 전달하세요. 이 값은 `site-values.json`의 `server.previousVersion`과 일치해야 합니다. 여러 서버의 현재 버전이 다르면 서버별 값을 확인하고 회사본을 각각 조립하세요.
-
-불일치하면 출력 확정 전에 조립이 중단됩니다. 버전 힌트가 없어도 서버 도구는 반영 전 활성 게시본을 찾습니다. 새 서버는 회사 가이드의 최초 설치를 사용합니다.
+1.2.3 이상 `site-values.json`은 중첩 섹션이나 `schemaVersion`이 없는 평면 JSON입니다. 일반 Windows PC는 로그인한 실제 사용자의 기본 경로를 씁니다. 공용 PC를 쓰면 해당 작업의 계정과 폴더 한 쌍을 지정합니다. 공용 PC가 여러 대면 같은 형식의 값 파일을 배치별로 만들어 각각 변환하고, 생성한 가이드를 사내에서 배치별로 구분해 보관합니다. 공용 PC를 쓰지 않는 경우에도 해당 두 항목에 양식의 예시 값을 채웁니다.
 
 ```json
 {
-  "schemaVersion": 1,
-  "server": {
-    "account": "svc-prod",
-    "previousVersion": "1.2.0",
-    "previousConfig": "/srv/demo/server/previous/company-dt-setup.conf",
-    "archive": "/srv/demo/server/ue-dt-server-rhel84.tar.gz"
-  },
-  "linux": {
-    "account": "svc-test",
-    "launcher": "/srv/demo/client/UeDtLauncher",
-    "config": "/srv/demo/client/launcher.config.json"
-  },
-  "windows": {
-    "account": "DEMO\\dt-user",
-    "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
-    "config": "C:\\DT\\launcher.config.json"
-  },
-  "windowsPc2": {
-    "account": "DEMO\\dt-user2",
-    "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
-    "config": "C:\\DT\\PC2\\launcher.config.json"
-  },
-  "transfer": {
-    "serverInbox": "/srv/demo/transfer/<package>",
-    "windowsPc1Zip": "D:\\Transfer\\launcher-win-x64.zip",
-    "windowsPc2Zip": "E:\\Transfer\\launcher-win-x64.zip",
-    "linuxStreamingPath": "/srv/uedt-streaming",
-    "linuxStreamingGroup": "demo-stream"
-  }
+  "서버 계정": "sample-ops",
+  "Linux 계정": "sample-client",
+  "Linux 런처 폴더": "/home/sample-client/uedt-launcher",
+  "Linux 설정 파일": "/home/sample-client/config/pc.json",
+  "Linux 새 PC 이름": "sample-client-02",
+  "서버 주소": "192.0.2.55",
+  "서버 포트": "80",
+  "서명 키 이름": "sample-release",
+  "공용 PC 계정": "DEMO\\sample-user",
+  "공용 PC 폴더": "D:\\DT Launcher"
 }
 ```
 
-위 빌드 블록의 `$company`에 이 파일과 공개 출력과 겹치지 않는 새 비공개 폴더를 지정합니다. 한 번의 조립에서 만든 두 가이드의 번들 해시는 실제 공개 자산과 대조됩니다.
-
-`transfer.windowsPc1Zip`과 `transfer.windowsPc2Zip`은 FTP로 받은 ZIP의 보관 경로입니다. 일반 Windows PC에서 압축을 풀 대상은 [회사 반영 가이드 6장 1단계](../../packaging/company-rollout.md#1단계--ftp-전송과-일반-pc-처음-설정)의 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 권장합니다.
-
-비공개 폴더에는 `COMPANY-UPDATE-<버전>.md` 한 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다.
-
-POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`와 `transfer.windowsPc2Zip`을 함께 생략합니다. `transfer.serverInbox`의 끝에는 `/<package>`가 정확히 한 번 있어야 합니다. 생성된 FTP 경로가 서버의 완료 폴더 경로와 대응하는지 확인합니다.
-
-서버·Linux 블록이 홈에 0600 값 파일을 만들고 Windows 값은 현재 PowerShell 세션에 유지합니다.
+개발자 PC에서 공개본과 회사용 문서를 함께 조립할 때는 위 블록의 `$company`에 평면 JSON의 절대 경로를 `SiteValuesPath`로, 저장소 및 공개 출력과 겹치지 않는 새 비공개 출력 폴더를 `PrivateOutputDirectory`로 넣습니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 레거시 값 형식과 템플릿을 사용합니다.
 
 ### 후보 인수와 GitHub Release 게시
 
-빌드가 출력한 `candidate.json`의 SHA-256, 전체 소스 SHA 및 후보 경로를 비공개 인수 기록에 남깁니다. `candidate.json`은 공개 자산 전체, 양 에디션의 업데이트 EXE·ELF, 설치 ZIP 내 실행 파일, 서버 번들의 제품 파일 및 회사 가이드의 이름·크기·SHA-256을 기록합니다. Windows 양 에디션 및 Linux 일반판의 설치 파일 바이트는 각각 업데이트 ZIP의 해당 실행 파일과 일치해야 합니다. Linux Developer는 업데이트 ZIP에 들어갑니다.
+빌드가 출력한 `candidate.json`의 SHA-256, 전체 소스 SHA 및 후보 경로를 비공개 인수 기록에 남깁니다. `candidate.json`은 공개 자산 전체, 양 에디션의 업데이트 EXE·ELF, 설치 ZIP 내 실행 파일과 서버 번들의 제품 파일을 기록합니다. 회사 가이드를 함께 조립했다면 해당 파일의 이름·크기·SHA-256도 기록합니다. Windows 양 에디션 및 Linux 일반판의 설치 파일 바이트는 각각 업데이트 ZIP의 해당 실행 파일과 일치해야 합니다. Linux Developer는 업데이트 ZIP에 들어갑니다.
 
 인수 담당자는 후보 폴더를 쓰기 제한된 보관 위치에 두고 아래 값 세팅과 인수 검사를 실행합니다. 설치·압축 해제·가이드 실행은 후보에서 읽거나 별도 시험 폴더에 복사해서 진행합니다. 인수 결과와 후보 기록의 SHA-256을 함께 승인합니다.
 
@@ -186,7 +156,6 @@ $releaseInputs = @{
     Candidate = ''
     Version = ''
     Tag = ''
-    PreviousServerVersion = ''
     ApprovedCommit = ''
     ApprovedCandidateSha256 = ''
     ReleaseTitle = ''
@@ -205,7 +174,7 @@ function Invoke-CompanyReleaseStage($stage) {
 ```
 
 - `Checkout`은 승인 SHA의 checkout, `Candidate`는 인수한 후보의 절대 경로입니다. `Download`는 대조 결과를 남길 경로의 접두사입니다. 예를 들어 `D:\DT\release-check-01`을 입력하면 초안 대조 결과는 `D:\DT\release-check-01-Draft`에 저장됩니다. 같은 단계를 다시 실행하려면 접두사를 바꾸세요.
-- `Version`, `Tag`, `PreviousServerVersion`에는 공개 가이드 조립에 사용한 값을 넣으세요. `ApprovedCommit`과 `ApprovedCandidateSha256`은 인수 기록에서 복사하세요. 인수 검사 때는 빌드 기록의 값을 사용합니다.
+- `Version`과 `Tag`에는 공개 가이드 조립에 사용한 값을 넣으세요. `ApprovedCommit`과 `ApprovedCandidateSha256`은 인수 기록에서 복사하세요. 인수 검사 때는 빌드 기록의 값을 사용합니다.
 - `ReleaseTitle`에는 승인된 제목, `ReleaseNotes`에는 승인된 UTF-8 Markdown 본문 파일 경로를 넣으세요. 본문에는 주요 변경, 다운로드 표, 새 기능·개선·수정, 업그레이드 안내, 알려진 문제, 검증, 체크섬, 전체 변경 이력 링크를 넣습니다.
 - 게시 전에 제목과 본문에 회사 IP·계정·호스트·경로·키가 없는지 확인하세요. 공개 뒤 본문을 다듬을 때도 같은 항목을 확인합니다.
 
