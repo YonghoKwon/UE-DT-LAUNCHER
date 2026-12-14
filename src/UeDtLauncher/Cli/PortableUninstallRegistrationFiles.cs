@@ -338,9 +338,9 @@ internal sealed partial class PortableUninstall
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(diagnosis, Unverified); }
         }
-        if (LauncherUpdateDiagnostics.TryExistingLogPath(root, configuration) is { } updateDiagnostic &&
-            PortableUninstallFiles.Attributes(updateDiagnostic).HasValue)
+        foreach (var updateDiagnostic in LauncherUpdateDiagnostics.TryExistingLogPaths(root, configuration))
         {
+            if (!PortableUninstallFiles.Attributes(updateDiagnostic).HasValue) continue;
             if (!options.RemoveSupportLogs)
                 Keep(updateDiagnostic, "확인·지원 로그를 기본으로 남깁니다.");
             else

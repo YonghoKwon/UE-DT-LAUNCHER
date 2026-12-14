@@ -99,14 +99,23 @@ internal static class LauncherUpdateDiagnostics
     internal static bool HasReadyPortableRecord(string root, string configPath) =>
         Read(root, configPath) is { CheckedUtc: not null, Result: "ready" or "up-to-date" };
 
-    internal static string? TryExistingLogPath(string root, string configPath)
+    internal static string[] TryExistingLogPaths(string root, string configPath)
     {
-        try
+        var results = new List<string>(2);
+        TryAdd(fallback: false);
+        if (UseLinuxLocalDataRoot) TryAdd(fallback: true);
+        return results.ToArray();
+
+        void TryAdd(bool fallback)
         {
-            var path = LogPath(root, configPath, create: false, fallback: false);
-            return path is not null && File.Exists(path) ? path : null;
+            try
+            {
+                var path = LogPath(root, configPath, create: false, fallback);
+                if (path is not null && File.Exists(path) && !results.Contains(path, SafePath.FileSystemComparer))
+                    results.Add(path);
+            }
+            catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
         }
-        catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { return null; }
     }
 
     internal static async Task<LauncherUpdateCheck> ReadForDoctorAsync(string root, string configPath,

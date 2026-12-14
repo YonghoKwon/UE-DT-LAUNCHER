@@ -651,13 +651,11 @@ public sealed class PortableUninstallTests
             LauncherUpdateDiagnostics.Write(otherRoot, otherConfig,
                 LauncherUpdateDiagnostics.Result(LauncherUpdateReason.UpToDate), LauncherUpdateReason.UpToDate, null);
 
-            var ownDiag = LauncherUpdateDiagnostics.TryExistingLogPath(fixture.Launcher, fixture.Configuration);
-            var otherDiag = LauncherUpdateDiagnostics.TryExistingLogPath(otherRoot, otherConfig);
-            Assert.NotNull(ownDiag);
-            Assert.NotNull(otherDiag);
+            var ownDiag = Assert.Single(LauncherUpdateDiagnostics.TryExistingLogPaths(fixture.Launcher, fixture.Configuration));
+            var otherDiag = Assert.Single(LauncherUpdateDiagnostics.TryExistingLogPaths(otherRoot, otherConfig));
             Assert.NotEqual(ownDiag, otherDiag);
-            Fixture.SetCurrentOwner(Path.GetDirectoryName(ownDiag!)!, ownDiag!);
-            Fixture.SetCurrentOwner(Path.GetDirectoryName(otherDiag!)!, otherDiag!);
+            Fixture.SetCurrentOwner(Path.GetDirectoryName(ownDiag)!, ownDiag);
+            Fixture.SetCurrentOwner(Path.GetDirectoryName(otherDiag)!, otherDiag);
 
             var keepPlan = fixture.Plan(apps: false, logs: false);
             Assert.Empty(keepPlan.Blocks);
