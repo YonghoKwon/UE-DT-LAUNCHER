@@ -36,6 +36,13 @@ profile_out="$HOME/profile-out/company-enrollment.json"
 
 ## 번들 설치와 nginx 전환
 
+**운영자 / Linux 서버 Bash**에서 짧은 명령을 설치한 뒤
+`uedt-server --help`로 전체 명령을 확인합니다. `uedt-server help update`와
+`uedt-server update --help`는 같은 반영 도움말을 표시합니다. `help`,
+`--help`, `-help`, `-h`, `-?`는 도움말을 출력하고 코드 0으로 종료합니다.
+명령을 잘못 입력하거나 `log` 뒤의 하위 명령을 빠뜨리면 현재 터미널에
+한국어로 안내하고 코드 2로 종료합니다.
+
 1. **운영자 / Linux 서버 Bash**. 운영 계정으로 `mkdir -p -- "$HOME/uedt-upload"`를 실행합니다. 전송 담당자는 승인된 `ue-dt-server-rhel84.tar.gz`를 운영 계정 홈의 `uedt-upload`에 바이너리 모드로 올립니다. 승인 번들에 포함된 `prepare-server-bundle.sh`를 운영 계정 홈에 전달합니다. 저장소의 [번들 준비 도구](../../scripts/prepare-server-bundle.sh)를 사용하는 경우 같은 승인 소스의 `operator-error.sh`와 `operator_error.py`도 함께 LF 줄바꿈으로 전달합니다.
 
    ```bash

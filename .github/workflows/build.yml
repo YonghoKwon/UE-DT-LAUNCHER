@@ -69,6 +69,12 @@ jobs:
           python tools/test-company-rollout-guide.py
           python tools/test-markdown-anchors.py
 
+      - name: Linux short command contracts
+        if: runner.os == 'Linux'
+        run: |
+          python tools/test-uedt-linux.py
+          python tools/test-uedt-server.py
+
       - name: Linux headless rendering prerequisites
         if: runner.os == 'Linux'
         run: |
@@ -122,6 +128,10 @@ jobs:
       - name: Publish Linux
         if: runner.os == 'Linux'
         run: bash scripts/publish-linux-x64.sh Release publish/linux-x64 --portable-archive
+
+      - name: Published Linux short command examples and options
+        if: runner.os == 'Linux'
+        run: python tools/test-uedt-linux.py --launcher publish/linux-x64/UeDtLauncher
 
       - name: Verify Windows portable archives
         if: runner.os == 'Windows'

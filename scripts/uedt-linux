@@ -3,6 +3,8 @@
 """UE-DT Linux portable launcher short command (uedt-linux)."""
 
 import base64
+from collections import namedtuple
+from difflib import get_close_matches
 import hashlib
 import json
 import os
@@ -33,14 +35,23 @@ class CliError(Exception):
         self.code = code
 
 
+def print_line(stream, text):
+    line = text + "\n"
+    try:
+        if stream.encoding:
+            line.encode(stream.encoding)
+        stream.write(line)
+    except UnicodeEncodeError:
+        stream.buffer.write(line.encode("utf-8", errors="backslashreplace"))
+    stream.flush()
+
+
 def eprint(text):
-    sys.stderr.write(text + "\n")
-    sys.stderr.flush()
+    print_line(sys.stderr, text)
 
 
 def oprint(text):
-    sys.stdout.write(text + "\n")
-    sys.stdout.flush()
+    print_line(sys.stdout, text)
 
 
 def account_home():
@@ -892,9 +903,10 @@ def cmd_adopt(argv):
 
 
 def cmd_run(argv):
-    launcher_arg, config_arg, rest = parse_common_flags(argv)
+    split = argv.index("--") if "--" in argv else len(argv)
+    launcher_arg, config_arg, rest = parse_common_flags(argv[:split])
     launcher, config = resolve_target(launcher_arg, config_arg)
-    res = subprocess.run([launcher, "run", "--config", config, *rest])
+    res = subprocess.run([launcher, "run", "--config", config, *rest, *argv[split:]])
     return res.returncode
 
 
@@ -1346,64 +1358,232 @@ def cmd_enroll_retry(argv):
     return 0
 
 
-def cmd_help():
-    oprint("""uedt-linux · Linux 휴대용 런처 관리 명령
+HELP_FLAGS = ("help", "--help", "-help", "-h", "-?")
+HELP_HINT = "명령별 설명: uedt-linux help <명령>"
+REGISTRATION_OPTIONS = (
+    "  --launcher <경로>  기본 런처", "  --config <경로>  등록 설정. 두 옵션을 함께 지정",
+)
+ADOPT_RESULT = ("OK path=… · … · 빈 폴더 · 설치하려면 --apply를 추가하세요.",
+                "작업 폴더가 있으면 마지막 줄에 '작업 경로 …'가 나옵니다.",
+                "수동 파일이 있으면 직접 보관하고 폴더를 비운 뒤 다시 실행하세요.",
+                "보관 명령을 표시할 수 있으면 마지막 줄은 'mv -T --no-clobber -- …'입니다.",
+                "설치 완료 시 · OK path=… version=… · 보존한 작업 폴더 …")
+ADOPT_OPTIONS = (
+    "  --layout simple|versioned  단순 폴더 또는 버전별 구조",
+    "  --confirm-stopped  앱을 종료했음을 확인",
+    "  --apply  확인한 계획을 적용",
+)
+Command = namedtuple("Command", "handler group summary when steps options examples success")
+COMMANDS = {
+    ("status",): Command(
+        cmd_status, "조회", "런처 버전과 서버 연결 상태 확인",
+        "등록 또는 런처 갱신 뒤 연결을 확인할 때",
+        "등록 대상 확인 → 기본·활성 런처 확인 → 온라인 점검",
+        (), ("status",), "로그 폴더 <경로> (로그 폴더가 없으면 지원 ID: …)",
+    ),
+    ("disk", "status"): Command(
+        cmd_disk_status, "조회", "설치된 3D 앱의 위치, 버전, 용량 확인",
+        "설치 폴더나 사용 공간을 확인할 때",
+        "활성 런처 확인 → 설치 기록과 디스크 사용량 조회",
+        (), ("disk status",), "합계 <용량>",
+    ),
+    ("location",): Command(
+        cmd_location, "조회", "현재 3D 앱 설치 위치 확인",
+        "등록에서 사용하는 설치 폴더를 확인할 때",
+        "활성 런처 확인 → 설정의 설치 위치 표시",
+        ("  show  조회 옵션을 쓸 때 필요. 옵션 없이 볼 때는 생략 가능",
+         "  --output <경로>  조회 결과를 파일에 저장",
+         "  --error-details  오류 상세 표시"),
+        ("location", "location show --output result.txt"),
+        ("기본 조회 · 선택한 배포 경로 … (배포 설정에 따라 달라집니다)",
+         "--output · 저장한 파일 <경로>"),
+    ),
+    ("location", "set"): Command(
+        cmd_location, "변경", "3D 앱 설치 위치 변경",
+        "앞으로 사용할 설치 폴더를 바꿀 때",
+        "새 경로 확인 → 필요시 재설치 및 검증 → 설정 저장",
+        ("  <폴더>  이름이 help인 폴더는 ./help 또는 절대 경로 사용",
+         "  --move-installed  기존 설치를 새 위치에 재설치",
+         "  --layout short|versioned|simple  설치 폴더 구조 선택",
+         "  --error-details  오류 상세 표시"),
+        ("location set /data/apps",),
+        ("설치 위치를 저장했습니다. …", "배포 경로가 있으면 마지막 줄은 '선택한 배포 경로 …'입니다.",
+         "같은 폴더를 지정하면 '현재 설정과 같은 폴더입니다. …'가 표시됩니다."),
+    ),
+    ("location", "adopt"): Command(
+        cmd_location, "변경", "수동 배포 폴더를 런처에서 사용",
+        "수동 배포 폴더의 보관과 새 설치를 준비할 때",
+        "폴더 상태 확인 → 보관 계획 검토 → 빈 폴더에 설치",
+        ("  <절대 경로>  대상 폴더. help도 절대 경로로 지정",) + ADOPT_OPTIONS,
+        ("location adopt /data/apps",), ADOPT_RESULT,
+    ),
+    ("update",): Command(
+        cmd_update, "변경", "런처 갱신과 온라인 점검",
+        "배포된 새 런처를 적용할 때",
+        "이전 권한 정리 → 런처 갱신 두 단계 실행 → 활성 버전·연결 확인",
+        (), ("update",), "OK active=… doctor=ok (로그가 있으면 log=… 추가)",
+    ),
+    ("run",): Command(
+        cmd_run, "변경", "3D 앱 설치·갱신 및 실행",
+        "등록이 끝난 PC에서 3D 앱을 사용할 때",
+        "등록 확인 → 필요한 앱 파일 설치 및 검증 → 앱 실행",
+        ("  --repair  설치 파일 복구", "  --no-launch  준비만 하고 앱 시작 생략",
+         "  --operation-id <32자리 16진수>  작업 ID 지정",
+         "  --resume-id <작업 ID>  중단된 설치 작업 재개",
+         "  --  뒤의 인수를 런처에 그대로 전달"),
+        ("run", "run --no-launch"),
+        ("실행 · OK <시간> 프로그램 시작 확인을 마쳤습니다. log=…",
+         "--no-launch · OK <시간> 업데이트 확인을 마쳤습니다.",
+         "  프로그램 실행을 건너뛰었습니다. log=… (같은 줄)"),
+    ),
+    ("setup",): Command(
+        cmd_setup, "변경", "사용할 기본 런처와 등록 설정 저장",
+        "처음 사용할 등록을 선택하거나 등록 경로를 바꿀 때",
+        "런처와 설정 선택 또는 직접 지정 → 확인 → 활성 등록 저장",
+        (), ("setup", "setup --launcher /data/UeDtLauncher --config /data/app.json"),
+        "저장 완료 · <런처 경로> (<설정 경로>)",
+    ),
+    ("enroll-finish",): Command(
+        cmd_enroll_finish, "변경", "서버 승인 뒤 PC 등록 완료",
+        "운영자가 PC 등록 요청을 승인했을 때",
+        "승인 확인 → 등록 설정 생성 → 온라인 점검 → 활성 등록 저장",
+        (), ("enroll-finish",),
+        ("등록 완료 · 온라인 점검 통과 · 이제 'uedt-linux run'으로", "  3D 앱을 실행할 수 있습니다. (같은 줄)"),
+    ),
+    ("enroll-retry",): Command(
+        cmd_enroll_retry, "변경", "등록 거절 뒤 새 PC 이름으로 요청",
+        "운영자가 거절 문구를 전달했을 때",
+        "거절 문구 확인 → 기존 요청 재설정 → 새 공개 요청 생성",
+        ("  --name <이름>  새 PC 이름", "  --rejection <문구>  운영자의 거절 문구"),
+        ("enroll-retry",),
+        ("운영자에게 새 .enroll.json을 전달하고 승인 후",
+         "  'uedt-linux enroll-finish'를 실행하세요. (같은 줄)"),
+    ),
+    ("adopt",): Command(
+        cmd_adopt, "변경", "수동 배포 폴더를 런처에서 사용 (location adopt와 같음)",
+        "수동 배포 폴더의 보관과 새 설치를 준비할 때",
+        "폴더 상태 확인 → 보관 계획 검토 → 빈 폴더에 설치",
+        ("  <절대 경로>  대상 폴더. help도 절대 경로로 지정",) + ADOPT_OPTIONS,
+        ("adopt /data/apps",), ADOPT_RESULT,
+    ),
+    ("uninstall",): Command(
+        cmd_uninstall, "삭제", "제거 계획을 확인한 뒤 런처 제거",
+        "선택한 등록과 런처를 정리할 때",
+        "삭제·보존 목록 확인 → '제거' 또는 확인 값 입력 → 결과 확인",
+        ("  --plan  계획과 확인 값만 표시", "  --confirmation <값>  계획의 확인 값",
+         "  --remove-apps  설치된 3D 앱도 삭제",
+         "  --remove-support-logs  지원 로그도 삭제"),
+        ("uninstall --plan", "uninstall"),
+        ("--plan · 확인 값 · …", "최종 정리 전 · 완료 · 제거 기록 …",
+         "마지막 등록의 원본 명령 · 지움 · <경로> · 마지막 등록 제거 후 짧은 명령 삭제",
+         "다른 등록 유지 · 남김 · <경로> (다른 등록 <개수>개 남음)"),
+    ),
+    ("log", "clean"): Command(
+        cmd_log_clean, "삭제", "오래된 런처 로그 정리",
+        "오래된 런처 로그가 차지한 공간을 줄일 때",
+        "대상과 크기 확인 → 승인 → 로그 정리",
+        ("  --keep <개수>  남길 최신 로그 수. 기본 20개", "  --yes  확인 입력 생략"),
+        ("log clean", "log clean --keep 30"), "OK removed=… freed=… kept=… skipped=… log=…",
+    ),
+}
+FREQUENT_COMMANDS = (("update",), ("status",), ("run",))
 
-기본 명령:
-  uedt-linux update           이전 권한 정리, 런처 업데이트·전환, 온라인 확인
-  uedt-linux status           기본/활성 런처 버전, 등록 설정, 온라인 상태 조회
-  uedt-linux disk status      설치된 3D 앱의 위치, 버전, 용량 조회
-  uedt-linux location [show|set|adopt]  3D 앱 설치 위치 조회·변경·넘겨받기
-  uedt-linux uninstall        제거 계획 확인 후 '제거' 입력으로 런처 제거
-  uedt-linux setup            런처·설정 경로 선택 및 저장
-  uedt-linux log clean        오래된 런처 로그 정리
 
-신규 설치·실행 명령:
-  uedt-linux enroll-finish    서버 승인 후 등록 완료 및 온라인 점검
-  uedt-linux enroll-retry     등록 거절 후 새 PC 이름으로 다시 요청
-  uedt-linux run              3D 앱 설치·업데이트 및 실행
-  uedt-linux adopt <경로>     수동 배포된 3D 앱 넘겨받기
+def help_arguments(argv):
+    name = next((arg for arg in argv if arg not in HELP_FLAGS), "")
+    entries = [entry for key, entry in COMMANDS.items() if key[0] == name]
+    options = (*REGISTRATION_OPTIONS, *(line for entry in entries for line in entry.options)) if entries else ()
+    declarations = [line.strip().split("  ", 1)[0].split(maxsplit=1) for line in options]
+    value_options = {parts[0] for parts in declarations if len(parts) == 2 and parts[0].startswith("--")}
+    scan = argv[:argv.index("--")] if name == "run" and "--" in argv else argv
+    remaining = []
+    requested = False
+    for index, arg in enumerate(scan):
+        previous = scan[index - 1] if index else None
+        if arg in HELP_FLAGS and not (arg == "help" and previous in value_options):
+            requested = True
+        else:
+            remaining.append(arg)
+    return requested, remaining
 
-옵션:
-  --launcher <경로> --config <경로>  특정 등록을 일시 지정
-  uedt-linux help             이 도움말 표시""")
+
+def command_key(argv):
+    if not argv:
+        return ()
+    if argv[0] == "location":
+        _, _, args = parse_common_flags(argv[1:])
+        if not args or args[0] == "show":
+            return ("location",)
+        return ("location", args[0])
+    if any(key[0] == argv[0] and len(key) > 1 for key in COMMANDS):
+        return tuple(argv[:2])
+    return (argv[0],)
+
+
+def cmd_help(key=()):
+    command = COMMANDS.get(key)
+    if command is None:
+        lines = ["uedt-linux · Linux 휴대용 런처 관리",
+                 "자주 쓰는 명령 · " + " / ".join(" ".join(name) for name in FREQUENT_COMMANDS)]
+        for group in ("조회", "변경", "삭제"):
+            lines.extend(("", group))
+            order = dict.fromkeys((*FREQUENT_COMMANDS, *COMMANDS))
+            lines.extend("  {:<16}  {}".format(" ".join(name), COMMANDS[name].summary)
+                         for name in order if COMMANDS[name].group == group and name != ("location", "adopt"))
+        lines.extend(("", HELP_HINT))
+    else:
+        effect = {"조회": "조회만", "변경": "변경함", "삭제": "삭제함"}[command.group]
+        lines = [
+            "uedt-linux " + " ".join(key), "", command.summary,
+            "언제 쓰나요 · " + command.when, "상태 · " + effect,
+            "실행 순서 · " + command.steps, "", "옵션",
+            *REGISTRATION_OPTIONS, *command.options, "", "예시",
+        ]
+        if command.group == "조회":
+            lines.insert(5, "  자동으로 찾은 등록을 저장할 수 있습니다.")
+        lines.extend("  uedt-linux " + example for example in command.examples)
+        results = (command.success,) if isinstance(command.success, str) else command.success
+        lines.extend(("", "정상 결과 · " + results[0]))
+        lines.extend("  " + result for result in results[1:])
+    oprint("\n".join(lines))
     return 0
 
 
+def command_error(key):
+    entered = " ".join(key)
+    children = [" ".join(name) for name in COMMANDS if len(name) > 1 and name[0] == key[0]]
+    if len(key) == 1 and children:
+        eprint("하위 명령을 지정하세요 · {}".format(entered))
+    else:
+        eprint("알 수 없는 명령입니다 · {}".format(entered))
+    suggestions = get_close_matches(entered, children, n=1)
+    if not children:
+        roots = {name[0]: " ".join(name) for name in reversed(list(COMMANDS))}
+        match = get_close_matches(key[0], roots, n=1)
+        suggestions = [roots[match[0]]] if match else []
+    if suggestions or children:
+        eprint("다음 명령을 확인하세요 · uedt-linux {}".format((suggestions or children)[0]))
+    eprint(HELP_HINT)
+    return 2
+
+
 def main(argv):
+    requested, remaining = help_arguments(argv)
+    if not argv or requested:
+        return cmd_help(command_key(remaining))
+
+    key = command_key(argv)
+    command = COMMANDS.get(key)
+    if command is None:
+        return command_error(key)
     if os.geteuid() == 0:
         eprint("비root 등록 사용자 계정으로 실행하세요.")
         return 1
-    if not argv or argv[0] in ("help", "--help", "-h"):
-        return cmd_help()
 
-    cmd = argv[0]
-    rest = argv[1:]
+    # The location handler also accepts the action after common flags.
+    consumed = 1 if command.handler is cmd_location else len(key)
     try:
-        if cmd == "update":
-            return cmd_update(rest)
-        if cmd == "status":
-            return cmd_status(rest)
-        if cmd == "disk" and rest and rest[0] == "status":
-            return cmd_disk_status(rest[1:])
-        if cmd == "location":
-            return cmd_location(rest)
-        if cmd == "adopt":
-            return cmd_adopt(rest)
-        if cmd == "uninstall":
-            return cmd_uninstall(rest)
-        if cmd == "setup":
-            return cmd_setup(rest)
-        if cmd == "log" and rest and rest[0] == "clean":
-            return cmd_log_clean(rest[1:])
-        if cmd == "enroll-finish":
-            return cmd_enroll_finish(rest)
-        if cmd == "enroll-retry":
-            return cmd_enroll_retry(rest)
-        if cmd == "run":
-            return cmd_run(rest)
-        eprint("알 수 없는 명령입니다: {}. 'uedt-linux help'를 확인하세요.".format(" ".join(argv)))
-        return 2
+        return command.handler(argv[consumed:])
     except CliError as exc:
         eprint("FAIL " + exc.text)
         return exc.code

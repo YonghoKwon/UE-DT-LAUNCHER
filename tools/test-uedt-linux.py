@@ -1,20 +1,40 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/uedt-linux (cross-platform syntax + Linux behavior)."""
 
+from ci_text import configure_console
+configure_console()
+
+import argparse
 import ast
+import contextlib
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import platform
 import py_compile
+import runpy
+import shlex
 import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "uedt-linux"
+ROUTES = {
+    "status": ("cmd_status", ()), "disk status": ("cmd_disk_status", ()),
+    "location": ("cmd_location", ()), "location show": ("cmd_location", ("show",)),
+    "location set": ("cmd_location", ("set",)), "location adopt": ("cmd_location", ("adopt",)),
+    "update": ("cmd_update", ()), "run": ("cmd_run", ()), "setup": ("cmd_setup", ()),
+    "enroll-finish": ("cmd_enroll_finish", ()), "enroll-retry": ("cmd_enroll_retry", ()),
+    "adopt": ("cmd_adopt", ()), "uninstall": ("cmd_uninstall", ()), "log clean": ("cmd_log_clean", ()),
+}
 
 
 def test_syntax_and_py36_compat():
@@ -36,12 +56,258 @@ def test_help():
     if platform.system() != "Linux":
         print("SKIP help invocation on non-Linux")
         return
-    res = subprocess.run([sys.executable, str(SCRIPT), "help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    out = res.stdout.decode("utf-8")
-    assert res.returncode == 0, res.stderr.decode("utf-8")
-    for sub in ("update", "status", "disk status", "location", "uninstall", "setup", "log clean", "enroll-finish", "enroll-retry", "run", "adopt"):
-        assert sub in out, f"Missing {sub} in help output"
-    print("PASS help lists all required subcommands")
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    flags = ("help", "--help", "-help", "-h", "-?")
+
+    def invoke(args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_fits(out, max_lines):
+        lines = out.splitlines()
+        assert len(lines) <= max_lines, out
+        for line in lines:
+            width = sum(2 if unicodedata.east_asian_width(char) in "FW" else 1 for char in line)
+            assert width <= 80, (width, line)
+
+    with tempfile.TemporaryDirectory(prefix="uedt-linux-help-") as tmp:
+        home = Path(tmp)
+        marker = home / ".uedt-linux" / "install.json"
+        marker.parent.mkdir(mode=0o700)
+        marker.write_bytes(b'{"legacy":true}\n')
+
+        def snapshot():
+            return {path.relative_to(home): (path.stat().st_mode, path.stat().st_mtime_ns,
+                                            path.read_bytes() if path.is_file() else None)
+                    for path in home.rglob("*")}
+
+        before = snapshot()
+        def forbid_home():
+            raise AssertionError("help or input errors looked up registration files")
+
+        with patch.dict(namespace, {"account_home": forbid_home}), patch(
+                "subprocess.run", side_effect=AssertionError("help launched a process")):
+            for name in ("uninstall", "update"):
+                code, out, err = invoke([name, "--help"])
+                assert code == 0 and not err and "정상 결과" in out, (name, code, out, err)
+
+            commands = namespace["COMMANDS"]
+            expected = ("status", "disk status", "location", "location set", "location adopt",
+                        "update", "run", "setup", "enroll-finish", "enroll-retry", "adopt",
+                        "uninstall", "log clean")
+            assert set(expected) == {" ".join(key) for key in commands}
+            assert {entry.handler for entry in commands.values()} == {
+                value for key, value in namespace.items() if key.startswith("cmd_") and key != "cmd_help"
+            }
+            handler_codes = {entry.handler.__code__ for entry in commands.values()}
+
+            def forbid_dispatch(frame, event, arg):
+                if event == "call" and frame.f_code in handler_codes:
+                    raise AssertionError("help invoked " + frame.f_code.co_name)
+
+            count = 0
+            sys.setprofile(forbid_dispatch)
+            try:
+                for uid in (0, 65534):
+                    with patch("os.geteuid", return_value=uid):
+                        code, general, err = invoke([])
+                        assert code == 0 and not err
+                        assert general.splitlines()[-1] == "명령별 설명: uedt-linux help <명령>"
+                        assert_fits(general, 24)
+                        listed = {line.lstrip().split("  ", 1)[0] for line in general.splitlines()
+                                  if line.startswith("  ")}
+                        assert listed == set(expected) - {"location adopt"}
+                        assert general.splitlines()[1] == "자주 쓰는 명령 · update / status / run"
+                        for flag in flags:
+                            assert invoke([flag]) == (0, general, "")
+                        for name in (*expected, "location show"):
+                            args = name.split()
+                            result = invoke(["help", *args])
+                            assert result[0] == 0 and not result[2], (name, result)
+                            title = "location" if name == "location show" else name
+                            assert result[1].splitlines()[0] == "uedt-linux " + title
+                            assert_fits(result[1], 24)
+                            assert "\n정상 결과 · " in result[1]
+                            for flag in flags:
+                                for pos in range(len(args) + 1):
+                                    assert invoke(args[:pos] + [flag] + args[pos:]) == result
+                                    count += 1
+                            if name == "run":
+                                assert invoke(["run", "--help", "--", "-?"]) == result
+                        assert invoke(["location", "set", "help"]) == invoke(["help", "location", "set"])
+                        for args in (["enroll-retry", "--name", "help", "--rejection", "fixture"],
+                                     ["location", "show", "--output", "help"]):
+                            title = args[:2] if args[0] == "location" else args[:1]
+                            detail = invoke(["help", *title])
+                            for flag in flags:
+                                assert invoke([flag, *args]) == detail
+                                assert invoke([*args, flag]) == detail
+                            option = "--output" if args[0] == "location" else "--name"
+                            for flag in flags[1:]:
+                                modified = args[:]
+                                modified[modified.index(option) + 1] = flag
+                                assert invoke(modified) == detail
+
+                        for args, suggestion in ((["updat"], "update"), (["diks"], "disk status"),
+                                                 (["disk"], "disk status"),
+                                                 (["log"], "log clean"), (["disk", "stats"], "disk status"),
+                                                 (["location", "sett"], "location set")):
+                            code, out, err = invoke(args)
+                            assert code == 2 and not out, (args, code, out, err)
+                            assert "uedt-linux " + suggestion in err and "명령" in err, (args, err)
+            finally:
+                sys.setprofile(None)
+        assert snapshot() == before, "help or input errors changed files"
+
+    with patch("os.geteuid", return_value=65534), patch.dict(namespace, {
+            "resolve_target": lambda launcher, config: (launcher, config)}), patch("subprocess.run") as run:
+        run.return_value.returncode = 0
+        tail = ["--help", "-help", "-h", "-?", "help", "--config", "app-option"]
+        assert invoke(["run", "--launcher", "/launcher", "--config", "/registration", "--", *tail])[0] == 0
+        run.assert_called_once_with(["/launcher", "run", "--config", "/registration", "--", *tail])
+
+    ascii_env = dict(os.environ, PYTHONIOENCODING="ascii")
+    res = subprocess.run([sys.executable, str(SCRIPT), "help"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=ascii_env)
+    assert (res.returncode, res.stdout.decode("utf-8"), res.stderr) == (0, general, b"")
+    res = subprocess.run([sys.executable, str(SCRIPT), "disk"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=ascii_env)
+    assert res.returncode == 2 and not res.stdout
+    assert "하위 명령을 지정하세요" in res.stderr.decode("utf-8")
+    print("PASS help and dispatch agree, {} placements without dispatch or file changes".format(count))
+
+
+def test_routes():
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    commands = namespace["COMMANDS"]
+    observed = []
+    codes = {namespace[name].__code__ for name, _ in ROUTES.values()}
+
+    class Dispatched(BaseException):
+        pass
+
+    def capture(frame, event, _arg):
+        if event == "call" and frame.f_code in codes:
+            observed.append((frame.f_code.co_name, tuple(frame.f_locals["argv"])))
+            raise Dispatched()
+
+    def check(args, expectation):
+        sys.setprofile(capture)
+        try:
+            main(args)
+        except Dispatched:
+            assert observed.pop() == expectation, args
+        else:
+            raise AssertionError("command did not dispatch: " + repr(args))
+        finally:
+            sys.setprofile(None)
+
+    with patch("os.geteuid", return_value=65534):
+        for command, expectation in ROUTES.items():
+            check(command.split(), expectation)
+        for options in (["--name", "help", "--rejection", "fixture"],
+                        ["--rejection", "fixture", "--name", "help"]):
+            check(["enroll-retry", *options], ("cmd_enroll_retry", tuple(options)))
+        for options in (["show", "--output", "help", "--error-details"],
+                        ["--config", "cfg", "--launcher", "launcher", "show", "--output", "help"]):
+            check(["location", *options], ("cmd_location", tuple(options)))
+        status, update = commands[("status",)], commands[("update",)]
+        swapped = {("status",): status._replace(handler=update.handler),
+                   ("update",): update._replace(handler=status.handler)}
+        with patch.dict(commands, swapped):
+            try:
+                check(["status"], ROUTES["status"])
+            except AssertionError:
+                print("PASS route test rejects swapped status/update handlers")
+            else:
+                raise AssertionError("route test accepted swapped handlers")
+
+
+def test_documented_arguments(launcher=None):
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    values = {
+        "--launcher": "/fixture/UeDtLauncher", "--config": "/fixture/app.json",
+        "--output": "result.txt", "--layout": "simple", "--operation-id": "a" * 32,
+        "--resume-id": "b" * 32, "--name": "help", "--rejection": "fixture",
+        "--confirmation": "fixture", "--keep": "30",
+    }
+    forwarded = {"cmd_location", "cmd_adopt", "cmd_run", "cmd_log_clean"}
+
+    class OperationBoundary(BaseException):
+        pass
+
+    def boundary(*_args, **_kwargs):
+        raise OperationBoundary()
+
+    real_run = subprocess.run
+    with tempfile.TemporaryDirectory(prefix="uedt-linux-help-options-") as tmp:
+        fixture = Path(tmp)
+        config = fixture / "launcher.config.json"
+        config.write_bytes(b"{")  # Stop accepted arguments at an unreadable registration.
+        config.chmod(0o600)
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_DATA_HOME=tmp)
+
+        def check_forwarded(argv, args):
+            if launcher is not None:
+                result = real_run([str(launcher), *argv[1:]], cwd=tmp, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                expected = 0 if argv[1] == "log" else 1
+                assert result.returncode == expected, (args, argv, result.stderr)
+            return SimpleNamespace(returncode=0)
+
+        for name, (handler, _) in ROUTES.items():
+            if name == "location show":
+                continue
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                assert main(["help", *name.split()]) == 0
+            document = output.getvalue()
+            options = []
+            option_block = document.split("\n옵션\n", 1)[1].split("\n\n예시\n", 1)[0]
+            for line in option_block.splitlines():
+                syntax = line.strip().split("  ", 1)[0]
+                if not syntax.startswith("--"):
+                    continue
+                option = syntax.split()[0]
+                operands = [values[option]] if " " in syntax else []
+                options.append([option, *operands])
+            examples = [shlex.split(line.strip())[1:] for line in document.splitlines()
+                        if line.startswith("  uedt-linux ")]
+            assert examples, document
+            # All sample UI-only values are validated before the stubbed operation boundary.
+            example = examples[0]
+            if name == "location":
+                example = ["location", "show"]
+            for option in options:
+                examples.append(example + option)
+            with patch("os.geteuid", return_value=65534), patch("sys.stdin.isatty", return_value=True), patch(
+                    "builtins.input", side_effect=lambda prompt: "demo" if "이름" in prompt else "fixture"):
+                for args in examples:
+                    def run(argv, **_kwargs):
+                        return check_forwarded(argv, args)
+
+                    def resolve(*_args, **_kwargs):
+                        if handler in forwarded:
+                            return "/fixture/UeDtLauncher", str(config)
+                        boundary()
+
+                    with patch.dict(namespace, {"resolve_target": resolve, "load_saved_state": boundary,
+                                               "load_enrollment_context": boundary,
+                                               "resolve_active_launcher": lambda base, *_a, **_kw: (base, False),
+                                               "supports_subcommand": lambda *_args: True}), patch(
+                            "subprocess.run", side_effect=run) as process:
+                        try:
+                            code = main(args)
+                        except OperationBoundary:
+                            assert handler not in forwarded, args
+                        else:
+                            assert handler in forwarded and code == 0 and process.called, args
+    print("PASS all Linux help examples and options reached their parser boundaries")
 
 
 def test_linux_behavior():
@@ -183,7 +449,78 @@ def test_linux_behavior():
         print("PASS blockers #1, #2, #3 unit regressions")
 
 
+def test_uninstall_help_matches_last_line():
+    if platform.system() != "Linux" or os.geteuid() == 0:
+        print("SKIP uninstall output fixture on non-Linux or root")
+        return
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    help_output = io.StringIO()
+    with contextlib.redirect_stdout(help_output):
+        assert main(["help", "uninstall"]) == 0
+    help_lines = help_output.getvalue().splitlines()
+    receipt = "완료 · 제거 기록 /fixture/receipt.json"
+
+    def invoke_launcher(args, **_kwargs):
+        assert args[1] == "uninstall", args
+        if "--plan" in args:
+            return SimpleNamespace(returncode=0, stdout="확인 값 · fixture-token\n".encode("utf-8"), stderr=b"")
+        assert args[-2:] == ["--confirmation", "fixture-token"], args
+        print(receipt, file=sys.stderr)
+        return SimpleNamespace(returncode=0)
+
+    for remaining in (0, 1):
+        with tempfile.TemporaryDirectory(prefix="uedt-linux-uninstall-output-") as tmp:
+            home = Path(tmp)
+            wrapper = home / "bin" / "uedt-linux"
+            wrapper.parent.mkdir(mode=0o700)
+            original = SCRIPT.read_bytes()
+            wrapper.write_bytes(original)
+            wrapper.chmod(0o700)
+            installations = []
+            for index in range(remaining + 1):
+                registration = home / str(index)
+                registration.mkdir(mode=0o700)
+                launcher = registration / "UeDtLauncher"
+                config = registration / "launcher.config.json"
+                launcher.touch(mode=0o700)
+                config.write_bytes(b"{}\n")
+                config.chmod(0o600)
+                installations.append({"launcher": str(launcher), "config": str(config)})
+
+            with patch.dict(namespace, {"account_home": lambda: home,
+                                       "discover_candidates": lambda **_kwargs: [],
+                                       "resolve_active_launcher": lambda launcher, *_args, **_kwargs: (launcher, False),
+                                       "supports_subcommand": lambda *_args: True}), patch(
+                    "subprocess.run", side_effect=invoke_launcher), patch("sys.stdin.isatty", return_value=True), patch(
+                    "builtins.input", return_value="제거"):
+                namespace["save_state"](installations, 0, wrapper_sha256=hashlib.sha256(original).hexdigest())
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    assert main(["uninstall"]) == 0
+                lines = output.getvalue().splitlines()
+                assert lines[-2] == receipt, lines
+                if remaining:
+                    assert wrapper.read_bytes() == original
+                    assert namespace["load_saved_state"]()["installations"] == installations[1:]
+                    expected = "남김 · {} (다른 등록 1개 남음)".format(wrapper)
+                else:
+                    assert not wrapper.exists() and not namespace["state_file"]().exists()
+                    expected = "지움 · {} · 마지막 등록 제거 후 짧은 명령 삭제".format(wrapper)
+                assert lines[-1] == expected, lines
+                template = expected.replace(str(wrapper), "<경로>").replace("등록 1개", "등록 <개수>개")
+                assert any(line.endswith(template) for line in help_lines), (template, help_lines)
+                print("PASS uninstall final line: " + lines[-1])
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--launcher", type=Path, help="Published Linux launcher for forwarded options")
+    options = parser.parse_args()
     test_syntax_and_py36_compat()
     test_help()
+    if platform.system() == "Linux":
+        test_routes()
+        test_documented_arguments(options.launcher.resolve() if options.launcher else None)
     test_linux_behavior()
+    test_uninstall_help_matches_last_line()
