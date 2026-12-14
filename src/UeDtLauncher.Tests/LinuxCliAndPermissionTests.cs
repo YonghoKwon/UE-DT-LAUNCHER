@@ -141,6 +141,7 @@ public sealed class LinuxCliAndPermissionTests
                 StateRootDir = stateDir,
                 BackupDir = backupBase,
             };
+            RuntimeTestSupport.Stopped(cfg);
             using var lease = InstallationMutationLease.Acquire(cfg);
             await BackupManager.RestoreUnderLeaseAsync(backupRoot, cfg, lease);
 
