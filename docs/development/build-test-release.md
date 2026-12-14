@@ -1,6 +1,16 @@
-# 빌드·게시·검증
+# 런처 개발·빌드·이관
 
 저장소 루트에서 실행합니다. `global.json`은 .NET SDK `8.0.428`을 정확히 선택합니다. `dotnet --version`으로 확인하고 SDK가 없으면 승인된 원본에서 해당 버전을 준비하세요. Microsoft는 .NET 8 지원을 2026년 11월 10일에 종료했습니다. [Microsoft 지원 정책](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
+
+## 구조와 담당 작업
+
+| 업무 | 실행 위치와 준비물 |
+|---|---|
+| 런처와 Agent 변경 | 개발자 PC, .NET SDK와 승인된 소스. GUI/CLI가 사용하는 Core 계약과 Agent 서비스 경계를 확인합니다. |
+| 서버 변경 | 개발자 PC와 격리 Linux, 릴리스 번들 및 테스트 저장소. DistributionServer가 인증, 접수, 게시와 권한을 관리합니다. |
+| 회사 이관 | 개발자 Windows PC와 지정 WSL. 회사 CI에는 C# 빌드가 없으므로 개발자 PC에서 후보를 만들고 검증합니다. |
+
+[코드 지도와 고정 계약](engineering-contracts.md) · [회사 릴리스 생성과 단일 커밋 이관](company-release.md)
 
 ## 기본 검증
 
@@ -44,7 +54,7 @@ Windows Release 게시본과 로컬 설치기 빌드는 에디션별 portable ZI
 
 ```powershell
 # 이 PC에 맞게 바꿀 값
-$version = '1.2.0'
+$version = '1.2.3'
 $output = '.\artifacts\windows-installer'
 Get-Location
 Get-Item -LiteralPath .\scripts\build-windows-installer.ps1
@@ -67,9 +77,9 @@ $general.portableZip, $developer.portableZip | Get-FileHash -Algorithm SHA256
 | 파일 권위 저장소 경계 | [AuthorityHarness](../../tools/AuthorityHarness/PLATFORM.md)의 플랫폼 suite |
 | Windows 개발 PC 시험 | [Windows Lab](windows-lab.md) |
 | Rocky 서버 합성 시험 | [Docker 재현](../../tools/docker/prod-server/README.md) |
-| 성능 재현 | [계측 절차와 과거 기록](../archive/validation/performance-validation.md) |
+| 성능 재현 | [성능 측정 절차](#성능-측정) |
 
-제품 변경 후 환경·설정·커밋·파일 해시가 고정된 게시본으로 재검증합니다. 시험 경로, 입력, 테스트 수, 실패·미실행과 차단 조건을 기록하세요. 직접 GUI 수용은 [후보별 체크리스트](../archive/validation/gui-acceptance-checklist.md)와 대조합니다. [운영 인수](../operations/operational-acceptance.md)에는 대상 서버와 PC의 실측 결과를 기록합니다.
+제품 변경 후 환경·설정·커밋·파일 해시가 고정된 게시본으로 재검증합니다. 시험 경로, 입력, 테스트 수, 실패·미실행과 차단 조건을 기록하세요. 직접 GUI 수용은 [후보별 체크리스트](../operations/operational-acceptance.md#gui-수용-체크리스트)와 대조합니다. [운영 인수](../operations/operational-acceptance.md)에는 대상 서버와 PC의 실측 결과를 기록합니다.
 
 승격 시험의 명령 실패는 CI 콘솔에서 고정 단계 ID, 하위 프로세스 종료 코드, 실행 대상과 게시 형태, 오류 분류로 확인합니다. 첫 `list`에서 진단 보고서와 대조가 되면 저장소 내부 단계도 고정된 이름으로 표시합니다. 프로세스 시작 실패나 타임아웃은 종료 코드를 `unavailable`로 표시합니다. 원시 stdout/stderr는 시험의 비공개 루트에서 확인합니다. 자격 발급 출력은 파일에 기록하지 않습니다.
 
@@ -90,3 +100,25 @@ Windows PFX 방식은 승인된 서명 전용 Windows 계정의 개인 저장소
 개발자 PC의 비서명 번들·portable ZIP은 [회사 로컬 빌드와 이관](company-release.md)을 따릅니다.
 
 [release workflow](../../.github/workflows/release.yml)는 같은 커밋의 기능 검증과 서명·패키지·SBOM·attestation을 연결합니다. 안정 릴리스는 동일 후보로 증거를 확인합니다. Windows 공식 빌드는 코드서명·타임스탬프·MSI 내장 파일 검증을 요구합니다. Linux는 기본·개발자 RPM의 exact 버전 의존성, 파일 소유권·payload 해시·서명을 확인합니다. 릴리스 파일과 검증 로그는 해당 실행의 정확한 결과 경로로 대조하세요. [설치본·CI 계약](engineering-contracts.md#에디션설치본ci)
+
+## 성능 측정
+
+- 같은 호스트·게시 형식·데이터에서 준비 한 번, 측정 세 번의 중앙값을 기록합니다. 각 실행은 독립 설치·상태 폴더를 사용합니다. OS 캐시 조건과 프록시 지연을 기록합니다.
+- 1,000개 4KiB 파일, 10개 8MiB 파일, 혼합 데이터에서 최초·변경 없음·다음 버전·손상 복구를 따로 측정합니다. 버전 간 재사용 구간은 결정적으로 만듭니다.
+- 런처 시작 비용을 포함한 전체 시간과 단계 시간을 구분합니다. 워커 시간의 합계는 전체 경과 시간과 합치지 않습니다. 네트워크 바이트, 캐시 재사용, 누락과 실패를 기록하고 계측 불가 값은 null로 남깁니다.
+- 서버에서는 직접 API와 nginx, 인증 경로와 동시 수를 구분합니다. 공유 CI 시간을 성능 게이트로 사용하지 않습니다.
+
+### 격리된 재현 명령
+
+Python3.11+와 psutil이 필요합니다. publish 출력 경로는 자신의 빌드에 맞춥니다. output은 존재하지 않는 새 경로만 허용하며 raw 데이터·로그·키·DB는 커밋하지 않습니다.
+
+```text
+python -m unittest discover -s tools -p "test_benchmark*.py"
+python tools/benchmark-launcher-performance.py --launcher publish/client/UeDtLauncher.exe --server publish/server/UeDtLauncher.DistributionServer.exe --output publish/perf-run
+python tools/benchmark-distribution-api.py --server publish/server/UeDtLauncher.DistributionServer.exe --config publish/perf-run/server.json --output publish/perf-api
+python tools/benchmark-intake-performance.py --server publish/server/UeDtLauncher.DistributionServer.exe --launcher publish/client/UeDtLauncher.exe --fixture publish/perf-run/server/incoming/large-1.0.0 --output publish/perf-intake
+```
+
+런처 벤치마크의 `results.json`은 서버가 정상 종료 시 기록한 허용 목록의 계측을 `serverMetrics.gracefulShutdownAggregate`에 담습니다. 이전 완료 보고서에 이 필드가 없으면 재집계 도구는 같은 실행 폴더의 `server.log`를 읽습니다. 종료 계측이 없으면 결과에 null을 기록합니다.
+
+비교용 클라이언트 실행은 `--download-concurrency 1 --hash-concurrency 1 --no-reuse`를 추가합니다. `--corrupt-source-record`는 이 새 테스트 루트의 이전 기록만 null로 바꿔 다운로드 fallback을 확인하는 결함 주입 옵션입니다. 각 실행은 고유한 테스트 서버 루트를 만들고 자신이 시작한 프로세스만 종료합니다. 동일 output으로 재실행하지 않습니다.

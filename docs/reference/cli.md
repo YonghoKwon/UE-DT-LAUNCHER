@@ -1,6 +1,47 @@
-# 명령줄 레퍼런스
+# 명령 참조
 
 게시본의 `--help`와 일치하는 옵션을 사용하세요. 설치·배포 실행 순서는 [역할별 절차](../README.md)에 있습니다. 표의 인수는 이름과 적용 범위를 설명합니다.
+
+## uedt-server
+
+RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에서 실행합니다. 설치 위치는 홈의 `~/bin`입니다. 회사 반영과 복구 순서는 [서버 운영](../operations/server.md#업데이트와-원복)을 참고하세요.
+
+| 명령 | 옵션과 결과 |
+|---|---|
+| `uedt-server check` | `--code` 또는 `--sha256`, `--previous-config`. 사전 검사를 실행합니다. |
+| `uedt-server update` | `check`와 같은 옵션. 계획 승인·키 백업 암호·검증을 대화형으로 처리합니다. |
+| `uedt-server verify` | `--version`으로 반영 기록을 지정할 수 있습니다. |
+| `uedt-server status` | 서버·서비스·두 OS 런처 권장판·등록 PC·용량을 조회합니다. |
+| `uedt-server rollback` | `--version`으로 반영 기록을 지정할 수 있습니다. 확인 문구를 입력하면 복구합니다. |
+| `uedt-server init` | `extract`(기본), `apply`, `verify`. `--code`, `--sha256`, `--version`은 초기 준비 및 대상 선택에 사용합니다. |
+| `uedt-server enroll` | 등록 승인용 서버 콘솔을 엽니다. |
+| `uedt-server app start` | `--project`, `--version`, `--platform`, `--folder`, `--env`, `--channel`. 생략한 대상 값은 화면에서 확인합니다. |
+| `uedt-server app intake`, `app approve`, `app promote`, `app verify`, `app rollback`, `app status` | 현재 앱 접수 세션으로 처리합니다. 동작 생략 시 상태를 조회합니다. |
+| `uedt-server log clean` | `--keep`에 종류당 보관 개수 지정. 기본 20개이며 목록·용량 확인 후 승인합니다. |
+| `uedt-server help` | 전체 도움말을 표시합니다. `--help`로 옵션을 확인합니다. |
+
+확인 코드는 승인 가이드에 적힌 16자리 또는 64자리 16진수입니다. 같은 폴더의 .sha256 파일은 전송이 잘 되었는지 확인하는 용도입니다. `--previous-config`는 승인된 별도 이전 설정을 지정해야 할 때 사용합니다.
+
+## uedt-linux
+
+등록한 비root 계정에서 실행합니다. 공통 `--launcher`와 `--config`로 사용할 등록을 지정할 수 있습니다. [Linux 담당자 안내](../clients/linux.md)
+
+| 명령 | 적용 범위 |
+|---|---|
+| `uedt-linux setup` | 기본 런처·설정 경로를 선택해 저장합니다. 직접 지정 시 `--launcher`, `--config`를 같이 사용합니다. |
+| `uedt-linux enroll-finish` | 서버 승인 뒤 같은 등록을 마치고 온라인 확인을 진행합니다. |
+| `uedt-linux enroll-retry` | `--name`과 `--rejection`으로 서명 거절 결과를 검증하고 새 PC 이름으로 요청합니다. |
+| `uedt-linux update` | 이전 폴더 권한 검사, 런처 업데이트와 전환, 온라인 확인을 수행합니다. |
+| `uedt-linux status` | 기본·활성 버전, 설정과 온라인 연결을 봅니다. |
+| `uedt-linux run` | 설치·갱신과 실행. `--no-launch` 등을 런처의 `run` 명령에 전달합니다. |
+| `uedt-linux disk status` | 설치 앱 위치·버전·용량을 확인합니다. |
+| `uedt-linux location show`, `location set`, `location adopt` | 설치 경로 조회·변경·수동 배포 전환. 인수는 런처의 `install-location`으로 전달합니다. |
+| `uedt-linux adopt` | 절대 경로와 `--layout simple\|versioned`, `--confirm-stopped`, `--apply`. |
+| `uedt-linux uninstall` | `--plan`, `--remove-apps`, `--remove-support-logs`, `--confirmation`. 화면에서 계획 확인 후 '제거'를 입력합니다. |
+| `uedt-linux log clean` | 오래된 로그를 조회하고 승인 후 정리합니다. |
+| `uedt-linux help` | 적용 가능한 주요 명령을 조회합니다. |
+
+런처의 `install-cli [--launcher <기본 런처>] [--config <등록 설정>]`는 `~/bin`에 uedt-linux를 설치합니다. `export PATH="$HOME/bin:$PATH"`로 현재 터미널에 반영합니다. 새 로그인에서도 필요하면 셸 시작 파일에서 같은 값을 설정합니다.
 
 ## 런처와 Agent
 
@@ -24,13 +65,13 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `rollback`, `import-install` | rollback의 `--list`와 `--backup`은 같은 설치의 보관본을 다룹니다. import는 `--destination-root` 미리보기 뒤 `--apply`로 복사합니다. |
 | `service`, `scheduled-check` | portable service는 `--interval` 또는 `--once`, 관리형은 `--once`. scheduled-check는 명시 설정된 조회 전용 한 회차입니다. [운영 모드](../clients/managed.md#서비스-실행과-예약-점검) |
 
-Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`을 사용합니다. 별도 UTF-8 리더에 텍스트 파이프를 연결하면 런처 자식의 환경에 `UE_DT_OUTPUT_ENCODING=utf-8`을 지정합니다. `--error-details`는 정제된 예외 타입 체인을 표시합니다. [파이프와 저장](../clients/windows.md#powershell-출력)
+Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`을 사용합니다. 별도 UTF-8 리더에 텍스트 파이프를 연결하면 런처 자식의 환경에 `UE_DT_OUTPUT_ENCODING=utf-8`을 지정합니다. `--error-details`는 정제된 예외 타입 체인을 표시합니다. [파이프와 저장](../clients/windows-support.md#바로가기-조회와-재생성)
 
-1.1.6 이상의 고정 portable 실행 파일에서 `list`, `status`, `doctor`, `install-location show`를 호출하면 확인된 활성 슬롯에서 같은 인수와 작업 폴더로 실행합니다. 대기 중인 런처의 시험 시작과 적용은 호출하지 않습니다. 활성 슬롯을 확인할 수 없으면 고정 실행 파일이 조회를 처리합니다. `doctor --update-folder`는 항상 호출한 실행 파일이 처리합니다.
+고정 portable 실행 파일에서 `list`, `status`, `doctor`, `install-location show`를 호출하면 확인된 활성 슬롯에서 같은 인수와 작업 폴더로 실행합니다. 대기 중인 런처의 시험 시작과 적용은 호출하지 않습니다. 활성 슬롯을 확인할 수 없으면 고정 실행 파일이 조회를 처리합니다. `doctor --update-folder`는 항상 호출한 실행 파일이 처리합니다.
 
-기존 고정 실행 파일의 버전은 `--version`, 검증 후 선택된 빌드는 `--build-info`로 확인하세요. 구형 고정 실행 파일에서 `status`를 지원하지 않으면 승인된 1.1.6 이상 고정 실행 파일을 준비한 뒤 같은 설정으로 조회하세요. 설치 후 `--active-launcher-path`를 실행하면 활성 슬롯의 위치를 확인할 수 있습니다.
+기존 고정 실행 파일의 버전은 `--version`, 검증 후 선택된 빌드는 `--build-info`로 확인하세요. 구형 고정 실행 파일에서 `status`를 지원하지 않으면 승인된 고정 실행 파일을 준비한 뒤 같은 설정으로 조회하세요. 설치 후 `--active-launcher-path`를 실행하면 활성 슬롯의 위치를 확인할 수 있습니다.
 
-1.1.7부터 설치된 슬롯이나 갱신 이력이 없으면 `--active-launcher-path`는 종료 코드 8과 표준 오류 `launcher-slot-absent`를 반환합니다. 조회나 활성 슬롯 검증에 실패하면 해당 오류를 표시합니다.
+설치된 슬롯이나 갱신 이력이 없으면 `--active-launcher-path`는 종료 코드 8과 표준 오류 `launcher-slot-absent`를 반환합니다. 조회나 활성 슬롯 검증에 실패하면 해당 오류를 표시합니다.
 
 `update-check --expect <버전> --commit <전체 SHA> --config <설정>`은 검증된 활성 portable 실행 파일로 실행합니다. 성공하면 `OK active=… doctor=ok log=…` 한 줄을 출력합니다. 실패하면 종료 코드와 오류 묶음의 조치를 확인하세요. Windows PowerShell 5.1 및 Linux Bash용 확인 명령은 [반영 가이드](../operations/company-update-guide.md#linux와-windows-런처-확인)에 있습니다.
 
@@ -44,11 +85,11 @@ JSON 한 줄에 `rc`, `stage`, `build`, `slot`, `doctor`, `nextAction`, `support
 
 Windows 신규 설치는 반영 가이드 6장에서 승인 ZIP으로 기본 EXE를 배치한 뒤 등록 바로가기를 사용합니다. `update-check`는 같은 배치에 연결된 사용자 등록 설정과 배치 기록의 기본 EXE 경로·버전·커밋·SHA-256을 대조합니다. 온라인 점검까지 성공하면 `rc=0`, `slot=base`, `doctor=ok`를 출력합니다. 일반 텍스트 출력은 `OK base=… doctor=ok log=…`입니다. 배치 기록이 없거나 등록·실행 경로·승인 값이 다르면 `rc=5`, `slot=absent`, `doctor=skipped`를 반환합니다.
 
-Linux의 `update-check --slot-only --expect <버전> --commit <전체 SHA> --config <설정>`은 승인된 활성 슬롯의 로컬 확인에 사용합니다. 성공 출력은 `OK active=… doctor=skipped log=…`입니다. 기존 1.1.5 기본 런처는 활성 경로 조회를 지원하지 않으므로 1.2.0 반영 가이드의 슬롯 확인 블록으로 실행 파일 해시와 경로를 먼저 대조하세요.
+Linux의 `update-check --slot-only --expect <버전> --commit <전체 SHA> --config <설정>`은 승인된 활성 슬롯의 로컬 확인에 사용합니다. 성공 출력은 `OK active=… doctor=skipped log=…`입니다.
 
 `list`, `status`, `install-location show`, `operation status`, `doctor`의 `--output <파일>`은 표준 출력으로 보낼 결과를 UTF-8 파일에 저장하고 저장 위치를 표준 출력에 표시합니다. 읽을 수 있는 설정이 필요합니다. 작업 상태를 파일에 저장할 때는 `--config`를 지정합니다. 설정, 설치, 상태, 자격 증명 폴더 바깥의 기존 폴더에서 새 파일 이름을 사용하세요. 오류 메시지는 표준 오류로 나오고 판정은 종료 코드로 확인합니다.
 
-`doctor --online`의 JSON `launcherUpdate`에는 현재 사용자·부트스트랩 폴더·에디션·설정의 마지막 확인이 들어 있습니다. `checkedUtc`, `result`, `reason`과 해당하는 경우 `httpStatus`를 출력합니다. 이 항목을 보려면 1.1.2 이상 실행 파일을 사용합니다. 시작이 확인된 슬롯의 `doctor`는 같은 부트스트랩 폴더의 기록을 읽습니다. 이 정보는 조회 시점의 별도 연결 진단 결과 및 종료 코드와 독립적입니다. `fallback`은 새 버전 적용 실패 뒤 이전 버전으로 실행 중인 경우, `not-checked`는 기록이 없는 경우, `unavailable`은 기록을 읽지 못한 경우입니다. `--format text`에도 같은 결과가 표시됩니다. [런처 업데이트 문제 해결](../troubleshooting.md#런처-자동-업데이트)
+`doctor --online`의 JSON `launcherUpdate`에는 현재 사용자·부트스트랩 폴더·에디션·설정의 마지막 확인이 들어 있습니다. `checkedUtc`, `result`, `reason`과 해당하는 경우 `httpStatus`를 출력합니다. 시작이 확인된 슬롯의 `doctor`는 같은 부트스트랩 폴더의 기록을 읽습니다. 이 정보는 조회 시점의 별도 연결 진단 결과 및 종료 코드와 독립적입니다. `fallback`은 새 버전 적용 실패 뒤 이전 버전으로 실행 중인 경우, `not-checked`는 기록이 없는 경우, `unavailable`은 기록을 읽지 못한 경우입니다. `--format text`에도 같은 결과가 표시됩니다. [런처 업데이트 문제 해결](../troubleshooting.md#런처-자동-업데이트)
 
 ### 앱 시작 결과
 
@@ -92,7 +133,7 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 |---|---|
 | `sample-config` | `--mode distribution\|managed-client\|legacy-catalog`, `--output`, 기존 파일 교체의 `--force`. managed-client는 `--project-id`와 선택 관련 필드만 생성합니다. [설정 키](configuration.md) |
 | `credential keygen/status/delete/repair-permissions` | `--name`, 생성의 `--key-id`·`--public-out`, 지원 명령의 `--storage managed\|portable`. 권한 복구는 `--dry-run\|--apply`가 필요합니다. |
-| `enroll prepare/finish/reset` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 공개된 요청을 reset하려면 `--profile`·`--session`·`--output` 및 `--rejection <서버 거절 결과>`를 지정합니다. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [등록](../enrollment.md) |
+| `enroll prepare/finish/reset` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 공개된 요청을 reset하려면 `--profile`·`--session`·`--output` 및 `--rejection <서버 거절 결과>`를 지정합니다. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [등록](../operations/server.md#등록-프로필과-pc-관리) |
 | `prepare-package` | `--project-profile`, `--source`, `--version`, 선택 `--output-dir`, `--build shipping\|development`, `--include-debug-symbols`, `--dry-run`. 기본 동작은 확인 입력 없는 로컬 생성입니다. 기존 `--confirm`도 허용합니다. [패키지 준비](../operations/release.md#패키지-준비) |
 | `release-metadata` | 기존 ZIP, `--entry-point`, `--platform`, `--version` 및 프로젝트 선택. `--payload-root`, `--executable-paths`, `--notes` 또는 `--notes-file` 등 메타데이터 옵션을 지원합니다. |
 | `upload init/project-init/check/status` | 프로필 파일은 `--output`. check/status는 SSH 조회입니다. status의 `--wait` 기본 제한 1,800초/간격 5초. 종료 0 성공, 1 조회 실패, 2 입력 오류, 3 검사 실패·거절, 4 제한시간 초과. |
@@ -110,29 +151,33 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 | `release intake-ftp/accept`, 콘솔 12 | 직접 명령은 `--source`, `--ftp-upload-id`, `--incoming-name` 또는 충돌 없는 `--upload-id`를 사용합니다. 파일 요약 뒤 `y`로 게시합니다. 게시만 할 때 `--no-promote`, 승격에는 `--reason`과 별도 확인이 필요합니다. 콘솔 12는 요약 뒤 `y` 한 번으로 게시·승격 또는 게시만 진행합니다. [반입](../operations/release.md#기본-ftp-반입과-게시) |
 | `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |
 | 콘솔 16 현재 상태 | 메인 메뉴에서도 Enter로 선택합니다. 트랙을 선택해 권장판·직전 권장판·버전별 승격 상태와 최근 작업을 조회합니다. |
-| `overview`, 콘솔 18 | 기본은 프로젝트·키·등록 PC·접수 상태를 텍스트로 조회합니다. 폴더별 용량은 `--section disk`로 조회합니다. `--section projects\|keys\|clients\|releases`, `--format text\|json`, `--output <새 파일>`을 지원합니다. [서버 한눈에 보기](../operations/maintenance.md#서버-한눈에-보기) |
+| `overview`, 콘솔 18 | 기본은 프로젝트·키·등록 PC·접수 상태를 텍스트로 조회합니다. 폴더별 용량은 `--section disk`로 조회합니다. `--section projects\|keys\|clients\|releases`, `--format text\|json`, `--output <새 파일>`을 지원합니다. [서버 한눈에 보기](../operations/server.md#반영-뒤-빠른-확인) |
 | `overview --rollout-check` | `--expect <버전> --active <실제 게시 링크> --config <서버 JSON>`으로 실행 서비스와 활성 게시본, 서버와 양 OS 권장 버전, 등록 권한·자격을 확인합니다. 기본 대상은 폐기되지 않은 전체 등록이며 `--clients <ID 목록>`으로 범위를 지정할 수 있습니다. 결과 한 줄과 로그 경로를 표시합니다. |
 | `enrollment-profile`, 콘솔 19 | `--project-id <ID> --output <새 company-enrollment.json> --config <server.json>`. 콘솔 20은 대기 요청, 21은 이름 확인입니다. [등록 관리](../operations/server.md#등록-프로필과-pc-관리) |
-| `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 기본 런처 트랙 제외는 `--no-launcher-track`, 별도 업로드는 `--allow-upload`. [PC 등록](../enrollment.md) |
+| `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 기본 런처 트랙 제외는 `--no-launcher-track`, 별도 업로드는 `--allow-upload`. [PC 등록](../operations/server.md#등록-프로필과-pc-관리) |
 | `client list`, `client stale`, `client set-address`, 콘솔 13 | 목록 기본값은 등록 상태·런처 권한·마지막 접속·런처 버전 표입니다. `--details`는 키·주소·권한 상세, `--json`은 자동화용입니다. stale은 미접속·관측 없음·같은 단일 IP 등록을 관리자 검토 후보로 표시합니다. 주소 변경은 `--client`와 `--address`를 사용합니다. |
-| `client add-launcher-track`, 콘솔 17 | `--dry-run`으로 미리보기, 대화형 명령에서 `y`로 적용. [기존 PC](../enrollment.md#기존-pc에-런처-트랙-추가) |
+| `client add-launcher-track`, 콘솔 17 | `--dry-run`으로 미리보기, 대화형 명령에서 `y`로 적용. [기존 PC](../operations/server.md#등록-프로필과-pc-관리) |
 | `client-key`, `client-upload`, 토큰 명령 | 키 add/list/revoke, upload list/grant/revoke. grant·revoke는 `--client`와 `--dry-run\|--confirm <fingerprint>`. 키·토큰 발급의 `--expires-at`는 UTC/오프셋 형식. [인증 경계](security.md) |
 | `usage`, `retention`, 콘솔 7·10 | 용량만 조회하는 `--capacity-only`, 실패 작업/임시 processing의 `plan`과 별도 `apply --plan --confirm`. |
-| `release prune/delete/purge`, `retention-policy`, 콘솔 9·11 | 릴리스 계획은 `--dry-run` 또는 `--plan`. 적용은 검토한 `--plan`, `--apply --confirm`. 정책의 `--confirm <preview confirmation>`은 설정만 저장합니다. [정비](../operations/maintenance.md) |
-| `backup`, `restore` | backup plan/create/verify, restore plan/stage/activate. activate는 `--target`·`--confirm`, 최신 생존 원본을 대조합니다. [백업과 복원](../operations/maintenance.md#오프라인-백업과-복원) |
-| `project-info show/set/unset/rollback`, 콘솔 15 | `--project`, set의 `--display-name`, `--hero`, `--thumbnail`, unset의 `--field`. [프로젝트 표시](../operations/project-appearance.md) |
+| `release prune/delete/purge`, `retention-policy`, 콘솔 9·11 | 릴리스 계획은 `--dry-run` 또는 `--plan`. 적용은 검토한 `--plan`, `--apply --confirm`. 정책의 `--confirm <preview confirmation>`은 설정만 저장합니다. [정비](../operations/server.md) |
+| `backup`, `restore` | backup plan/create/verify, restore plan/stage/activate. activate는 `--target`·`--confirm`, 최신 생존 원본을 대조합니다. [백업과 복원](../operations/server.md#오프라인-백업과-복원) |
+| `project-info show/set/unset/rollback`, 콘솔 15 | `--project`, set의 `--display-name`, `--hero`, `--thumbnail`, unset의 `--field`. [프로젝트 표시](../operations/server.md#프로젝트-이름과-이미지) |
 
 ## 운영 도구
 
 - 검증된 서버 번들의 `tools/uedt-check-env`는 번들 폴더의 Bash에서 `source ./tools/uedt-check-env && :`로 실행합니다. 서버 값과 경로를 점검하고 성공 시 `SITE_HEAD`를 설정합니다. 실패하면 오류 묶음을 표시하며 다음 명령에서 `$?`로 종료 코드를 읽을 수 있습니다. `PC_IDS`는 선택 값입니다.
 - 서버와 런처의 `log clean --config <설정>`은 대상 폴더·건수·용량을 표시합니다. 터미널에서 `y`를 입력하면 삭제하며, 무인 실행에는 `--yes`를 지정합니다. `--keep <개수>` 기본값은 20입니다. 결과 줄의 `removed`, `freed`, `kept`, `skipped`로 처리 내역을 확인하세요.
-- 서버 반영은 기존 점검 기록의 보존을 안내하는 `~/bin/uedt-clean-logs` 호환 명령을 설치합니다. [서버 점검 로그](../operations/maintenance.md#서버-점검-로그)
-- Windows ZIP의 `prepare-launcher-folder.ps1`은 `-LauncherFolder <절대 경로> -RunAsAccount <계정>`을 사용합니다. 관리자 PowerShell 5.1의 [보호 작업 폴더 절차](../clients/windows.md#서버형-pc에서-관리자-조치)에서 검증된 ZIP의 스크립트를 실행합니다.
+- 서버 반영은 기존 점검 기록의 보존을 안내하는 `~/bin/uedt-clean-logs` 호환 명령을 설치합니다. [서버 점검 로그](../operations/server.md#반영-뒤-빠른-확인)
+- Windows ZIP의 `prepare-launcher-folder.ps1`은 `-LauncherFolder <절대 경로> -RunAsAccount <계정>`을 사용합니다. 관리자 PowerShell 5.1의 [보호 작업 폴더 절차](../clients/windows-support.md#공용-위치-준비)에서 검증된 ZIP의 스크립트를 실행합니다.
 
 - [회사 한 줄 반영](../operations/company-update-guide.md#서버-한-줄-반영)은 비root 운영 계정에서 시작합니다. 도구는 `release accept --source … --no-promote --expected-release … --approved-sidecar …`에 승인한 런처 ID와 메타데이터 SHA-256을 전달합니다. `--check-published`는 같은 자료가 게시됐으면 성공, 아직 게시되지 않았으면 종료 코드 3, 다른 자료가 같은 ID에 게시됐으면 오류를 반환합니다.
 - 자동 반영은 `client add-launcher-track --plan-json`의 미리보기 fingerprint를 같은 실행의 승인 후 `--confirm`에 전달합니다. 대상이나 권한이 달라지면 다시 미리 봅니다. 서버 선택과 원복에는 `dt-setup.sh --site-previous`와 `--site-candidate`에 기록된 두 게시본 경로를 전달합니다.
 - `prepare-server-bundle.sh <버전> <승인된 SHA-256>`는 운영 계정의 `~/uedt-upload`에서 번들을 읽고 해시를 확인한 뒤 `~/uedt-bundle/release-<버전>`에 압축을 풉니다. 기존 폴더가 있으면 멈춥니다. [서버 운영](../operations/server.md#번들-설치와-nginx-전환)
-- `dt-setup.sh`의 `check/install/admin-request/verify/update/rollback`은 비root 운영자 세션에서 사용합니다. `--config` 생략 시 번들의 `dt-setup.conf`를 사용합니다. 키 백업의 `--output`, verify/restore의 `--backup`, 복구 적용의 `--confirm`을 구분합니다. [서버 운영](../operations/server.md) · [서명키](../operations/maintenance.md#배포-서명키)
+- `dt-setup.sh`의 `check/install/admin-request/verify/update/rollback`은 비root 운영자 세션에서 사용합니다. `--config` 생략 시 번들의 `dt-setup.conf`를 사용합니다. 키 백업의 `--output`, verify/restore의 `--backup`, 복구 적용의 `--confirm`을 구분합니다. [서버 운영](../operations/server.md) · [서명키](../operations/server.md#배포-서명키)
 - `install-linux-portable.py`는 `--archive`·`--sha256`을 요구합니다. `--install-dir`을 생략하면 `$HOME/uedt-launcher`에 설치합니다. `--config`와 `--enrollment-profile`을 지원하며 `--fix-permissions`와 `--allow-shared-dir`는 서로 배타적입니다. [설치 순서](../clients/linux.md)
 - `run-linux-portable.sh <런처 경로> [인수...]`와 설치기의 `--run <런처 경로> [인수...]`는 같은 실행 경로를 사용합니다. 유효한 슬롯 밖 `TMPDIR`는 검사한 실제 절대 경로로 전달합니다. 값이 비었거나 실제 경로가 슬롯 내부일 때 `/tmp`의 실제 경로를 사용합니다. [Linux 시작 예시](../clients/linux.md#설치와-실행)
-- 정적 Manifest/Catalog 호환 명령은 현재 통합 서버의 운영 접수와 별도입니다. [이전 게시 도구 기록](../archive/release-publish-scripts.md)
+- 정적 Manifest/Catalog 호환 명령은 현재 통합 서버의 운영 접수와 별도입니다. [이전 게시 도구 기록](../README.md)
+
+### Windows 폴더 배치 도구
+
+scripts/prepare-launcher-folder.ps1에 `-Start`를 주면 배치 후 런처를 시작합니다. 실제 실행 계정의 일반 PowerShell에서 사용합니다. 승격한 PowerShell에서는 `-Start`를 생략한 뒤 일반 계정에서 직접 엽니다. [공용 폴더 준비](../clients/windows-support.md#공용-위치-준비)

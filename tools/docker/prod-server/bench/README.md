@@ -10,7 +10,7 @@ uses the existing staged m7at10 Windows package through a read-only mount.
 $bench = 'tools/docker/prod-server/bench'
 $id = 'd02d' + [Guid]::NewGuid().ToString('N').Substring(0,12)
 $args02d = @('--run-id', $id, '--work', $privateRoot, '--evidence', $evidence,
-             '--ue', 'C:\Unreal Projects\m7at10_dt\Windows')
+             '--ue', 'C:\UE-Test\Demo\Windows')
 python -B "$bench/matrix.py" prepare @args02d
 python -B "$bench/matrix.py" measure @args02d
 python -B "$bench/summarize.py" $evidence $summary

@@ -141,7 +141,6 @@ v1을 승격한 뒤 6절의 첫 설치·실행을 끝냅니다. 그 다음 이 �
 
 아래는 합성 시험 화면이며 캡처 파일 도입 커밋은 `f55f31c`입니다.
 
-![합성 프로그램의 권장 버전 변경 안내와 실행 버튼](../images/windows-test-server/recommendation-change.png)
 
 이전 Windows 개발 PC 시험에서는 실제 Unreal 패키지(압축 해제 약 1.72 GB)를 다른 PC 두 대에서 설치·실행했습니다. 이 절에서는 PC마다 설치·실행 여부와 확인한 버전을 기록하세요. 대상 운영 서버의 인수 기준은 [운영 인수](../operations/operational-acceptance.md)에 있습니다.
 
@@ -170,7 +169,7 @@ v1을 승격한 뒤 6절의 첫 설치·실행을 끝냅니다. 그 다음 이 �
 
 ### Windows 고성능 클라이언트
 
-`WindowsClient`의 순서는 [대상 PC 확인](#6-대상-pc에서-확인하고-정리)을 따릅니다. 개발자에게 승인된 개발 트랙은 별도 PC ID와 키로 등록하고 [exact 확인](../clients/developer.md#정확한-버전-검증)을 추가합니다.
+`WindowsClient`의 순서는 [대상 PC 확인](#6-대상-pc에서-확인하고-정리)을 따릅니다. 개발자에게 승인된 개발 트랙은 별도 PC ID와 키로 등록하고 [exact 확인](../operations/release.md#정확한-버전-검증)을 추가합니다.
 
 ### Linux 스트리밍 서버
 

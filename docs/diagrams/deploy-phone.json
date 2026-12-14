@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "3D 앱 배포",
+    "output": "deploy-phone.html",
+    "animation": "none",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "locale": "ko",
+    "feedback_links": false,
+    "translations": {
+      "viewer.owner.lens": "유형 비교",
+      "viewer.owner.focus": "요소 선택",
+      "viewer.export.reachRequired": "그림을 저장하려면 먼저 관련 연결을 확인하세요.",
+      "viewer.export.direction.upstream": "이 요소로 들어오는 연결",
+      "viewer.export.error.reachState": "관련 연결을 저장하지 못했습니다.",
+      "viewer.guide.inspecting": "구성 요소 확인 중",
+      "viewer.guide.route.hint": "두 요소가 어떻게 연결되는지 확인합니다.",
+      "viewer.guide.map.hint": "전체 그림과 현재 위치를 봅니다.",
+      "viewer.guide.lens": "요소 유형 비교",
+      "viewer.guide.fact.node.one": "구성 요소 {count}개",
+      "viewer.guide.fact.node.other": "구성 요소 {count}개",
+      "viewer.passport.eyebrow": "선택한 요소",
+      "viewer.passport.reach": "관련 연결",
+      "viewer.passport.reach.trace": "관련 연결 보기",
+      "viewer.passport.upstream": "들어오는 연결",
+      "viewer.passport.upstream.trace": "이 요소로 들어오는 연결 보기",
+      "viewer.passport.close": "요소 설명 닫기",
+      "viewer.passport.reach.upstream.one": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.upstream.other": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.noUpstream": "들어오는 요소가 없습니다",
+      "viewer.route.pickTwo": "그림에서 요소 두 개를 선택하세요",
+      "viewer.route.pickOne": "그림에서 요소 하나를 선택하세요",
+      "viewer.route.distinct": "경로를 보려면 서로 다른 요소 두 개를 선택하세요.",
+      "viewer.lens.eyebrow": "요소 유형 비교",
+      "viewer.lens.close": "유형 비교 닫기",
+      "viewer.lens.instruction": "요소의 유형을 두 개까지 골라 관련 연결을 확인합니다.",
+      "viewer.lens.kinds": "요소 유형",
+      "viewer.lens.copy": "유형 비교 링크 복사"
+    },
+    "viewBox": [
+      400,
+      930
+    ],
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "담당자 작업"
+        },
+        "backend": {
+          "label": "서버 처리"
+        },
+        "security": {
+          "label": "확인과 승인"
+        },
+        "database": {
+          "label": "보관한 상태"
+        },
+        "external": {
+          "label": "등록 PC·복구"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "grid"
+  },
+  "components": [
+    {
+      "id": "prepare",
+      "type": "frontend",
+      "label": "ZIP 준비",
+      "sublabel": "release.json",
+      "size": [
+        226,
+        64
+      ],
+      "pos": [
+        77,
+        62
+      ]
+    },
+    {
+      "id": "upload",
+      "type": "frontend",
+      "label": "FTP 전송",
+      "sublabel": "두 파일 완료",
+      "size": [
+        226,
+        64
+      ],
+      "pos": [
+        77,
+        180
+      ]
+    },
+    {
+      "id": "inspect",
+      "type": "backend",
+      "label": "접수 검사",
+      "sublabel": "해시와 내용 확인",
+      "size": [
+        226,
+        64
+      ],
+      "pos": [
+        77,
+        298
+      ]
+    },
+    {
+      "id": "publish",
+      "type": "security",
+      "label": "게시 승인",
+      "sublabel": "버전 공개",
+      "size": [
+        226,
+        64
+      ],
+      "pos": [
+        77,
+        416
+      ]
+    },
+    {
+      "id": "exercise",
+      "type": "external",
+      "label": "개발 검증",
+      "sublabel": "지정 버전 실행",
+      "size": [
+        226,
+        64
+      ],
+      "pos": [
+        77,
+        534
+      ]
+    },
+    {
+      "id": "promote",
+      "type": "security",
+      "label": "권장판 지정",
+      "sublabel": "운영자 승인",
+      "size": [
+        226,
+        64
+      ],
+      "pos": [
+        77,
+        652
+      ]
+    },
+    {
+      "id": "install",
+      "type": "frontend",
+      "label": "사용자 설치",
+      "sublabel": "PC 권한 확인",
+      "size": [
+        226,
+        64
+      ],
+      "pos": [
+        77,
+        770
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "prepare",
+      "to": "upload",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "upload",
+      "to": "inspect",
+      "variant": "dashed",
+      "label": "전송 완료",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "inspect",
+      "to": "publish",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "publish",
+      "to": "exercise",
+      "variant": "default",
+      "label": "개발 채널",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "exercise",
+      "to": "promote",
+      "variant": "dashed",
+      "label": "확인 결과",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "promote",
+      "to": "install",
+      "variant": "security",
+      "label": "서명된 목록",
+      "fromSide": "bottom",
+      "toSide": "top"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "읽는 법",
+      "items": [
+        "게시 승인은 버전을 공개합니다. 권장판 지정은 검증 이후의 별도 승인입니다."
+      ]
+    }
+  ]
+}

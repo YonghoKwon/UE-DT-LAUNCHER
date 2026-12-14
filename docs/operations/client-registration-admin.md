@@ -35,14 +35,3 @@
 | `client-upload revoke --client <등록 ID> --dry-run` | 업로드 권한 변경과 미리보기 지문을 확인합니다. 승인 시 같은 대상에 `--confirm <지문>`을 사용하고 `client-upload list`로 확인합니다. |
 
 각 명령은 `"$server"`에 넘기고 끝에 `--config "$config"`를 붙입니다.
-
-## 1.1.4에서 단일 폐기 오류 확인
-
-1. `client list`와 `overview --section clients`로 정확한 ID를 확인합니다. 서버 JSON과 다른 운영자의 진행 중인 PC 변경을 확인한 뒤 아래 미리보기를 실행합니다.
-
-   ```bash
-   "$server" client revoke --client demo-old-a --dry-run --config "$config"
-   ```
-
-2. 예외 형식은 stderr에 기본으로 표시됩니다. 1.1.4의 이 하위 명령은 `--error-details`를 옵션 오류로 처리합니다. 업데이트 보안 검증이라는 메시지가 나오면 등록 ID, 서버 JSON, 접근 정책과 진행 중인 변경부터 확인합니다.
-3. 미리보기가 성공하고 대상·권한·사용 여부가 확인된 경우 같은 1.1.4에서 `"$server" client revoke --client demo-old-a --confirm --config "$config"`를 한 번 실행합니다. 실패 시 종료 코드, 오류 분류, 예외 형식, 지원 ID를 남깁니다. 진행 중이라면 원래 승인과 명령을 확인하고 동일 작업일 때만 이어갑니다. 저장소 HEAD, 정책 저널과 서명 검증 설정은 직접 수정하지 않습니다.

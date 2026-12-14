@@ -19,3 +19,5 @@
 | 수동 GUI·성능·회귀 재현 | `benchmark*`, `test*benchmark*`, `gui-*`, `resume-gui-fixture.py`, `prepare-performance-windows-gui.py`, `summarize-performance-comparison.py` | 경로·측정 시점·고정 후보를 정한 승인된 합성 시험 | 수동 측정. 일부 요약·fixture 순수 계약은 build에서 검사 |
 
 회사 이관 목록에는 릴리스 빌드 입력, 시험 진입점과 import 의존성, 패키징 계약 및 문서가 참조하는 워크플로를 포함합니다. 수동 Rocky 성능 실험 경로 `tools/docker/prod-server/bench/`는 [단일 커밋 이관의 추적 파일 제외 목록](../docs/development/company-release.md#이력-없는-단일-커밋으로-이관)을 따릅니다. 원시 로그·시험 키·실제 UE 원본은 비공개 보관하고, 추적 파일은 이관본에서 호출·참조 경로와 기본 검증을 확인합니다.
+
+Rocky 8.4 실습의 [서버 부하 재현](docker/prod-server/bench/README.md)과 [등록 코호트 시험](docker/prod-server/enroll/README.md)은 각각 독립 시험입니다.

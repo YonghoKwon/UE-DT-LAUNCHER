@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "런처 자체 업데이트",
+    "output": "launcher-update-phone.html",
+    "animation": "none",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "locale": "ko",
+    "feedback_links": false,
+    "translations": {
+      "viewer.owner.lens": "유형 비교",
+      "viewer.owner.focus": "요소 선택",
+      "viewer.export.reachRequired": "그림을 저장하려면 먼저 관련 연결을 확인하세요.",
+      "viewer.export.direction.upstream": "이 요소로 들어오는 연결",
+      "viewer.export.error.reachState": "관련 연결을 저장하지 못했습니다.",
+      "viewer.guide.inspecting": "구성 요소 확인 중",
+      "viewer.guide.route.hint": "두 요소가 어떻게 연결되는지 확인합니다.",
+      "viewer.guide.map.hint": "전체 그림과 현재 위치를 봅니다.",
+      "viewer.guide.lens": "요소 유형 비교",
+      "viewer.guide.fact.node.one": "구성 요소 {count}개",
+      "viewer.guide.fact.node.other": "구성 요소 {count}개",
+      "viewer.passport.eyebrow": "선택한 요소",
+      "viewer.passport.reach": "관련 연결",
+      "viewer.passport.reach.trace": "관련 연결 보기",
+      "viewer.passport.upstream": "들어오는 연결",
+      "viewer.passport.upstream.trace": "이 요소로 들어오는 연결 보기",
+      "viewer.passport.close": "요소 설명 닫기",
+      "viewer.passport.reach.upstream.one": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.upstream.other": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.noUpstream": "들어오는 요소가 없습니다",
+      "viewer.route.pickTwo": "그림에서 요소 두 개를 선택하세요",
+      "viewer.route.pickOne": "그림에서 요소 하나를 선택하세요",
+      "viewer.route.distinct": "경로를 보려면 서로 다른 요소 두 개를 선택하세요.",
+      "viewer.lens.eyebrow": "요소 유형 비교",
+      "viewer.lens.close": "유형 비교 닫기",
+      "viewer.lens.instruction": "요소의 유형을 두 개까지 골라 관련 연결을 확인합니다.",
+      "viewer.lens.kinds": "요소 유형",
+      "viewer.lens.copy": "유형 비교 링크 복사"
+    },
+    "viewBox": [
+      400,
+      812
+    ],
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "현재 사용"
+        },
+        "backend": {
+          "label": "검증·전환"
+        },
+        "database": {
+          "label": "다음 시작 대기"
+        },
+        "security": {
+          "label": "정상 여부 확인"
+        },
+        "external": {
+          "label": "직전판 복귀"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "grid"
+  },
+  "components": [
+    {
+      "id": "current",
+      "type": "frontend",
+      "label": "현재 런처 사용",
+      "sublabel": "등록 PC",
+      "size": [
+        154,
+        64
+      ],
+      "pos": [
+        31,
+        62
+      ]
+    },
+    {
+      "id": "verified",
+      "type": "backend",
+      "label": "후보 파일 확인",
+      "sublabel": "서명·해시 대조",
+      "size": [
+        154,
+        64
+      ],
+      "pos": [
+        31,
+        180
+      ]
+    },
+    {
+      "id": "ready",
+      "type": "database",
+      "label": "별도 슬롯에 준비",
+      "sublabel": "다음 시작 대기",
+      "size": [
+        154,
+        64
+      ],
+      "pos": [
+        31,
+        298
+      ]
+    },
+    {
+      "id": "probe",
+      "type": "security",
+      "label": "후보 시작 확인",
+      "sublabel": "정상 여부 확인",
+      "size": [
+        154,
+        64
+      ],
+      "pos": [
+        31,
+        416
+      ]
+    },
+    {
+      "id": "new",
+      "type": "backend",
+      "label": "후보를 활성판으로",
+      "sublabel": "업데이트 완료",
+      "size": [
+        154,
+        64
+      ],
+      "pos": [
+        31,
+        534
+      ]
+    },
+    {
+      "id": "prior",
+      "type": "external",
+      "label": "이전 정상판으로",
+      "sublabel": "실패한 후보 제외",
+      "size": [
+        154,
+        64
+      ],
+      "pos": [
+        219,
+        534
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "current",
+      "to": "verified",
+      "variant": "default",
+      "label": "새 권장판",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "verified",
+      "to": "ready",
+      "variant": "default",
+      "label": "검증 완료",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "ready",
+      "to": "probe",
+      "variant": "default",
+      "label": "런처 재시작",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "probe",
+      "to": "new",
+      "variant": "default",
+      "label": "정상",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "probe",
+      "to": "prior",
+      "variant": "security",
+      "label": "시작 실패",
+      "fromSide": "right",
+      "toSide": "top",
+      "route": "orthogonal-h",
+      "via": [
+        [
+          296,
+          448
+        ]
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "되돌아갈 위치",
+      "items": [
+        "시작을 확인할 때까지 직전 정상 런처를 보관합니다. UE 앱 버전은 별도로 관리합니다."
+      ]
+    }
+  ]
+}

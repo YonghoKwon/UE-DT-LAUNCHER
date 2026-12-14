@@ -1,197 +1,111 @@
-# Linux 사용자 소유 런처
+# Linux PC에서 DT Launcher 사용
 
-> **이 PC에 맞게 바꿀 값**
->
-> 승인 Release의 `launcher-linux-x64.zip`과 `launcher-linux-x64.zip.sha256`, 사용자 실행 폴더, PC 설정과 등록 프로필의 절대 경로를 준비합니다. ZIP에는 `launcher-linux-x64.tar.gz`와 설치기가 들어 있습니다. ZIP의 외부 해시와 내부 `launcher-linux-x64.tar.gz.sha256`를 확인한 뒤 내부 tar.gz를 설치기에 전달합니다. 아래 예시의 홈 경로는 사용자에게 쓰기·실행이 허용된 로컬 디스크 경로로 바꿀 수 있습니다.
+직접 관리하는 Linux x86-64 PC 또는 스트리밍 서버에서 portable 런처를 설치하고 운영할 때 사용합니다. 필요한 환경은 glibc 2.28 이상, Python 3, `readelf`, 로컬 실행 가능 디스크입니다. [RPM과 Agent](managed.md)는 관리자 안내를 사용합니다.
 
-로그인할 계정의 터미널에서 `id -un`, `pwd`, `printf '%s\n' "$HOME"`, `command -v UeDtLauncher`로 사용자와 현재 런처 위치를 확인합니다. 선택한 설치 위치 또는 기존 상위 경로는 `findmnt --target <경로>`와 `df -h <경로>`로 마운트와 여유 공간을 확인합니다.
-
-아래 값은 로그인한 같은 터미널에서 먼저 준비합니다. 런처 설치는 보통 2~5분이며, DT 앱은 파일 수와 전송량에 따라 더 오래 걸립니다. 진행률과 로그가 갱신되는 동안 기다립니다.
-
-```bash
-archive=./launcher-linux-x64.tar.gz
-installer=./install-linux-portable.py
-install_dir="$HOME/uedt/launcher"
-launcher="$install_dir/UeDtLauncher"
-config="$HOME/uedt/pc/launcher.config.json"
-profile="$install_dir/company-enrollment.json"
-destination="$HOME/uedt/apps-new"
-runner="$(pwd)/run-linux-portable.sh"
-_uedt_error_python="$(pwd)/operator_error.py"
-{ if [[ -r ./operator-error.sh ]]; then
-    if source ./operator-error.sh; then
-      uedt() { sh "$runner" "$launcher" "$@"; }
-    else
-      (exit $?)
-    fi
-  else
-    share=$(mktemp -- /tmp/uedt-missing.XXXXXXXX.share.log 2>/dev/null) || share=-
-    if [[ $share != - ]]; then printf '%s\n' '원인: 도우미 파일 없음' >"$share"; fi
-    printf '%s\n' '===== 오류 =====' '단계: linux-values   종료 코드: 127' '원인: 도우미 파일 없음' "로그: $share" "경로: $(pwd)/operator-error.sh" '===== 끝 =====' >&2
-    (exit 127)
-  fi; } && :
-```
-
-실행 스크립트는 런처가 시작되기 전에 `TMPDIR`를 확인합니다. 링크를 따라간 실제 경로가 쓰기 가능한 슬롯 밖 디렉터리면 해당 절대 경로를 전달합니다. 값이 비었거나 활성·대기·시작 확인 슬롯 안이면 `/tmp`의 실제 경로를 사용합니다. 입력한 폴더를 사용할 수 없다는 안내가 나오면 쓰기 가능한 경로를 지정하세요. 스크립트와 Python 3 설치기는 같은 폴더에 둡니다.
+| 준비할 값 | 확인 방법 |
+|---|---|
+| 실행 계정과 홈 | `id -un`, `printf '%s\n' "$HOME"`. 다른 계정이면 `su - uedt-client`에서 예시 이름을 실제 계정으로 바꿉니다. |
+| 승인 설치 파일과 프로필 | 배포 담당자가 준 `launcher-linux-x64.zip`, 대응 SHA-256, `company-enrollment.json`, 최초 등록 PC 이름 |
+| 설치·설정 경로 | 아래 예시의 홈 경로를 사용하거나 기존 경로를 운영자에게 확인합니다. `findmnt --target`과 `df -h`로 상위 경로의 마운트·여유 공간을 확인합니다. |
+| 기존 런처와 짧은 명령 | `command -v uedt-linux`, `uedt-linux status`. 여러 등록이 있으면 `uedt-linux setup`으로 선택합니다. |
 
 ## 설치와 실행
 
-**Linux 사용자 / x86-64 PC 터미널**. 새 PC는 배포본과 함께 제공되는 반영 가이드 4장의 설치 및 등록 명령을 사용하세요. 공개 요청을 운영자에게 전달하고 승인 뒤 같은 명령을 실행하면 기존 세션으로 등록을 완료하고 온라인 점검을 합니다. SSH 재접속 후에도 처음 입력한 경로와 PC 이름을 사용합니다.
+**Linux PC · 실제 실행 계정**에서 아래 순서로 진행합니다.
 
-수동 설치에서는 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`, `run-linux-portable.sh`, `operator-error.sh`, `operator_error.py`를 같은 폴더에 준비합니다. 설치기는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. `--install-dir`을 생략하면 홈의 `$HOME/uedt-launcher`에 설치합니다. 등록 사용자가 설치 위치를 소유하고 쓸 수 있는지 확인하세요.
+1. 승인된 회사 자산과 등록 프로필을 같은 담당자에게 받습니다. 전달받은 해시로 외부 ZIP을 `sha256sum`으로 확인합니다.
+2. [회사 반영 가이드](../operations/company-update-guide.md)의 Linux 최초 설치를 실행합니다. 설치기는 ZIP 안의 tar.gz와 승인 해시를 확인합니다. 설치 폴더를 준비하고 공개 등록 요청 파일과 `~/bin/uedt-linux`를 생성합니다.
+3. 표시된 `.enroll.json`만 배포 서버 운영자에게 전달합니다. 개인키와 세션 파일은 이 PC에 둡니다.
+4. 승인 통보를 받고 설치 안내에서 지정한 계정과 설정으로 등록을 완료합니다. 설치기가 짧은 명령을 준비했다면 다음 두 줄을 씁니다.
 
-신규 등록은 서버에서 받은 `company-enrollment.json`을 실행 파일 옆에 둡니다. 새 PC나 새 설정으로 다시 등록하는 경우에는 [PC 등록](../enrollment.md#완전히-새로-등록하는-경우)의 이름과 요청 절차를 사용합니다. 상단 값 블록을 실행한 동일 Bash에서 다음 한 줄로 승인 해시를 입력합니다.
+~~~bash
+export PATH="$HOME/bin:$PATH"
+uedt-linux enroll-finish
+~~~
 
-```bash
-{ read -r -p '승인된 내부 tar.gz의 SHA-256: ' sha || { rc=$?; uedt_error install "$rc" - '입력이 끝났습니다.'; (exit "$rc"); }; } && :
-```
+`등록 완료 · 온라인 점검 통과`가 표시되면 실행합니다.
 
-```bash
-uedt_python install "$installer" --archive "$archive" --sha256 "$sha" \
-  --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile" && :
-```
+~~~bash
+uedt-linux run
+~~~
 
-스크립트는 승인된 해시, 아카이브 구조·ELF·기동과 지정 설정을 확인하고 런처를 준비합니다. 등록 전이면 표시된 `enroll prepare`와 `enroll finish`를 순서대로 사용하세요. [PC 등록](../enrollment.md#portable-등록)에서 실제 적용·완료 순서를 설명합니다. 이미 등록된 PC는 기존 설정을 지정하고 등록 프로필 인수를 생략할 수 있습니다. 쓰기 권한 문제는 사용자 전용 경로에서 해결하세요. 옵션 `--fix-permissions`는 지원 범위 내에서 설치 폴더 권한을 줄이고, `--allow-shared-dir`는 승인된 공유 폴더를 유지하는 별도 선택입니다. 해시·의존성·소유권 검사가 실패하면 같은 입력을 덮어쓰기 전에 원인을 확인합니다.
+`run`은 필요한 앱을 설치·업데이트한 다음 실행까지 진행합니다. 앱 파일만 준비하려면 `uedt-linux run --no-launch`를 실행하세요. 파일 전송 뒤에는 검증과 적용 단계가 이어집니다. 프로그램을 실행하기 전에 운영자가 권장판을 지정하고 PC에 해당 트랙을 부여했는지 확인합니다. [권한과 연결 문제](../troubleshooting.md)
 
-```bash
-uedt run --config "$config" && :
-```
+### 짧은 명령 설치와 PATH
 
-`✅ 런처 준비` 또는 `❌ 설치 실패`를 실행 결과와 로그 경로로 기록합니다. 서명된 Catalog와 권장 버전을 조회한 뒤 설치를 준비하고 프로그램을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. CLI 진행에 파일 수·바이트, 검증 준비·적용, 429 대기가 표시됩니다. 429의 남은 시간은 마지막 이벤트 기준입니다. 계속된 429, 권장 버전 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.
+승인 설치 도구가 명령을 준비하지 못한 경우 실제 기본 런처와 등록 설정 경로를 아래 값에 넣습니다. 등록 대기 중에는 최초 설치 때 지정한 예정 설정 경로를 사용합니다.
+
+~~~bash
+launcher="$HOME/uedt-launcher/UeDtLauncher"
+config="$HOME/uedt/pc/launcher.config.json"
+"$launcher" install-cli --launcher "$launcher" --config "$config"
+export PATH="$HOME/bin:$PATH"
+command -v uedt-linux
+~~~
+
+새 로그인에서도 명령을 쓰려면 터미널이 읽는 계정 시작 파일에 위 `export` 줄을 추가합니다. PATH를 바꾸지 않는 경우 `"$HOME/bin/uedt-linux" help`처럼 직접 호출합니다. 오래된 기본 런처가 `install-cli`를 모르면 먼저 [런처 최초 갱신](#런처-업데이트)을 확인합니다.
+
+### 등록 거절 뒤 재시도
+
+승인 대기라면 같은 요청으로 `uedt-linux enroll-finish`를 다시 실행합니다. 운영자가 이름 충돌 등으로 요청을 거절했다면 **해당 요청에 대한 서명된 거절 결과**와 새 PC 이름을 받습니다. `uedt-linux enroll-retry --name` 뒤에 새 이름을, `--rejection` 뒤에 받은 거절 문구 전체를 작은따옴표로 묶어 전달합니다. 출력된 새 공개 파일을 보내고 승인 뒤 `uedt-linux enroll-finish`를 실행합니다. 이미 승인했거나 거절 결과가 다른 요청이면 기존 요청을 유지하고 운영자에게 확인합니다.
 
 ## 허용 배포와 설치 상태 조회
 
-**Linux 사용자 / 등록한 PC의 터미널**에서 실행합니다. Portable은 등록에 사용한 설정, 관리형은 관리자가 배포한 선택 전용 화면 설정을 지정합니다.
+~~~bash
+uedt-linux status
+uedt-linux disk status
+uedt-linux location show
+~~~
 
-```bash
-pwd
-command -v UeDtLauncher || true
-ls -l -- "$launcher" "$config"
-uedt list --config "$config"
-uedt status --config "$config"
-uedt status --config "$config" --format json
-```
-
-`list`는 이 OS에서 받을 수 있는 프로그램을 트랙별로 표시합니다. `status`는 설정 파일의 프로젝트·환경·채널 및 버전 정책을 사용합니다. 권장 버전과 정확한 설치 확인 대상을 구분하고, 가능한 경우 같은 트랙의 이전 설치 기록도 표시합니다. **권장 버전 미지정**이면 목록과 관리자 승인 상태를 확인하세요. **확인하지 못했습니다**가 나오면 연결·권한 또는 설정을 점검합니다. 두 명령은 조회만 수행합니다. 파일 설치나 실행은 상태 출력의 다음 명령을 직접 입력할 때 시작됩니다. [반환 형식과 종료 코드](../reference/cli.md#클라이언트-조회)
+`status`는 기본·활성 런처와 온라인 점검 결과, `disk status`는 설치된 앱의 확인된 경로와 용량을 표시합니다. 트랙별 허용 목록이 필요하면 현재 설정으로 `UeDtLauncher list --config`를 사용합니다. 결과에서 권장판이 미지정이면 서버 운영자에게 확인합니다.
 
 ## 설치 위치 변경
 
-**Linux portable 사용자 / 실행하는 서버의 터미널**에서 기존 런처 설정과 쓰기 가능한 로컬 설치 폴더를 지정합니다.
+같은 실행 계정에서 앱과 스트리밍 서비스를 먼저 정상 종료합니다. 새 설치 경로는 로컬 디스크의 접근 가능한 폴더로 준비합니다.
 
-```bash
-pwd
-command -v UeDtLauncher || true
-ls -l -- "$launcher" "$config"
+~~~bash
+destination="$HOME/uedt/apps-new"
 mkdir -p -- "$destination"
-uedt install-location show --config "$config"
-uedt install-location set "$destination" --config "$config" --layout versioned
-```
+uedt-linux location show
+uedt-linux location set "$destination" --layout short
+~~~
 
-신규 portable 등록 기본은 **짧은 폴더**입니다. `install-location set "$destination" --config "$config" --layout short`로 지정할 수 있습니다. 기존 설치는 기존 위치를 사용합니다. 다른 트랙의 빈 예약이나 실제 설치와 겹치면 표시된 트랙과 보호 경로를 확인해 독립된 위치를 선택합니다. 첫 설치 전에는 경로 길이·쓰기·여유 공간 검사를 통과하면 기본 위치를 저장합니다. `show`는 기본 경로와 설정에 있는 정확한 버전의 경로 또는 트랙별 위치 변경을 보여 줍니다. 배포 서버 등록 설정에서 버전별 경로를 명시하려면 `--layout versioned`를 사용하세요. 설정에 심볼릭 링크를 사용한다면 `show`와 `set`에도 `run`에서 쓰는 것과 같은 `--config` 경로를 지정하세요. 상대 경로가 같은 위치로 해석됩니다.
-
-이미 설치됐다면 프로그램을 정상 종료하고, 진행 중이거나 복구가 필요한 작업을 먼저 정리합니다. 같은 설정에서 옮길 배포가 선택됐는지 확인한 뒤 다음 명령을 사용하세요.
-
-```bash
-uedt install-location set "$destination" --config "$config" --move-installed
-uedt install-location show --config "$config"
-```
-
-현재 사용 권한이 있는 서명 배포를 새 위치에 재설치해 검증한 뒤 전환합니다. 기존 설치 파일과 사용자 데이터는 보관합니다. 전환 전에 중단되면 기존 위치를 사용할 수 있습니다. 동일한 설정·배포·대상 폴더로 같은 명령을 다시 실행하면 확인된 준비 기록을 재사용합니다. 관리형 경로는 업데이트 서비스에서 관리합니다.
-
-### 단순 폴더 설치
-
-**등록한 Linux portable 사용자 / 실행하는 서버의 터미널**에서 위 절차의 실제 런처 경로와 설정을 확인하고 비어 있는 로컬 폴더를 지정합니다. Windows와 Linux의 설정은 플랫폼별로 저장합니다.
-
-```bash
-ls -l -- "$launcher" "$config"
-mkdir -p -- "$destination"
-uedt install-location set "$destination" --layout simple --config "$config"
-uedt install-location show --config "$config"
-```
-
-같은 Bash에서 아래 설치 명령만 실행합니다. 별도 파일 목록과 승인 질문은 터미널에 표시됩니다. 보관할 파일을 확인하고 계속할 때만 `y`를 입력합니다.
-
-```bash
-uedt run --config "$config" --no-launch
-```
-
-파일을 옆 준비 폴더에서 검증한 뒤 선택 폴더로 전환합니다. 출력된 별도 파일 목록은 대화형 터미널에서 확인합니다. 실행 중에는 교체가 차단됩니다. 중단된 교체는 다음 설치에서 먼저 복구합니다. 승인된 이전 배포를 `rollback --list`로 확인합니다. 직전 배포를 복원하려면 아래 한 줄만 실행합니다. 별도 파일이 표시되면 목록을 확인하고 승인합니다.
-
-```bash
-uedt rollback --backup previous --config "$config"
-```
-
-이후 `install-location show`와 실제 실행 대상 버전을 확인하세요.
+`short`는 트랙별 짧은 경로이고 신규 portable의 기본입니다. `versioned`는 버전을 경로에 포함하고 `simple`은 스트리밍 스크립트가 가리킬 고정 경로입니다. 설치한 앱을 옮기려면 승인된 새 경로로 `uedt-linux location set "$destination" --move-installed`를 실행합니다. 같은 배포를 새 위치에서 확인한 뒤 전환하고 원래 파일과 데이터는 보존합니다. 적용 후 `uedt-linux location show`에서 실제 경로를 확인하고 실행 스크립트가 그 경로를 사용하는지 대조합니다. 오류면 표시된 복구 기록을 보존하고 같은 대상과 설정으로 재시도합니다.
 
 ### 수동 배포 폴더를 런처 관리로 전환
 
-배포 서버에 등록한 Linux portable 런처의 실행 계정으로 진행합니다. 앱과 스트리밍을 정상 종료하세요. 터미널의 작업 폴더는 전환 대상 밖에 둡니다.
+실행 중인 앱과 스트리밍을 종료합니다. 폴더 밖에서 실제 경로로 계획을 확인합니다.
 
-```bash
+~~~bash
 destination='/srv/demo/app'
-uedt install-location adopt "$destination" --config "$config" --layout simple --confirm-stopped
-```
+uedt-linux adopt "$destination" --layout simple --confirm-stopped
+~~~
 
-`simple`은 스트리밍 스크립트가 쓰는 고정 경로에 설치합니다. 무인 서비스에는 `versioned`를 선택하고 스크립트나 서비스에서 최종 설치 경로를 확인하세요. `versioned`는 대상 아래에 프로젝트·환경·채널·버전·플랫폼 경로를 만듭니다. 대상의 상위 폴더는 미리 준비하고 실행 계정에 쓰기 권한을 부여하세요.
-
-수동 파일이 있으면 표시된 `mv` 한 줄로 원래 폴더를 별도 이름에 보관하세요. 경로만 표시되면 링크·마운트·보호 경로나 작업 잔여물을 확인해 직접 보관하세요. 현재 관리 설치가 표시되면 `doctor --verify-install`로 점검합니다.
-
-```bash
-uedt install-location adopt "$destination" --config "$config" --layout simple --confirm-stopped --apply
-```
-
-`--confirm-stopped`는 호스트에서 스트리밍 서비스나 실행 스크립트가 종료된 것을 운영자가 확인했다는 뜻입니다. 런처는 실행 계정이 읽을 수 있는 프로세스를 점검하며, 앱이 보이면 이 옵션을 붙여도 보류합니다. 숨겨진 프로세스와 다른 PID 네임스페이스의 실행 여부는 호스트에서 확인하세요.
-
-런처는 대상이 비어 있는지 다시 확인하고, 설정 교체 전후에 설치 경로와 서버가 서명한 배포의 전체 파일을 대조합니다. 교체 후 검증에 실패하면 원래 설정으로 되돌리고 `FAIL`을 출력합니다. 되돌림도 실패하면 표시된 작업 파일을 보존하고 설정을 확인하세요. `OK`에는 설치 경로, 버전, 보존된 작업 폴더가 표시됩니다. 설치가 중단되면 대상과 그 옆에 표시된 작업 경로를 살펴보고 대상이 비어 있을 때 같은 명령을 다시 실행합니다.
-
-설정 교체 뒤 검증을 마치기 전에 런처가 종료되면, 다음에 같은 설정을 읽는 명령에서 원래 설정을 복구합니다. `RECOVERED`와 함께 표시되는 로그 경로에서 복구 기록을 확인하세요. 설정을 다른 작업이 변경해 자동 복구를 완료할 수 없으면 보호된 전환 기록과 원래 설정을 보관하고 경로를 표시합니다.
-
-같은 계정의 조회는 공유 잠금으로 함께 진행할 수 있습니다. 다른 작업이 설정 전환 또는 복구 중이면 조회는 최대 10초 동안 다시 시도합니다. 대기 시간 초과가 표시되면 그 작업이 끝난 뒤 다시 조회하세요.
-
-완료된 전환 저널을 다른 계정에서 읽을 수 없으면 전환한 등록 계정으로 점검하세요. 정리 직전 같은 계정의 다른 작업이 폴더 이름을 교체하면 마지막 확인과 정리 사이에 드물게 실패할 수 있습니다. 전환 저널을 보관하고, 설치 문제가 계속되면 사용자 파일을 보관한 뒤 해당 설치 폴더를 직접 지우고 다시 설치하세요.
-
-```bash
-uedt install-location show --config "$config"
-uedt doctor --verify-install --config "$config"
-```
-
-`doctor --verify-install`은 서버에 연결해 해당 트랙의 실제 설치 버전과 서명, 설치 표식, 파일을 검사합니다. `FAIL`이면 표시된 버전과 문제 파일을 확인하세요. 스트리밍 스크립트가 `show`의 설치 경로를 사용하는지 확인하고 앱을 실행합니다.
-
-## 명령 도움말과 오류 확인
-
-로그인한 런처 사용자로 활성 실행 파일의 `log clean --config <설정 경로>`를 실행합니다. 폴더, 파일 수와 용량을 확인한 뒤 `y`를 입력합니다. 정리 대상은 기본 로그 폴더 바로 아래의 런처 회전 로그와 crash 파일입니다. 설정과 등록 프로필이 가리키는 파일, 사용 중인 로그, 최근 20개 및 하위 폴더의 기록은 보존합니다. 설정을 읽을 수 없거나 보호 위치와 겹치면 보존 이유가 표시됩니다.
-
-승인 portable ZIP의 `uedt-clean-logs`도 같은 명령을 실행합니다. 첫 인수는 활성 런처의 절대 경로입니다. 실패하면 오류 묶음을 복사해 전달하세요.
-
-**Linux 사용자 / 터미널**에서 설치된 런처 경로로 명령과 옵션을 확인합니다.
-
-```bash
-uedt --help && :
-uedt run --help && :
-uedt doctor --help && :
-uedt doctor --config "$config" --format text && :
-```
-
-`--help`는 설치·실행, 점검·복구, 패키지·배포, 고급 명령 순으로 표시합니다. `run --help`와 `doctor --help`에서는 해당 명령의 사용법과 예시를 먼저 확인합니다.
-
-미등록 명령의 안내는 표준 오류에 한 줄로 표시되고 종료 코드는 1입니다. 작업 오류의 원인, 다음 조치, 지원 ID도 표준 오류에서 확인합니다. 명령에서 요구하는 옵션을 빠뜨렸거나 옵션의 값이 없으면 `--help`에서 해당 입력을 확인하세요. 진단 결과를 스크립트에서 읽을 때는 `doctor --config "$config" --format json`으로 표준 출력의 JSON을 읽습니다. 진단 결과가 조치를 요구하면 JSON을 출력하고 종료 코드 1을 반환합니다.
-
-Portable을 터미널에서 실행하면 다운로드 백분율은 해당 파일의 합계 바이트를 기준으로 표시됩니다. 캐시에서 이어받거나 이전 설치에서 재사용한 바이트도 진행률에 포함됩니다. 속도는 실제 네트워크 전송량으로 계산하고, 남은 시간은 전송 표본이 쌓인 뒤 표시합니다. 다운로드가 100%에 도달한 뒤에도 검증과 설치 적용이 이어질 수 있습니다. 검증 실패로 파일을 다시 받으면 진행률은 다시 받은 양을 표시합니다. 파일로 출력을 보낼 때에는 줄 단위로 기록하며, 관리형 `run`은 업데이트 서비스의 단계 메시지를 출력합니다.
+사용자 파일이 있으면 표시된 경로를 검토하고 수동으로 별도 위치에 보관합니다. 대상이 비어 있고 프로세스 중단을 확인한 뒤 같은 명령에 `--apply`를 추가합니다. `OK`의 설치 경로·버전을 대조합니다. `FAIL` 또는 `RECOVERED`면 표시된 작업 저널과 원래 설정을 보존하고 `uedt-linux location show`로 현재 경로부터 확인합니다.
 
 ## 런처 업데이트
 
-등록 계정으로 로그인한 뒤 생성 가이드 3장의 값 세팅 블록과 괄호로 묶인 업데이트 블록을 순서대로 실행합니다. 두 번째 실행은 첫 실행이 성공했을 때 진행합니다. 기본 런처의 `--active-launcher-path --config`가 확인한 실행 파일에서 `update-check`를 호출합니다. [운영 반영 순서](../operations/company-update-guide.md#linux와-windows-런처-확인)
+1. 1.2.0 이상에서 1.2.3으로 바로 갱신할 수 있습니다. 아직 짧은 명령이 없으면 [회사 반영 가이드](../operations/company-update-guide.md)의 최초 한 번만 쓰는 Linux 시작 절차를 사용합니다. 준비 폴더가 그룹 쓰기 가능 모드 `0775`이면 기존 런처가 거부할 수 있습니다. `stat -c '%a %U %n' -- "$HOME/uedt-launcher/staging"`처럼 오류에 나온 경로의 모드와 소유자를 먼저 확인하고, 가이드의 권한 오류용 블록을 사용합니다.
+2. 짧은 명령이 있으면 등록 계정에서 `uedt-linux update`를 실행합니다. 검증 및 시작 확인 뒤 `uedt-linux status`로 활성 버전과 온라인 결과를 확인합니다.
+3. 시작 확인 실패 시 직전 정상 슬롯을 확인합니다. 같은 설정에서 연결·디스크·경로를 확인한 뒤 업데이트를 다시 실행합니다. **처음 런처 파일**과 **활성 슬롯 파일**을 구분하세요. 최초 복구가 필요하면 운영자에게 승인된 설치 자산과 방법을 요청합니다.
 
-성공하면 `OK active=… doctor=ok log=…`가 나옵니다. 실패하면 오류 묶음과 표시된 전달용 로그를 전달하세요. 그룹 또는 다른 사용자가 쓸 수 있는 상위 폴더는 root 소유의 sticky 공유 조상을 제외하면 차단합니다. 자신의 폴더는 안내된 권한 수정 명령을 실행하고, 다른 소유자의 폴더는 관리자에게 안내를 전달하세요.
+<picture>
+  <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="../diagrams/launcher-update-phone-dark.png">
+  <source media="(max-width: 560px)" srcset="../diagrams/launcher-update-phone.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../diagrams/launcher-update-dark.png">
+  <img width="900" src="../diagrams/launcher-update-light.png" alt="새 런처는 별도 슬롯에서 시작 확인을 거쳐 활성화되고 실패하면 직전 정상판으로 돌아갑니다.">
+</picture>
 
-같은 사용자·경로에서 `run`을 정상 완료하면, 권한 있는 PC는 새 런처를 검증해 준비하고 다음 시작에서 확인 후 적용합니다. 터미널의 표준 오류에 준비 완료와 적용 결과가 나타납니다. 확인에 실패하면 같은 설정으로 `uedt doctor --online --config "$config" --format text`를 실행해 마지막 확인 시각과 이유를 확인하세요.
+[자세히 보기 · HTML 내려받아 열기](../diagrams/launcher-update.html)
 
-다운로드가 끊기면 다음 `run`에서 검증 가능한 위치부터 이어받습니다. 저장 공간 부족이 표시되면 런처가 있는 볼륨의 여유 공간을 확보한 뒤 같은 명령을 실행하세요.
+## 제거와 로그 정리
 
-운영자가 최초 한 번 교체를 지정했거나 설치기를 다시 실행할 경우 승인된 새 해시를 사용하고 기존 설정 경로를 지정하세요. 이전 작업이 끝났는지 확인합니다. 실패 시 설치기가 기존 실행 파일을 보존하거나 직전 파일을 복구하며, 자체 업데이트 시작 확인 실패 시 직전 정상판을 사용합니다. 현재 빌드를 확인하세요.
+실행 중인 앱과 런처를 정상 종료합니다. 다음 명령은 지울 경로와 남길 항목만 표시합니다.
 
-```bash
-uedt --build-info
-```
+~~~bash
+uedt-linux uninstall --plan
+~~~
 
-RPM 및 OS 서비스로 운영하는 PC는 [관리형](managed.md) 절차를 사용합니다.
+같은 실행 계정에서 `uedt-linux uninstall`을 실행하고 계획을 확인한 뒤 **제거**를 입력합니다. 3D 앱과 지원·진단 로그는 기본으로 남습니다. 함께 지우려면 `--remove-apps`와 `--remove-support-logs`를 각각 계획과 적용에 추가합니다. 도구가 만든 것으로 확인할 수 없는 파일은 보존합니다. 마지막 등록을 제거하면 원본이 확인된 짧은 명령과 자체 설정도 정리합니다. 다른 등록과 서버의 PC 등록 정책은 유지됩니다. 일부만 제거됐으면 출력의 남은 경로와 사유를 저장하고 같은 계정으로 계획을 다시 확인합니다.
+
+`uedt-linux log clean`은 오래된 회전 로그와 crash 로그를 확인 후 정리합니다. 등록·설정 파일, 최근 로그와 사용 중인 로그는 보존합니다. [전체 명령과 옵션](../reference/cli.md#uedt-linux)

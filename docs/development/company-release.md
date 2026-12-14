@@ -4,7 +4,7 @@
 >
 > 승인된 원본 SHA와 소스 폴더, 대상 버전과 확인한 직전 서버 버전, 승인된 SDK·NuGet 원본·CA, WSL 배포판, 새 출력과 전송 확인 폴더, 새 이관 폴더를 확인합니다. Windows 저장소 루트에서 `git rev-parse --show-toplevel`, `git status --short`, `Get-PSDrive -PSProvider FileSystem`, `wsl.exe --list --verbose`로 현재 위치와 개발 환경을 찾습니다.
 
-회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 아래 개발자 PC에서 수행합니다. 승인된 `main` SHA를 사용하고 로그와 산출물 SHA-256을 비공개 승인 기록에 남기세요. 1.1.7 배포 유형은 company-pilot Pre-release이며 첫 정식 릴리스는 1.2.0입니다.
+회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 아래 개발자 PC에서 수행합니다. 승인된 `main` SHA를 사용하고 로그와 산출물 SHA-256을 비공개 승인 기록에 남기세요.
 
 ## Windows 개발자 PC에서 릴리스 만들기
 
@@ -32,11 +32,11 @@
 . {
     # 이 PC에 맞게 바꿀 값
     $approvedCommit = '<승인된-전체-SHA>'
-    $version = '1.2.1'
+    $version = '1.2.3'
     $previousServerVersion = '1.2.0'
-    $tag = 'v1.2.1'
-    $checkout = 'D:\DT\source-1.2.1-candidate-01'
-    $candidate = 'D:\Private\release-1.2.1-candidate-01'
+    $tag = 'v1.2.3'
+    $checkout = 'D:\DT\source-1.2.3-candidate-01'
+    $candidate = 'D:\Private\release-1.2.3-candidate-01'
     $wslDistribution = 'Ubuntu'
     $company = @{
         SiteValuesPath = 'D:\Private\site-values.json'
@@ -109,7 +109,7 @@
 
 빌드 담당자는 저장소 밖의 비공개 JSON 파일에 장비별 값을 기록합니다. Windows 각 PC의 `launcher`와 `config`에 등록 바로가기의 기본 EXE와 설정 JSON 절대 경로를 지정합니다. `version`, 서버 번들의 `sha256`, PC의 `commit`은 빌드가 채웁니다. 직접 지정한 경우 이번 산출물과 일치해야 합니다. 비밀번호와 등록 키는 기존 보호 저장소에서 관리하세요. `server.previousConfig`를 비우면 서버는 현재 활성 게시본과 일치하는 직전 설정을 찾습니다. 후보가 여러 개이거나 하나도 없으면 단계 로그를 확인하고 정확한 값을 지정하세요. Windows `account`를 생략하거나 비우면 현재 로그인 계정을 사용하며 지정한 설정의 소유자를 확인합니다.
 
-`-PreviousServerVersion`은 공개 가이드의 승인된 업그레이드 시작 버전입니다. 1.2.1의 기본값은 1.2.0입니다. 회사본도 조립하려면 운영자가 대상 서버의 활성 게시본에서 `--build-info`로 확인한 숫자 버전을 `-CompanyPreviousServerVersion`으로 전달하세요. 이 값은 `site-values.json`의 `server.previousVersion`과 일치해야 합니다. 여러 서버의 현재 버전이 다르면 서버별 값을 확인하고 회사본을 각각 조립하세요. 불일치하면 출력 확정 전에 조립이 중단됩니다. 가이드 1장 3단계 preflight가 반영 직전의 실제 활성 버전을 다시 대조합니다. 새 서버 설치는 가이드 2장을 사용합니다.
+`-PreviousServerVersion`은 공개 가이드의 승인된 업그레이드 시작 버전입니다. 기존 서버 상태를 사전에 고정하고 싶으면 지정합니다. 일반 반영은 실행 중 서버 버전을 자동으로 확인합니다. 대상에 확인한 이전 버전 힌트를 넣으려면 운영자가 대상 서버의 활성 게시본에서 `--build-info`로 확인한 숫자 버전을 `-CompanyPreviousServerVersion`으로 전달하세요. 이 값은 `site-values.json`의 `server.previousVersion`과 일치해야 합니다. 여러 서버의 현재 버전이 다르면 서버별 값을 확인하고 회사본을 각각 조립하세요. 불일치하면 출력 확정 전에 조립이 중단됩니다. 버전 힌트가 없어도 서버 도구는 반영 전 활성 게시본을 찾습니다. 새 서버는 회사 가이드의 최초 설치를 사용합니다.
 
 ```json
 {
@@ -117,13 +117,13 @@
   "server": {
     "account": "svc-prod",
     "previousVersion": "1.2.0",
-    "previousConfig": "/home/svc-prod/approved/previous/company-dt-setup.conf",
-    "archive": "/home/svc-prod/approved/ue-dt-server-rhel84.tar.gz"
+    "previousConfig": "/srv/demo/server/previous/company-dt-setup.conf",
+    "archive": "/srv/demo/server/ue-dt-server-rhel84.tar.gz"
   },
   "linux": {
     "account": "svc-test",
-    "launcher": "/home/svc-test/DT/UeDtLauncher",
-    "config": "/home/svc-test/DT/launcher.config.json"
+    "launcher": "/srv/demo/client/UeDtLauncher",
+    "config": "/srv/demo/client/launcher.config.json"
   },
   "windows": {
     "account": "DEMO\\dt-user",
@@ -136,7 +136,7 @@
     "config": "C:\\DT\\PC2\\launcher.config.json"
   },
   "transfer": {
-    "serverInbox": "/dt/store/ftp-inbox/<package>",
+    "serverInbox": "/srv/demo/transfer",
     "windowsPc1Zip": "D:\\Transfer\\launcher-win-x64.zip",
     "windowsPc2Zip": "E:\\Transfer\\launcher-win-x64.zip",
     "linuxStreamingPath": "/srv/uedt-streaming",
@@ -231,14 +231,14 @@ Invoke-CompanyReleaseStage Latest
 
 ```bash
 # 이 PC에 맞게 바꿀 값
-received=/mnt/d/DT/received-1.2.1
+received=/mnt/d/DT/received-1.2.3
 
 cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 ```
 
 모든 항목이 `OK`를 반환해야 합니다. 누락·불일치가 있으면 반입을 중단하고 승인된 원본에서 다시 복사합니다. 서버 갱신과 실제 MSI/RPM 수명주기 검증은 승인된 대상에서 진행합니다. [서버 갱신과 원복](../operations/server.md), [운영 인수](../operations/operational-acceptance.md)
 
-회사용 Linux ZIP은 검증한 전송본을 새 staging 폴더에 풀고 내부 tar.gz와 설치기, 내부 해시를 대조합니다. [서버 설치](../operations/server.md), [Windows 파일 배치](../clients/windows.md#시작과-바로가기), [Linux portable 설치](../clients/linux.md#설치와-실행), [PC 등록](../enrollment.md)을 순서대로 적용합니다.
+회사용 Linux ZIP은 검증한 전송본을 새 staging 폴더에 풀고 내부 tar.gz와 설치기, 내부 해시를 대조합니다. [서버 설치](../operations/server.md), [Windows 파일 배치](../clients/windows.md#시작과-바로가기), [Linux portable 설치](../clients/linux.md#설치와-실행), [PC 등록](../operations/server.md#등록-프로필과-pc-관리)을 순서대로 적용합니다.
 
 ## 이력 없는 단일 커밋으로 이관
 

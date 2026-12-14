@@ -1,12 +1,21 @@
 # 문서 안내
 
-| 내 역할 | 시작 | 운영·문제 해결 |
-|---|---|---|
-| Windows 사용자 | [Windows 런처](clients/windows.md) · [PC 등록](enrollment.md) | [문제 해결](troubleshooting.md) |
-| Linux 사용자·PC 관리자 | [Linux portable](clients/linux.md) · [관리형 설치](clients/managed.md) | [Linux 운영 명령](operations/linux-commands.md) · [PC 등록](enrollment.md) · [문제 해결](troubleshooting.md) |
-| 배포 서버 운영자 | [서버 설치](operations/server.md) | [Linux 운영 명령](operations/linux-commands.md) · [회사 서버·런처 업데이트](operations/company-update-guide.md) · [릴리스](operations/release.md) · [프로젝트 표시](operations/project-appearance.md) · [유지보수](operations/maintenance.md) · [운영 인수](operations/operational-acceptance.md) |
-| 등록 PC 관리자 | [등록 PC 관리](operations/client-registration-admin.md) | 등록 상태와 접근 자격 확인 |
-| 회사 릴리스 빌드·이관 담당자 | [개발자 PC에서 릴리스 만들기](development/company-release.md#windows-개발자-pc에서-릴리스-만들기) | [단일 커밋 이관](development/company-release.md#이력-없는-단일-커밋으로-이관) · [도구 색인](../tools/README.md) |
-| UE 패키지 배포 개발자 | [패키지 준비와 제출](operations/release.md#패키지-준비) | [개발자 exact 검증](clients/developer.md) |
+[README](../README.md)에서 제품 구성과 배포 흐름을 먼저 확인할 수 있습니다.
 
-[A~D 전체 흐름](getting-started.md)에서 처음 한 번 할 일과 매 버전 할 일을 확인하세요. [CLI·설정·보안](reference/README.md), [빌드·검증](development/build-test-release.md), [Windows 시험 서버 실습](development/windows-lab.md), [검증 이력](archive/README.md)은 별도로 찾아볼 수 있습니다. 회사 배치의 판정 기준은 [운영 인수](operations/operational-acceptance.md)를 따릅니다.
+| 필요한 업무 | 문서 |
+|---|---|
+| Windows 일반 PC 설치와 실행 | [Windows 사용자](clients/windows.md) |
+| Linux PC 설치와 실행 | [Linux 담당자](clients/linux.md) |
+| 서버 세팅, PC 승인, 앱 게시·승격, 복구와 정비 | [배포 서버 운영자](operations/server.md) |
+| ZIP 준비, 반입, 개발 채널 검증 | [UE 패키지 개발자](operations/release.md) |
+| 제품 빌드·시험과 회사 저장소 이관 | [런처 개발과 이관](development/build-test-release.md) |
+| Windows 공용 PC와 수동 런처 복구 | [Windows 관리자](clients/windows-support.md) |
+| MSI/RPM이나 Agent 운영 | [관리형 PC](clients/managed.md) |
+| 운영 적용과 인수 | [회사 반영 안내](operations/company-update-guide.md) · [운영 인수](operations/operational-acceptance.md) |
+| PC 등록 권한 변경·폐기 | [등록 PC 관리](operations/client-registration-admin.md) |
+| 합성 환경으로 검증 | [Windows 시험 서버](development/windows-lab.md) · [시험 도구](../tools/README.md) |
+| 구현을 변경할 때 | [구현 계약](development/engineering-contracts.md) · [작업 규칙](../AGENTS.md) · [조정자 안내](../CLAUDE.md) |
+| 명령·설정·보안 | [명령](reference/cli.md) · [Linux 셸 요약](operations/linux-commands.md) · [설정](reference/configuration.md) · [보안](reference/security.md) |
+| 증상별 확인 | [문제 해결](troubleshooting.md) |
+| 용어와 변경 내역 | [용어](reference/glossary.md) · [변경 내역](changelog.md) |
+| 구성도와 재생성 | [그림 목록](diagrams/README.md) |

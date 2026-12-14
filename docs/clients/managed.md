@@ -19,21 +19,21 @@ msiexec.exe /i "C:\Deploy\Launcher.msi" /L*v "C:\Deploy\install.log"
 Get-CimInstance Win32_Service -Filter "Name='UeDtLauncherAgent'" | Select-Object Name, State, StartName
 ```
 
-설치 성공 및 요청된 재부팅 후 서비스와 계정 `NT AUTHORITY\LocalService`를 확인합니다. [PC 직접 또는 일괄 등록](../enrollment.md) 후 보호 설정이 준비되면 다음 반영 단계로 진행합니다. 업데이트는 동일 제품 계열의 승인된 더 높은 버전으로 같은 설치 명령을 사용합니다. 제거는 현재 MSI에 `msiexec.exe /x`를 사용합니다. 오류가 발생하면 설치 로그와 서비스 상태를 보존하고 이전 정상 설치와 인벤토리를 대조합니다.
+설치 성공 및 요청된 재부팅 후 서비스와 계정 `NT AUTHORITY\LocalService`를 확인합니다. [PC 직접 또는 일괄 등록](../operations/server.md#등록-프로필과-pc-관리) 후 보호 설정이 준비되면 다음 반영 단계로 진행합니다. 업데이트는 동일 제품 계열의 승인된 더 높은 버전으로 같은 설치 명령을 사용합니다. 제거는 현재 MSI에 `msiexec.exe /x`를 사용합니다. 오류가 발생하면 설치 로그와 서비스 상태를 보존하고 이전 정상 설치와 인벤토리를 대조합니다.
 
 ## RPM 설치와 업데이트
 
 **Linux PC 관리자 / 터미널**에서 승인된 기본 RPM과 필요한 경우 같은 버전의 개발자 RPM을 준비합니다. 패키지 서명과 신뢰 경로의 해시를 먼저 확인합니다. 다음은 기본 RPM 예시입니다.
 
 ```bash
-rpm -K ./ue-dt-launcher-1.2.0-1.x86_64.rpm
-sha256sum ./ue-dt-launcher-1.2.0-1.x86_64.rpm
+rpm -K ./ue-dt-launcher-1.2.3-1.x86_64.rpm
+sha256sum ./ue-dt-launcher-1.2.3-1.x86_64.rpm
 ```
 
 서명과 해시를 확인한 뒤 아래 한 줄을 실행하고 필요한 인증과 설치 승인을 화면에서 확인합니다.
 
 ```bash
-sudo dnf install ./ue-dt-launcher-1.2.0-1.x86_64.rpm
+sudo dnf install ./ue-dt-launcher-1.2.3-1.x86_64.rpm
 ```
 
 설치 후 RPM 버전과 unit을 확인합니다. 업데이트 시 의존 RPM 버전을 함께 맞춥니다. 기존 설정은 보호 경로에서 새 판과 함께 검토합니다. 의존성 오류는 정확한 버전과 패키지 출처를 먼저 확인합니다.
@@ -95,13 +95,13 @@ systemctl status ue-dt-launcher-agent.service
 **배포 도구 담당 / 저장소 루트**에서 정확한 제품 버전, 게시 환경, 승인된 서명 재료를 확인합니다. Windows PowerShell의 공식 빌드는 승인된 코드서명 인증서와 시간 스탬프 검증이 필요합니다.
 
 ```powershell
-.\scripts\build-windows-installer.ps1 -Version 1.2.0 -OfficialBuild
+.\scripts\build-windows-installer.ps1 -Version 1.2.3 -OfficialBuild
 ```
 
 **Linux 빌드 터미널**
 
 ```bash
-bash ./scripts/build-rpm.sh 1.2.0
+bash ./scripts/build-rpm.sh 1.2.3
 ```
 
 MSI는 `package-result.json`의 정확한 경로와 내장 파일 검증 결과를 확인합니다. RPM은 기본·개발자 패키지의 버전 및 파일 소유권과 서명 정보를 확인합니다. 서명·검증 실패의 경우 해당 실행의 결과와 입력 게시본을 대조합니다. 실제 OS 설치 수용은 [운영 인수](../operations/operational-acceptance.md)에서 기록합니다.

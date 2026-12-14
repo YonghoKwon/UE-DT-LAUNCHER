@@ -1,4 +1,4 @@
-# 릴리스 준비·반입·승격
+# UE 패키지 준비·반입·검증
 
 > **이 PC에 맞게 바꿀 값**
 >
@@ -32,6 +32,15 @@ config=/dt/config/server.json
 readlink -e -- "$server" "$config"
 ```
 
+<picture>
+  <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="../diagrams/deploy-phone-dark.png">
+  <source media="(max-width: 560px)" srcset="../diagrams/deploy-phone.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../diagrams/deploy-dark.png">
+  <img width="900" src="../diagrams/deploy-light.png" alt="UE 패키지 준비와 FTP 반입부터 서버 게시·권장판 지정, PC 설치까지">
+</picture>
+
+[자세히 보기 · HTML 내려받아 열기](../diagrams/deploy.html)
+
 ## 패키지 준비
 
 **배포 개발자 / UE 빌드 PC**에서 완성 패키지 폴더 또는 ZIP, 버전 번호와 프로젝트 프로필을 준비합니다. `project.json` 최소 예시는 다음과 같습니다. 실제 등록 프로젝트와 같은 ID를 사용하세요.
@@ -45,7 +54,7 @@ readlink -e -- "$server" "$config"
 ```powershell
 # 이 PC에 맞게 바꿀 값
 $source = 'D:\builds\Demo Windows.zip'
-$version = '1.2.0'
+$version = '1.2.3'
 # 현재 폴더와 입력 위치 확인
 Get-Location
 Get-Item -LiteralPath $source, .\project.json
@@ -58,7 +67,7 @@ Get-Item -LiteralPath $source, .\project.json
 ```bash
 # 이 PC에 맞게 바꿀 값
 source='./Demo Linux.zip'
-version=1.2.0
+version=1.2.3
 # 현재 폴더와 입력 위치 확인
 pwd
 ls -ld -- "$source" ./project.json
@@ -70,37 +79,21 @@ ls -ld -- "$source" ./project.json
 
 Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 프로필의 `buildTracks` 또는 명령줄 `--environment`·`--channel`이 허용된 사용자 지정 갈래를 선택합니다. prod/stable은 Shipping용입니다. 탐지가 모호하면 후보 경로를 확인하고 빌드별로 분리하거나 `--build shipping`, `--build development`, `--platform`을 사용합니다. Development의 `.debug`와 `.sym`은 기본 제외이며 `--include-debug-symbols`로 포함할 수 있습니다. ZIP 경로 중복·대소문자 충돌이 나오면 원본의 실제 파일 구조를 확인합니다.
 
+### 기존 ZIP의 release.json 작성
+
+ZIP을 이미 만들었다면 UE의 실제 시작 파일 경로를 ZIP 안에서 확인하세요. **Windows 개발 PC · PowerShell**에서 승인한 런처 CLI와 ZIP을 같은 작업 폴더에서 사용합니다. 아래 예시는 demo의 Windows Development 확인판입니다.
+
+~~~powershell
+.\UeDtLauncher.exe release-metadata --zip .\Demo.zip --project-id demo --environment dev --channel beta --version 2.4.0 --platform windows-x64 --entry-point Demo.exe --output .\release.json | Out-Host
+~~~
+
+생성된 release.json에서 프로젝트·트랙·버전·OS·진입점과 ZIP의 이름·크기·SHA-256을 대조합니다. ZIP이 바뀌면 같은 파일에 대한 메타데이터를 다시 생성합니다. 진입점이 없다는 오류가 나오면 ZIP 안의 상대 경로와 대소문자를 확인합니다. Linux에서는 ./UeDtLauncher와 linux-x64, 실행할 .sh 또는 바이너리 경로를 사용합니다.
+
 ## 기본 FTP 반입과 게시
 
-서버 운영자는 배포 자산의 가이드 8장에서 FTP 완료 폴더를 정하고 접수, 승인, 정확한 버전 확인, 권장판 지정 순으로 진행할 수 있습니다. 등록 PC가 권장판을 받는지 확인하고 복구가 필요하면 현재 revision과 이전 권장판을 대조한 뒤 같은 장의 복구 단계에 따릅니다. [반영 가이드](company-update-guide.md)
+**UE 패키지 개발자 / FTP 클라이언트**. 개발 또는 운영 트랙과 OS를 먼저 확인합니다. 버전·트랙·OS별 완료 폴더를 새로 만들고 ZIP과 외부 release.json을 바이너리 모드로 올립니다. 두 파일을 닫은 뒤 FTP 완료 폴더 이름을 운영자에게 전달합니다. 전송한 파일의 독립 원본 사본은 개발 PC에 보관합니다. 두 파일이 모두 도착하기 전에는 접수를 요청하지 않습니다.
 
-1. **개발자 / FTP 클라이언트**. 프로젝트·트랙·플랫폼·버전마다 새 폴더를 만들고 두 파일을 바이너리 모드로 전송합니다. 두 전송을 닫고 운영자에게 완료 폴더를 알립니다. 접수 중인 폴더에는 추가로 쓰지 않습니다.
-2. **운영자 / Linux 서버 Bash**. FTP inbox와 incoming은 같은 마운트여야 합니다. 완료 폴더는 `ftp-inbox`의 바로 아래에 두고, 폴더 소유자가 명령을 실행할 계정인지 확인합니다. OS 관리자가 접수할 때는 저장소 소유자의 폴더도 허용됩니다. 수동 설치에서는 FTP를 사용하기 전에 관리자가 운영 계정과 FTP 전달 권한에 맞게 `/dt/store/ftp-inbox`를 준비합니다.
-
-   다음 블록에서 완료 폴더를 지정합니다.
-
-   ```bash
-   folder=/dt/store/ftp-inbox/demo-prod-stable-windows-x64-1.2.0
-   ```
-
-   같은 Bash에서 설치 방식에 맞는 승인 명령 한 줄만 실행합니다. 대상과 승인 질문은 화면에서 확인합니다.
-
-   **dt-setup 번들**
-
-   ```bash
-   /dt/tools/uedt-intake.sh "$folder" --accept --no-promote
-   ```
-
-   **수동 설치**
-
-   ```bash
-   "$server" release accept --source "$folder" --no-promote --config "$config"
-   ```
-
-   명령 실행 전에 완료 폴더, ZIP과 `release.json`, 대상 프로젝트·트랙·버전을 확인하고 FTP 폴더 밖에 두 파일의 독립 사본을 보관합니다. 접수가 확정되면 검증한 FTP 원본을 게시 질문 전에 삭제합니다. 검사 통과 후 대상, 버전, 파일 수를 확인하고 `y`로 게시만 승인합니다. Enter로 게시를 취소해도 이미 정리된 원본은 돌아오지 않습니다. 성공 결과는 `published`입니다. 콘솔을 사용하려면 `"$server" console --config "$config"`를 실행하고 **12 접수 승인·승격**에서 `ftp <완료 폴더>`를 입력합니다. 게시만 하려면 작업에서 **2 게시만**을 선택합니다.
-3. **운영자 / 같은 서버**. 중단되면 동일 폴더 또는 표시된 FTP ID(`ftp-id <ID>`)로 돌아갑니다. **2 작업 상세**에서 실패 원인·보존 위치를 확인합니다. 일시적 장애를 해결한 뒤 **5 실패 재시도**로 같은 작업을 열 수 있습니다. 원본 신원이나 복원된 실패 기록을 확인할 수 없으면 새 폴더로 재접수합니다. 실패 자료는 [정비 계획](maintenance.md#실패-접수-정리)에 따라 처리합니다.
-
-접수만 하려면 같은 대상 확인과 독립 사본 보관 후 설치된 번들은 `/dt/tools/uedt-intake.sh "$folder"`, 수동 설치는 `"$server" release intake-ftp --source "$folder" --config "$config"`를 사용합니다. 설치된 서버에서 두 명령은 별도 질문 없이 접수 확정 뒤 검증한 FTP 원본 ZIP과 `release.json`을 삭제합니다. 받은 FTP ID로 게시 승인에 이어서 들어갈 수 있습니다.
+운영자가 게시한 뒤 작업 ID, 프로젝트, 버전과 트랙으로 개발 PC에서 확인합니다. 실수로 잘못된 파일을 올렸다면 승인 전에 운영자에게 중지를 요청합니다. 접수 중인 폴더에 새 파일을 쓰거나 이미 처리된 이름으로 덮어쓰지 않습니다. [서버 게시와 승격](server.md#3d-앱-게시와-승격)
 
 ## SSH 전송
 
@@ -108,8 +101,8 @@ Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 
 
 ```powershell
 .\UeDtLauncher.exe upload check --profile .\upload.profile.json | Out-Host
-.\UeDtLauncher.exe upload --profile .\upload.profile.json --project-profile .\project.json --zip .\Demo.zip --version 1.2.0 --dry-run | Out-Host
-.\UeDtLauncher.exe upload --profile .\upload.profile.json --project-profile .\project.json --zip .\Demo.zip --version 1.2.0 | Out-Host
+.\UeDtLauncher.exe upload --profile .\upload.profile.json --project-profile .\project.json --zip .\Demo.zip --version 1.2.3 --dry-run | Out-Host
+.\UeDtLauncher.exe upload --profile .\upload.profile.json --project-profile .\project.json --zip .\Demo.zip --version 1.2.3 | Out-Host
 ```
 
 같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
@@ -128,7 +121,7 @@ $uploadId = Read-Host '출력된 업로드 ID'
 
 ```bash
 ./UeDtLauncher upload check --profile ./upload.profile.json
-args=(--profile ./upload.profile.json --project-profile ./project.json --zip ./Demo.zip --version 1.2.0)
+args=(--profile ./upload.profile.json --project-profile ./project.json --zip ./Demo.zip --version 1.2.3)
 ./UeDtLauncher upload "${args[@]}" --dry-run
 ./UeDtLauncher upload "${args[@]}"
 ```
@@ -153,7 +146,7 @@ read -r -p '출력된 업로드 ID: ' upload_id
 
 **12 접수 승인·승격**은 **1 FTP 완료 폴더**를 기본으로 열며 **2 기존 업로드 ID** 또는 **3 incoming 폴더**를 선택할 수도 있습니다. 접수 대상을 입력한 뒤 작업에서 Enter를 누르면 게시·승격을 선택합니다. 검증을 완료한 경우 사유에 Enter를 눌러 **검증 완료**를 쓰거나 실제 검증 내용을 입력합니다. **6 승격**에서도 같은 사유를 선택할 수 있습니다. 한 번 확인하면 게시 후 서명된 Manifest를 검사하고 화면의 트랙 리비전으로 승격합니다. 게시 완료와 승격 중단이 함께 표시되면 현재 권장판을 확인하고, 같은 업로드 ID로 12번을 다시 열거나 6번에서 새 승격을 검토합니다. 게시만 선택하면 현재 권장판은 유지되고 **승격 미실행**이 표시됩니다.
 
-변경 뒤 영향받은 대상의 **현재 상태**가 표시됩니다. **16 현재 상태**에서 트랙을 선택하면 권장판, 직전 권장판, 최근 작업과 버전별 승격 상태를 조회할 수 있습니다. 기존 권장판이 있고 새 버전을 게시만 했다면 새 버전에 **게시만 됨 · 승격 필요(6번)**가 표시됩니다. 런처 자체 업데이트는 앱 트랙과 별도로 해당 OS의 `ue-dt-launcher` 트랙을 선택합니다. 최신 상태 조회가 실패하면 오류 원인을 확인한 뒤 16번을 다시 실행합니다. 서버 전체는 [18 서버 한눈에 보기](maintenance.md#서버-한눈에-보기)에서 조회합니다.
+변경 뒤 영향받은 대상의 **현재 상태**가 표시됩니다. **16 현재 상태**에서 트랙을 선택하면 권장판, 직전 권장판, 최근 작업과 버전별 승격 상태를 조회할 수 있습니다. 기존 권장판이 있고 새 버전을 게시만 했다면 새 버전에 **게시만 됨 · 승격 필요(6번)**가 표시됩니다. 런처 자체 업데이트는 앱 트랙과 별도로 해당 OS의 `ue-dt-launcher` 트랙을 선택합니다. 최신 상태 조회가 실패하면 오류 원인을 확인한 뒤 16번을 다시 실행합니다. 서버 전체는 [18 서버 한눈에 보기](server.md#반영-뒤-빠른-확인)에서 조회합니다.
 
 ## 선택형 서명 HTTP 업로드
 
@@ -176,12 +169,12 @@ read -r -p '미리보기 fingerprint: ' fingerprint
 "$server" client-upload list --config "$config"
 ```
 
-IP/CIDR, 등록 요청키, 본문 해시와 두 grant가 모두 유효해야 합니다. 권한이 표시되지 않으면 [PC 등록](../enrollment.md)과 운영 정책을 대조합니다.
+IP/CIDR, 등록 요청키, 본문 해시와 두 grant가 모두 유효해야 합니다. 권한이 표시되지 않으면 [PC 등록](server.md#등록-프로필과-pc-관리)과 운영 정책을 대조합니다.
 
 **등록된 개발자 / Windows PowerShell**에서 portable 설정 및 원본을 지정하고 미리보기를 검토한 뒤 전송합니다.
 
 ```powershell
-$params = @('--project-profile', '.\project.json', '--version', '1.2.0', '--source', 'D:\builds\Demo Windows.zip', '--config', '.\launcher.config.json')
+$params = @('--project-profile', '.\project.json', '--version', '1.2.3', '--source', 'D:\builds\Demo Windows.zip', '--config', '.\launcher.config.json')
 .\UeDtLauncher.exe publish-package @params --dry-run | Out-Host
 .\UeDtLauncher.exe publish-package @params --confirm | Out-Host
 ```
@@ -214,39 +207,22 @@ read -r -p '정확한 incoming 폴더명: ' incoming
 
 ## 검증 후 승격
 
-**개발자 / 등록 PC**가 [exact 설치·실행](../clients/developer.md#정확한-버전-검증) 결과와 트랙을 확인합니다. **운영자 / Linux 서버 Bash**는 결과를 받은 뒤 같은 대상을 승격합니다. FTP는 같은 폴더 또는 FTP ID로 다시 열 수 있습니다.
+**개발 확인 PC · 등록 계정**. 승인된 Developer ZIP 또는 MSI와 발급받은 개발 등록 프로필을 사용합니다. 앱을 검증할 트랙과 같은 OS에서 진행합니다. Developer portable의 실행 파일은 UeDtLauncher.Developer.exe입니다. 운영자가 해당 권한을 부여한 뒤 새 버전을 확인합니다.
 
-```bash
-read -r -p 'FTP 업로드 ID: ' ftp_id
-```
+## 정확한 버전 검증
 
-입력 후 같은 창에서 계속합니다.
+1. 운영자에게 게시된 릴리스 ID 및 정확한 프로젝트·환경·채널·OS·버전을 받습니다.
+2. 개발자 화면에서 해당 프로그램과 OS에 허용된 **환경**과 **채널**을 고른 뒤 **권장 버전** 또는 **특정 버전**을 선택합니다. 특정 버전을 고르면 설치 상태 확인이 시작됩니다. **버전 목록**에서 행을 선택하면 그 버전으로 고정됩니다. **선택한 배포**와 **이 선택의 설치 상태**에서 대상과 상태를 확인하세요. 고정을 풀려면 **권장 버전으로 전환**을 누릅니다.
+3. 설치가 필요한 경우 버전이 적힌 **업데이트** 버튼으로 설치합니다. 버전이 적힌 **실행**을 누르면 열리는 **개발자 배포 실행 확인**에서 대상 값을 다시 비교한 뒤 **선택 버전 실행**을 누릅니다. 실행된 UE 앱의 시작·대표 동작·정상 종료와 런처 결과를 기록하세요.
+4. 검증한 대상과 결과를 운영자에게 전달합니다. 이어지는 [승격](server.md#3d-앱-게시와-승격)은 운영자가 결정합니다.
 
-```bash
-"$server" release accept --ftp-upload-id "$ftp_id" --reason '개발자 exact 실행 확인' --config "$config"
-```
+허용된 미승격판도 **특정 버전**에 표시될 수 있습니다. 버전이 없다면 환경·채널과 PC 권한, 승인 상태, 빌드 대상 OS를 확인합니다. 버전 행에는 권장 여부와 선택한 버전이 배지로 표시되며, 등록된 빌드 종류가 있을 때 **Shipping** 또는 **Development**가 표시됩니다. 방향키로 버전 목록을 이동하고 상태를 확인하세요. 화면의 **권장 버전**과 **특정 버전**은 설정 값 `latest`와 `exact`에 대응합니다.
 
-대상·현재 권장판·파일 요약을 읽고 `승격 <릴리스 ID>`를 입력합니다. SSH/HTTP 또는 재승격은 콘솔 **6 승격** 또는 아래 명령을 사용합니다.
+## 복구와 지원
 
-```bash
-track=(--project-id demo --environment prod --channel stable --platform windows-x64)
-"$server" promotion inspect "${track[@]}" --config "$config"
-```
+**개발자 설정 → 연결·준비 상태 점검**에서 연결을 점검합니다. Portable 서버 주소는 일반 런처와 같은 [연결 상세 보기](../clients/windows.md#연결-점검)에서 확인하고 복사할 수 있습니다.
 
-같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
-
-```bash
-read -r -p '현재 revision: ' revision
-```
-
-입력 후 같은 창에서 계속합니다.
-
-```bash
-"$server" promote "${track[@]}" --version 1.2.0 --expected-revision "$revision" \
-  --reason '개발자 exact 실행 확인' --config "$config"
-```
-
-새 트랙의 revision은 0입니다. 경합이 보고되면 현재 권장판과 revision을 다시 확인합니다. 작업 성공 후 권한 있는 PC가 새 목록에서 추천을 확인합니다. 이전 버전 실행 중이면 사용자가 정상 종료한 뒤 변경할 수 있습니다.
+**개발자 / 같은 PC와 exact 선택**에서 **유지보수 및 진단**을 엽니다. **검증/복구**는 서명된 Manifest에 따라 파일을 다시 검증·적용합니다. **백업 복원**은 해당 설치의 백업 ID·시각과 복원 상태를 확인하고 적용합니다. 별도로 설치된 이전 판을 쓰려면 **버전 목록**에서 그 판을 직접 선택하세요. 실행 중이거나 상태가 불명확하면 변경이 차단됩니다. 작업 기록과 지원 ID를 복사한 뒤 [증상별 조치](../troubleshooting.md)를 확인합니다.
 
 ## 런처 업데이트 발행
 

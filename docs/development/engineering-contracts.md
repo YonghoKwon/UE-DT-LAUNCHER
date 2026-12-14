@@ -77,7 +77,7 @@
 | 작업 보호, 정리 journal·감사, 복구 후 남은 변경 | `IntakeAuthorityTests`와 `RetentionMaintenanceTests`의 작업 claim, 삭제 intent, ledger, HEAD 전후 실패 검증 |
 | writer 중 snapshot 일관성 및 중단 후 복구 | `tools/AuthorityHarness`의 NTFS·ext4·XFS `platform-suite`에서 열린 독자와 저장 경계별 소유 프로세스 강제 종료 |
 
-이전 SQLite 운용 계약과 검증 결과는 [결정 이력](../archive/history/agents-decisions-log.md)과 [승격 검증 이력](../archive/validation/release-promotion-validation.md)에 보존한다.
+이전 SQLite 운용 계약과 검증 결과는 [결정 이력](../../AGENTS.md)과 [승격 검증 이력](../README.md)에 보존한다.
 
 ### 설치·transaction·runtime 실행
 
@@ -220,7 +220,7 @@
 - 실제 화면 캡처는 native PNG/JPEG 형식을 유지한다. 문서 링크 검사는 한글 heading과 explicit anchor/중복 heading을 확인한다.
 - fixture 변경은 기존 설치 잠금과 제품의 엄격한 runtime/operation 관측으로 보호한다. payload/backup의 *.lock도 비교하고 이미 끝난 synthetic 시도를 release 성공으로 인정하지 않는다. 프록시 세션별 계측을 보존하며 도구 preflight는 인증 not-checked를 정상으로 보충하지 않는다.
 - 실제 GUI 입력은 시험 동안 활성·잠금 해제된 데스크톱 연결이 필요하다. 완료 후 cancel 버튼 잔존은 별도 결함이며 수정 후 영향 시험을 다시 수행한다. 관측1440×900/scale1을1920×1080 시험으로 계산하지 않는다.
-- 최신 GUI 수용의 남은 목록은 [GUI 수용 이력](../archive/validation/gui-acceptance-checklist.md#현재-gui-수용-체크리스트)의 단일 체크리스트를 정본으로 사용한다. readiness final/final-02 및 이전8ce5060 이력을 섞지 않으며 현재 요약/항목표/체크포인트는 최신 검증 범위를 함께 반영한다.
+- 최신 GUI 수용의 남은 목록은 [GUI 수용 이력](../operations/operational-acceptance.md#gui-수용-체크리스트)의 단일 체크리스트를 정본으로 사용한다. readiness final/final-02 및 이전8ce5060 이력을 섞지 않으며 현재 요약/항목표/체크포인트는 최신 검증 범위를 함께 반영한다.
 - GUI 시험은 새 fixture에 같은 소스의 GUI/Agent/서버/합성 앱을 게시하고 바이너리 hash·HEAD·소스 diff hash를 기록합니다. 기존 fixture와 설치를 덮어쓰지 않습니다.
 - console Agent의 합성 시험 성공은 실제 Windows 서비스 설치·서비스 계정 권한 검증이 아닙니다. 두 검증 범위를 별도로 기록합니다.
 - 최종 수용은 고정된 같은 게시본 묶음으로 수행합니다. 수정 후에는 영향받는 시험을 새 게시본에서 다시 실행하고 이전 후보 성공을 합산하지 않습니다. Portable fixture는 Agent 없이 별도 credential/설치/state를 사용합니다. 준비·재개·제어 도구에서 게시본 해시와 실제 readiness를 확인합니다.
@@ -230,3 +230,10 @@
 - headless DIP viewport/UIA 이름은 실제 DPI·내레이터 음성 증거가 아닙니다. 기본 GUI 시험은 합성 앱에 한정하고 적용 직전 필요한 확인을 받습니다. 2026-09-29 사용자 요청의 ma0t10_dt 실제 UE 패키지는 별도 격리 fixture에서만 예외적으로 시험하며, 원본 프로젝트 보호·로컬 통신/저장 경로 확인·실행 직전 확인을 유지합니다. 다른 실제 프로그램이나 회사 서버로 범위를 자동 확대하지 않습니다.
 - GUI 조작 주체를 구분합니다. 사용자 조작 후 결과만 관측했다면 에이전트가 버튼을 눌렀다고 기록하지 않습니다. 원래 OS 설정/원복을 확인하지 못했다면 미확인으로 남깁니다. 다른 해상도 및 미시험 DPI/큰 글자/고대비 조건은 ‘추가 테스트 필요’ 주석으로 유지하며 통과했다고 기록하지 않습니다.
 - GUI 시험용 앱은 셸 없이 자기 자식·marker만 사용하며 공식 배포물에 포함하지 않습니다. 미설치 GUI 시험을 CLI 선설치로 대체하지 않습니다. 실제 버튼 조작과 단위/CLI 검증을 별도로 기록합니다. 일반 설치/실행·창 종료 통과를 모든 개발자 경로 통과로 확대하지 않습니다. rollback 증거는 실제 정상 backup과 복원 후 hash로 확인하며, 같은 설치의 backup 복원을 다른 버전 경로로의 전환이라고 표현하지 않습니다.
+
+### 현장 수용의 증거 경계
+
+- 같은 후보의 실제 Windows 화면 입력과 headless 렌더 결과를 구분합니다. 이전 게시본과 다른 화면 배율의 통과를 새 후보에 합산하지 않습니다. 잠금·중단 신호가 있으면 실제 화면 조작을 멈춥니다.
+- 요청 서명과 파일 무결성은 전송 암호화를 대신하지 않습니다. 등록 파일, 시드, 보호 키, 인증 헤더 원문과 원시 로그는 비공개 시험 공간에 둡니다. HTTP 도청·실시간 중계와 실제 서비스 계정의 ACL은 운영 수용 항목입니다.
+- 실행 기록이 누락되거나 알 수 없는 상태이면 설치·복구와 직접 실행을 차단하는 보호를 유지합니다. 불명확한 파일의 자동 종료·삭제·이전 대신 명시적인 확인과 복구를 제공합니다. 테스트 전용 fault harness는 공개 설치본과 분리합니다.
+- Windows 공식 MSI는 서명된 EXE를 넣어 만든 뒤 MSI와 내장 파일의 서명·해시를 비교합니다. 실제 서명 자격과 현장 설치 제거 시험은 합성 패키지와 별도입니다.
