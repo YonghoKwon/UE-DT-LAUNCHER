@@ -449,6 +449,33 @@ def test_linux_behavior():
         print("PASS blockers #1, #2, #3 unit regressions")
 
 
+def test_enroll_retry_confirms_reset_without_reading_terminal():
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    retry = namespace["cmd_enroll_retry"]
+    with tempfile.TemporaryDirectory(prefix="uedt-enroll-retry-") as temporary:
+        root = Path(temporary)
+        session = root / namespace["ENROLLMENT_SESSION"]
+        session.touch()
+        state = {"pcName": "old-pc"}
+        config = root / "config.json"
+        profile = root / "profile.json"
+        context = ("/fixture/launcher", root, root / "state.json", state, root, config, profile)
+        rejection = "fixture signed rejection"
+        with patch.dict(namespace, {"load_enrollment_context": lambda *_: context,
+                                    "write_private_json": lambda *_: None}), \
+            patch("builtins.input", side_effect=AssertionError("unexpected terminal input")), \
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as launch, \
+            contextlib.redirect_stdout(io.StringIO()):
+            assert retry(["--name", "new-pc", "--rejection", rejection]) == 0
+        reset, prepare = launch.call_args_list
+        assert reset.args[0][1:3] == ["enroll", "reset"] and reset.kwargs == {"input": b"y\n"}
+        assert reset.args[0][-2:] == ["--rejection", rejection]
+        assert prepare.args[0][1:3] == ["enroll", "prepare"] and not prepare.kwargs
+        assert prepare.args[0][-4:-2] == ["--name", "new-pc"]
+    print("PASS enroll-retry sends y to reset without operator input")
+
+
 def test_uninstall_help_matches_last_line():
     if platform.system() != "Linux" or os.geteuid() == 0:
         print("SKIP uninstall output fixture on non-Linux or root")
@@ -523,4 +550,5 @@ if __name__ == "__main__":
         test_routes()
         test_documented_arguments(options.launcher.resolve() if options.launcher else None)
     test_linux_behavior()
+    test_enroll_retry_confirms_reset_without_reading_terminal()
     test_uninstall_help_matches_last_line()

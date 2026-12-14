@@ -408,7 +408,9 @@ def check_short_guide(text, approved_hashes):
                     sections.append(program)
                     documented = set(re.findall(r"^\| `([a-z-]+(?: [a-z-]+)?)` \|", section, re.M))
                     require(documented == HELP_COMMANDS[program], program + " · 명령 표 불일치")
-                    documented_options = set(re.findall(r"--[a-z][a-z-]*", section)) - {"--user"}
+                    # The adoption result can quote an option of the suggested mv command.
+                    option_text = re.sub(r"`mv [^`\n]+`", "", section)
+                    documented_options = set(re.findall(r"--[a-z][a-z-]*", option_text)) - {"--user"}
                     require(documented_options == HELP_OPTIONS[program], program + " · 옵션 표 불일치")
             require(sorted(sections) == sorted(HELP_SECTIONS.values()), "9장 장비별 명령 표")
     require(all_blocks == len(list(FENCE.finditer(text))) and len(FENCE.sub("", text).split("\x60\x60\x60")) == 1,

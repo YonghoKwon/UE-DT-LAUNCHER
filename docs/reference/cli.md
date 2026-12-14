@@ -17,7 +17,7 @@ RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에�
 | `uedt-server update` | `check`와 같은 옵션. 계획 승인·키 백업 암호·검증을 대화형으로 처리합니다. 마지막 줄은 `✅ update 완료 · 로그 <경로>`입니다. |
 | `uedt-server verify` | `--version`으로 반영 기록을 지정할 수 있습니다. 마지막 줄은 `✅ verify 완료 · 로그 <경로>`입니다. |
 | `uedt-server status` | 사용자 systemd 서비스, 서버·두 OS 런처 권장판·등록 PC·용량을 조회합니다. 마지막 줄은 `✅ status 완료 · 로그 <경로>`입니다. [crond는 별도 상태 명령](../operations/server.md#반영-뒤-빠른-확인)을 사용합니다. |
-| `uedt-server rollback` | `--version`으로 반영 기록을 지정할 수 있습니다. 확인 문구를 입력하면 복구하고 `✅ rollback 완료 · 로그 <경로>`를 출력합니다. |
+| `uedt-server rollback` | `--version`으로 반영 기록을 지정할 수 있습니다. 서버 버전과 OS별 권장판의 변경·유지 계획을 확인한 뒤 화면의 `복구 <버전>`을 입력합니다. 이전 권장판 기록이 없으면 서버만 복구합니다. 마지막 줄은 `✅ rollback 완료 · 로그 <경로>`입니다. |
 | `uedt-server init` | `extract`(기본)는 `--code` 또는 `--sha256`으로 설치 번들과 설정을 준비합니다. `apply`와 `verify`는 `--version`을 사용해 대상 번들을 고를 수 있습니다. 마지막 줄은 각각 `✅ init 완료 · 로그 <경로>`, `✅ init apply 완료 · 로그 <경로>`, `✅ init verify 완료 · 로그 <경로>`입니다. |
 | `uedt-server enroll` | 등록 승인용 서버 콘솔을 엽니다. 정상 종료 시 `✅ enroll 완료`를 출력합니다. |
 | `uedt-server app start` | `--project`, `--version`, `--platform`, `--folder`, `--env`, `--channel`. 환경·채널 입력 질문은 없습니다. 기본은 `prod/stable`이고 Development 예시는 `--env dev --channel beta`입니다. 마지막 줄은 `✅ app start 완료 · 로그 <경로>`입니다. |
@@ -39,8 +39,9 @@ RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에�
 | `uedt-linux status` | 기본·활성 버전, 설정과 온라인 연결을 조회합니다. 진단 보고서가 저장되면 마지막 줄에 `저장한 파일 <경로>`를 표시합니다. |
 | `uedt-linux run` | 앱을 설치·갱신하고 실행합니다. `--no-launch`로 준비만 할 수 있으며, `--` 뒤는 런처에 그대로 전달합니다. `OK` 줄에 시작 확인 또는 실행 생략 결과가 표시됩니다. 뒤이어 런처 확인 안내가 나올 수 있으며, 최신판이면 마지막 줄은 `런처 최신 버전 사용 중`입니다. |
 | `uedt-linux disk status` | 설치 앱 위치·버전·용량을 조회합니다. 마지막 줄은 `합계 <용량>`입니다. |
-| `uedt-linux location show`, `location set` | 설치 위치를 조회·변경합니다. 조회 결과는 설치 방식에 따라 직전 설치 폴더, 트랙, 선택한 배포 경로 등이 표시됩니다. `--output`으로 저장하면 `저장한 파일 <경로>`가 표시됩니다. 변경 결과에는 위치 저장, 현재와 같은 폴더, 재설치 후 위치 전환이 포함됩니다. |
-| `uedt-linux location adopt`, `uedt-linux adopt` | 두 형식 모두 수동 배포 폴더를 넘겨받습니다. 절대 경로, `--layout simple\|versioned`, `--confirm-stopped`, `--apply`를 사용합니다. 완료 시 `OK path=… version=…`가 표시됩니다. |
+| `uedt-linux location show` | 설치 방식에 따라 마지막 줄에 `직전 설치 폴더`, `트랙`, `배포별 설치 경로`, `선택한 배포 경로`, `설정의 설치 기본 폴더` 또는 `선택한 설치 경로`가 표시됩니다. `--output`으로 저장하면 `저장한 파일 <경로>`가 표시됩니다. |
+| `uedt-linux location set` | `--layout`을 지정하거나 기존 짧은·단순 폴더의 위치를 바꾸면 `설치 구조와 위치를 저장했습니다.`가 표시됩니다. 일반 변경은 `설치 위치를 저장했습니다.` 또는 `선택한 배포 경로`가 마지막입니다. 구조 변경이나 재설치 없이 현재 버전별 기본 폴더를 다시 지정하면 `현재 설정과 같은 폴더입니다.`가 표시됩니다. `--move-installed`로 재설치하면 `새 설치 위치로 전환했습니다.`가 표시됩니다. |
+| `uedt-linux location adopt`, `uedt-linux adopt` | 두 형식 모두 수동 배포 폴더를 넘겨받습니다. 절대 경로, `--layout simple\|versioned`, `--confirm-stopped`, `--apply`를 사용합니다. 미리보기는 `OK path=…`에서 기존 빈 폴더와 아직 없는 새 폴더를 구분합니다. `작업 경로 …` 또는 화면에 표시만 하는 `mv -T --no-clobber -- …`가 이어질 수 있습니다. 적용 완료 시 `OK path=… version=… · 보존한 작업 폴더 …`가 표시됩니다. |
 | `uedt-linux uninstall` | 계획에서 확인 값을 표시합니다. 계획을 확인한 뒤 `제거`를 입력하거나 `--confirmation`에 확인 값을 지정합니다. 결과에는 제거 기록과 등록·명령 파일의 삭제 또는 보존 여부가 나옵니다. |
 | `uedt-linux log clean` | 오래된 로그를 확인 후 지웁니다. `--keep`의 기본값은 20입니다. 마지막 줄은 `OK removed=… freed=… kept=… skipped=… log=…`입니다. |
 

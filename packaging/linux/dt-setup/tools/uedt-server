@@ -924,7 +924,7 @@ COMMANDS = {
     ("rollback",): Command(
         cmd_rollback, "변경", "서버 복구와 조건에 따른 런처 권장판 복구",
         "반영 실패 뒤 직전 배포를 복구해야 할 때",
-        "반영 기록 조회 → 계획에서 OS별 복구·유지 확인 → 복구",
+        "반영 기록 → OS별 권장판 변경·유지 또는 서버만 복구 확인 → 승인",
         VERSION_OPTION, ("rollback",), "✅ rollback 완료 · 로그 <경로>",
     ),
     ("app", "start"): Command(

@@ -1530,6 +1530,7 @@ def short_guide_tests(base):
                for name, (path, func) in help_sources.items()}
     short.verify_detailed_help(public, details)
     help_footers = check_command_table_results(public, details)
+    test_linux_result_branches(public, details["uedt-linux"][2])
     old_status = public.replace("| `저장한 파일 <경로>` |", "| `로그 폴더 <경로>` |", 1)
     flags, options, results = details["uedt-linux"]
     old_help = {**details, "uedt-linux": (flags, options, {**results, "status": "로그 폴더 <경로> 또는 지원 ID: …"})}
@@ -1700,7 +1701,7 @@ def check_command_table_results(document, details):
                 continue
             commands = [key for key in results if key == name or key.startswith(name + " ")]
             if name == "location":
-                commands = [name]  # The summary's example is location show.
+                commands = [name, "location set"]  # The adopt alias uses the adopt row.
             covered.update(commands)
             if name == "app":
                 template, = (fragment for fragment in fragments if "<동작>" in fragment)
@@ -1721,10 +1722,50 @@ def check_command_table_results(document, details):
             assert all(any(normalize(fragment) in value for fragment in fragments) for value in descriptions), (program, name)
         if program == "uedt-linux":
             assert results["location adopt"] == results["adopt"]
-            assert "설치 위치를 저장했습니다." in " ".join(results["location set"])
-            covered.update(("location adopt", "location set"))
+            covered.add("location adopt")
         assert covered == set(results), (program, set(results) - covered)
     return footers
+
+
+def test_linux_result_branches(document, help_results):
+    short = guide.short_rollout_guide
+    linux_section, = (section for label, section in short.split_steps(document)
+                      if short.HELP_SECTIONS.get(label) == "uedt-linux")
+    rows = {}
+    for name in ("location", "adopt"):
+        row, = (line for line in linux_section.splitlines() if line.startswith(f"| `{name}` |"))
+        rows[name] = row.rsplit("|", 2)[1]
+    show, change = rows["location"].split("변경은 ")
+    summaries = {"location": show, "location set": change, "adopt": rows["adopt"]}
+    branches = {
+        "location": ("직전 설치 폴더", "트랙", "배포별 설치 경로", "선택한 배포 경로",
+                     "설정의 설치 기본 폴더", "선택한 설치 경로", "저장한 파일"),
+        "location set": ("설치 구조와 위치를 저장했습니다.", "설치 위치를 저장했습니다.", "선택한 배포 경로",
+                         "현재 설정과 같은 폴더입니다.", "새 설치 위치로 전환했습니다."),
+        "adopt": ("빈 폴더", "새 폴더", "작업 경로", "mv -T --no-clobber --", "보존한 작업 폴더"),
+    }
+
+    def check(name, summary, help_text):
+        for branch in branches[name]:
+            assert branch in summary and branch in help_text, (name, branch)
+        if name == "adopt":
+            assert "`OK path=...`" in summary and "미리보기 · OK path=" in help_text, (name, "미리보기 OK")
+            assert "표시만" in summary and "표시만" in help_text, (name, "보관 명령 표시")
+
+    for name, summary in summaries.items():
+        help_text = "\n".join(help_results[name])
+        check(name, summary, help_text)
+        mutations = [(branch, branch) for branch in branches[name]]
+        if name == "adopt":
+            mutations.extend((("`OK path=...`", "미리보기 · OK path="), ("표시만", "표시만")))
+        for summary_branch, help_branch in mutations:
+            for changed in ((summary.replace(summary_branch, ""), help_text),
+                            (summary, help_text.replace(help_branch, ""))):
+                try:
+                    check(name, *changed)
+                except AssertionError:
+                    continue
+                raise AssertionError((name, summary_branch, "누락된 출력 분기를 허용했습니다."))
 
 
 def verify_live_help(sources, details, footers):

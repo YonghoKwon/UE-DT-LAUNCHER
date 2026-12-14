@@ -1363,10 +1363,10 @@ HELP_HINT = "명령별 설명: uedt-linux help <명령>"
 REGISTRATION_OPTIONS = (
     "  --launcher <경로>  기본 런처", "  --config <경로>  등록 설정. 두 옵션을 함께 지정",
 )
-ADOPT_RESULT = ("OK path=… · … · 빈 폴더 · 설치하려면 --apply를 추가하세요.",
+ADOPT_RESULT = ("미리보기 · OK path=… · … · 빈 폴더 또는 새 폴더",
                 "작업 폴더가 있으면 마지막 줄에 '작업 경로 …'가 나옵니다.",
                 "수동 파일이 있으면 직접 보관하고 폴더를 비운 뒤 다시 실행하세요.",
-                "보관 명령을 표시할 수 있으면 마지막 줄은 'mv -T --no-clobber -- …'입니다.",
+                "보관 명령은 표시만 합니다. 마지막 줄 · mv -T --no-clobber -- …",
                 "설치 완료 시 · OK path=… version=… · 보존한 작업 폴더 …")
 ADOPT_OPTIONS = (
     "  --layout simple|versioned  단순 폴더 또는 버전별 구조",
@@ -1410,8 +1410,9 @@ COMMANDS = {
          "  --layout short|versioned|simple  설치 폴더 구조 선택",
          "  --error-details  오류 상세 표시"),
         ("location set /data/apps",),
-        ("설치 위치를 저장했습니다. …", "별도 배포 경로가 있으면 · 선택한 배포 경로 …",
-         "같은 폴더를 지정하면 · 현재 설정과 같은 폴더입니다. …",
+        ("--layout 또는 기존 short/simple · 설치 구조와 위치를 저장했습니다. …",
+         "설치 위치를 저장했습니다. …", "별도 배포 경로가 있으면 · 선택한 배포 경로 …",
+         "버전별 폴더를 변경 없이 다시 지정하면 · 현재 설정과 같은 폴더입니다. …",
          "재설치로 옮기면 · 새 설치 위치로 전환했습니다. …"),
     ),
     ("location", "adopt"): Command(
