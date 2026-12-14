@@ -182,5 +182,5 @@ internal sealed class DistributionRequestTimeout(TimeSpan timeout, HttpMessageHa
 }
 
 internal sealed class DistributionResponseHeadersTimeoutException(OperationCanceledException inner)
-    : OperationCanceledException("The distribution response headers did not arrive before the request deadline.",
+    : TaskCanceledException("The distribution response headers did not arrive before the request deadline.",
         inner, inner.CancellationToken);
