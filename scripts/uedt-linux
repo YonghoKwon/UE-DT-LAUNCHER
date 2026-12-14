@@ -1360,7 +1360,14 @@ def cmd_enroll_retry(argv):
 
 HELP_FLAGS = ("help", "--help", "-help", "-h", "-?")
 HELP_HINT = "명령별 설명: uedt-linux help <명령>"
-REGISTRATION_OPTIONS = "  --launcher <경로> --config <경로>  사용할 등록을 함께 지정"
+REGISTRATION_OPTIONS = (
+    "  --launcher <경로>  기본 런처", "  --config <경로>  등록 설정. 두 옵션을 함께 지정",
+)
+ADOPT_RESULT = ("OK path=… · … · 빈 폴더 · 설치하려면 --apply를 추가하세요.",
+                "작업 폴더가 있으면 마지막 줄에 '작업 경로 …'가 나옵니다.",
+                "수동 파일이 있으면 직접 보관하고 폴더를 비운 뒤 다시 실행하세요.",
+                "보관 명령을 표시할 수 있으면 마지막 줄은 'mv -T --no-clobber -- …'입니다.",
+                "설치 완료 시 · OK path=… version=… · 보존한 작업 폴더 …")
 ADOPT_OPTIONS = (
     "  --layout simple|versioned  단순 폴더 또는 버전별 구조",
     "  --confirm-stopped  앱을 종료했음을 확인",
@@ -1372,7 +1379,7 @@ COMMANDS = {
         cmd_status, "조회", "런처 버전과 서버 연결 상태 확인",
         "등록 또는 런처 갱신 뒤 연결을 확인할 때",
         "등록 대상 확인 → 기본·활성 런처 확인 → 온라인 점검",
-        (), ("status",), "지원 ID 또는 로그 폴더가 온라인 점검 결과 끝에 표시됩니다.",
+        (), ("status",), "로그 폴더 <경로> (로그 폴더가 없으면 지원 ID: …)",
     ),
     ("disk", "status"): Command(
         cmd_disk_status, "조회", "설치된 3D 앱의 위치, 버전, 용량 확인",
@@ -1384,34 +1391,37 @@ COMMANDS = {
         cmd_location, "조회", "현재 3D 앱 설치 위치 확인",
         "등록에서 사용하는 설치 폴더를 확인할 때",
         "활성 런처 확인 → 설정의 설치 위치 표시",
-        ("  show  위치 조회. 생략해도 같은 동작",
+        ("  show  조회 옵션을 쓸 때 필요. 옵션 없이 볼 때는 생략 가능",
          "  --output <경로>  조회 결과를 파일에 저장",
          "  --error-details  오류 상세 표시"),
-        ("location", "location show"),
-        "설치 위치 정보가 표시됩니다.",
+        ("location", "location show --output result.txt"),
+        ("기본 조회 · 선택한 배포 경로 … (배포 설정에 따라 달라집니다)",
+         "--output · 저장한 파일 <경로>"),
     ),
     ("location", "set"): Command(
         cmd_location, "변경", "3D 앱 설치 위치 변경",
         "앞으로 사용할 설치 폴더를 바꿀 때",
         "새 경로 확인 → 필요시 재설치 및 검증 → 설정 저장",
-        ("  <폴더>  사용할 경로", "  --move-installed  기존 설치를 새 위치에 재설치",
+        ("  <폴더>  이름이 help인 폴더는 ./help 또는 절대 경로 사용",
+         "  --move-installed  기존 설치를 새 위치에 재설치",
          "  --layout short|versioned|simple  설치 폴더 구조 선택",
          "  --error-details  오류 상세 표시"),
-        ("location set /data/apps",), "설치 위치 저장 또는 전환 결과가 표시됩니다.",
+        ("location set /data/apps",),
+        ("설치 위치를 저장했습니다. …", "배포 경로가 있으면 마지막 줄은 '선택한 배포 경로 …'입니다.",
+         "같은 폴더를 지정하면 '현재 설정과 같은 폴더입니다. …'가 표시됩니다."),
     ),
     ("location", "adopt"): Command(
         cmd_location, "변경", "수동 배포 폴더를 런처에서 사용",
         "수동 배포 폴더의 보관과 새 설치를 준비할 때",
         "폴더 상태 확인 → 보관 계획 검토 → 빈 폴더에 설치",
-        ("  <절대 경로>  대상 폴더",) + ADOPT_OPTIONS
-        + ("  --error-details  오류 상세 표시",),
-        ("location adopt /data/apps",), "OK path=… · 경로와 결과가 표시됩니다.",
+        ("  <절대 경로>  대상 폴더. help도 절대 경로로 지정",) + ADOPT_OPTIONS,
+        ("location adopt /data/apps",), ADOPT_RESULT,
     ),
     ("update",): Command(
         cmd_update, "변경", "런처 갱신과 온라인 점검",
         "배포된 새 런처를 적용할 때",
         "이전 권한 정리 → 런처 갱신 두 단계 실행 → 활성 버전·연결 확인",
-        (), ("update",), "OK active=… · 활성 버전과 점검 결과가 표시됩니다.",
+        (), ("update",), "OK active=… doctor=ok (로그가 있으면 log=… 추가)",
     ),
     ("run",): Command(
         cmd_run, "변경", "3D 앱 설치·갱신 및 실행",
@@ -1421,35 +1431,40 @@ COMMANDS = {
          "  --operation-id <32자리 16진수>  작업 ID 지정",
          "  --resume-id <작업 ID>  중단된 설치 작업 재개",
          "  --  뒤의 인수를 런처에 그대로 전달"),
-        ("run", "run --no-launch"), "OK <시간> 프로그램 시작 확인을 마쳤습니다.",
+        ("run", "run --no-launch"),
+        ("실행 · OK <시간> 프로그램 시작 확인을 마쳤습니다. log=…",
+         "--no-launch · OK <시간> 업데이트 확인을 마쳤습니다.",
+         "  프로그램 실행을 건너뛰었습니다. log=… (같은 줄)"),
     ),
     ("setup",): Command(
         cmd_setup, "변경", "사용할 기본 런처와 등록 설정 저장",
         "처음 사용할 등록을 선택하거나 등록 경로를 바꿀 때",
         "런처와 설정 선택 또는 직접 지정 → 확인 → 활성 등록 저장",
         (), ("setup", "setup --launcher /data/UeDtLauncher --config /data/app.json"),
-        "저장 완료 · 선택한 런처와 설정 경로",
+        "저장 완료 · <런처 경로> (<설정 경로>)",
     ),
     ("enroll-finish",): Command(
         cmd_enroll_finish, "변경", "서버 승인 뒤 PC 등록 완료",
         "운영자가 PC 등록 요청을 승인했을 때",
         "승인 확인 → 등록 설정 생성 → 온라인 점검 → 활성 등록 저장",
-        (), ("enroll-finish",), "등록 완료 · 온라인 점검 통과 · 실행 안내",
+        (), ("enroll-finish",),
+        ("등록 완료 · 온라인 점검 통과 · 이제 'uedt-linux run'으로", "  3D 앱을 실행할 수 있습니다. (같은 줄)"),
     ),
     ("enroll-retry",): Command(
         cmd_enroll_retry, "변경", "등록 거절 뒤 새 PC 이름으로 요청",
         "운영자가 거절 문구를 전달했을 때",
         "거절 문구 확인 → 기존 요청 재설정 → 새 공개 요청 생성",
         ("  --name <이름>  새 PC 이름", "  --rejection <문구>  운영자의 거절 문구"),
-        ("enroll-retry",), "공개 요청 전달과 승인 후 enroll-finish 실행 안내",
+        ("enroll-retry",),
+        ("운영자에게 새 .enroll.json을 전달하고 승인 후",
+         "  'uedt-linux enroll-finish'를 실행하세요. (같은 줄)"),
     ),
     ("adopt",): Command(
-        cmd_adopt, "변경", "수동 배포 폴더를 런처에서 사용",
+        cmd_adopt, "변경", "수동 배포 폴더를 런처에서 사용 (location adopt와 같음)",
         "수동 배포 폴더의 보관과 새 설치를 준비할 때",
         "폴더 상태 확인 → 보관 계획 검토 → 빈 폴더에 설치",
-        ("  <절대 경로>  대상 폴더",) + ADOPT_OPTIONS
-        + ("  --error-details  오류 상세 표시",),
-        ("adopt /data/apps",), "OK path=… · 경로와 결과가 표시됩니다.",
+        ("  <절대 경로>  대상 폴더. help도 절대 경로로 지정",) + ADOPT_OPTIONS,
+        ("adopt /data/apps",), ADOPT_RESULT,
     ),
     ("uninstall",): Command(
         cmd_uninstall, "삭제", "제거 계획을 확인한 뒤 런처 제거",
@@ -1458,7 +1473,9 @@ COMMANDS = {
         ("  --plan  계획과 확인 값만 표시", "  --confirmation <값>  계획의 확인 값",
          "  --remove-apps  설치된 3D 앱도 삭제",
          "  --remove-support-logs  지원 로그도 삭제"),
-        ("uninstall --plan", "uninstall"), "완료 · 제거 기록 <경로>",
+        ("uninstall --plan", "uninstall"),
+        ("--plan · 확인 값 · …", "제거 · 완료 · 제거 기록 …",
+         "  다른 등록이 남으면 마지막 줄은 '남김 · … (다른 등록이 있음)'입니다."),
     ),
     ("log", "clean"): Command(
         cmd_log_clean, "삭제", "오래된 런처 로그 정리",
@@ -1468,6 +1485,25 @@ COMMANDS = {
         ("log clean", "log clean --keep 30"), "OK removed=… freed=… kept=… skipped=… log=…",
     ),
 }
+FREQUENT_COMMANDS = (("update",), ("status",), ("run",))
+
+
+def help_arguments(argv):
+    name = next((arg for arg in argv if arg not in HELP_FLAGS), "")
+    entries = [entry for key, entry in COMMANDS.items() if key[0] == name]
+    options = (*REGISTRATION_OPTIONS, *(line for entry in entries for line in entry.options)) if entries else ()
+    declarations = [line.strip().split("  ", 1)[0].split(maxsplit=1) for line in options]
+    value_options = {parts[0] for parts in declarations if len(parts) == 2 and parts[0].startswith("--")}
+    scan = argv[:argv.index("--")] if name == "run" and "--" in argv else argv
+    remaining = []
+    requested = False
+    for index, arg in enumerate(scan):
+        previous = scan[index - 1] if index else None
+        if arg in HELP_FLAGS and not (arg == "help" and previous in value_options):
+            requested = True
+        else:
+            remaining.append(arg)
+    return requested, remaining
 
 
 def command_key(argv):
@@ -1486,11 +1522,13 @@ def command_key(argv):
 def cmd_help(key=()):
     command = COMMANDS.get(key)
     if command is None:
-        lines = ["uedt-linux · Linux 휴대용 런처 관리"]
+        lines = ["uedt-linux · Linux 휴대용 런처 관리",
+                 "자주 쓰는 명령 · " + " / ".join(" ".join(name) for name in FREQUENT_COMMANDS)]
         for group in ("조회", "변경", "삭제"):
             lines.extend(("", group))
-            lines.extend("  {:<16}  {}".format(" ".join(name), item.summary)
-                         for name, item in COMMANDS.items() if item.group == group)
+            order = dict.fromkeys((*FREQUENT_COMMANDS, *COMMANDS))
+            lines.extend("  {:<16}  {}".format(" ".join(name), COMMANDS[name].summary)
+                         for name in order if COMMANDS[name].group == group and name != ("location", "adopt"))
         lines.extend(("", HELP_HINT))
     else:
         effect = {"조회": "조회만", "변경": "변경함", "삭제": "삭제함"}[command.group]
@@ -1498,12 +1536,14 @@ def cmd_help(key=()):
             "uedt-linux " + " ".join(key), "", command.summary,
             "언제 쓰나요 · " + command.when, "상태 · " + effect,
             "실행 순서 · " + command.steps, "", "옵션",
-            REGISTRATION_OPTIONS, *command.options, "", "예시",
+            *REGISTRATION_OPTIONS, *command.options, "", "예시",
         ]
         if command.group == "조회":
             lines.insert(5, "  자동으로 찾은 등록을 저장할 수 있습니다.")
         lines.extend("  uedt-linux " + example for example in command.examples)
-        lines.extend(("", "정상 결과 · " + command.success))
+        results = (command.success,) if isinstance(command.success, str) else command.success
+        lines.extend(("", "정상 결과 · " + results[0]))
+        lines.extend("  " + result for result in results[1:])
     oprint("\n".join(lines))
     return 0
 
@@ -1527,13 +1567,9 @@ def command_error(key):
 
 
 def main(argv):
-    help_args = argv
-    if "--" in argv:
-        before_separator = argv[:argv.index("--")]
-        if next((arg for arg in before_separator if arg not in HELP_FLAGS), None) == "run":
-            help_args = before_separator
-    if not argv or any(arg in HELP_FLAGS for arg in help_args):
-        return cmd_help(command_key([arg for arg in help_args if arg not in HELP_FLAGS]))
+    requested, remaining = help_arguments(argv)
+    if not argv or requested:
+        return cmd_help(command_key(remaining))
 
     key = command_key(argv)
     command = COMMANDS.get(key)

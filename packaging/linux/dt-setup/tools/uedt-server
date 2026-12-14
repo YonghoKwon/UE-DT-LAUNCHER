@@ -894,7 +894,7 @@ COMMANDS = {
     ("app", "verify"): Command(
         cmd_app, "조회", "승격한 3D 앱 확인",
         "승격한 버전의 게시 결과를 확인할 때",
-        "등록 작업의 배포 대상 확인 → 검증 실행 → 로그 기록",
+        "배포 대상 확인 → 검증 → 로그와 작업 기록을 다시 저장",
         (), ("app verify",), "app verify 완료 · 로그 <경로>",
     ),
     ("update",): Command(
@@ -922,9 +922,9 @@ COMMANDS = {
         VERSION_OPTION, ("init apply",), "init apply 완료 · 로그 <경로>",
     ),
     ("rollback",): Command(
-        cmd_rollback, "변경", "서버와 런처 권장판을 직전 상태로 복구",
+        cmd_rollback, "변경", "서버 복구와 조건에 따른 런처 권장판 복구",
         "반영 실패 뒤 직전 배포를 복구해야 할 때",
-        "반영 기록 확인 → 복구 계획·확인 → 직전 상태 복원",
+        "반영 기록 조회 → 계획에서 OS별 복구·유지 확인 → 복구",
         VERSION_OPTION, ("rollback",), "rollback 완료 · 로그 <경로>",
     ),
     ("app", "start"): Command(
@@ -962,12 +962,45 @@ COMMANDS = {
         "오래된 점검·오류 로그가 차지한 공간을 줄일 때",
         "삭제 대상·용량 확인 → y 입력 → 삭제와 보존 결과 확인",
         ("  --keep <개수>  종류별 최근 보존 개수. 기본 20개",),
-        ("log clean", "log clean --keep 30"), "log clean 완료 · 삭제량과 보존 개수",
+        ("log clean", "log clean --keep 30"),
+        ("삭제 승인 시 · ✅ log clean 완료 · …개 삭제 (…) · 최근 …개 보존",
+         "대상이 없으면 · 정리할 오래된 로그가 없습니다 (종류별 최근 …개 보존, …).",
+         "취소 시 · 로그 정리를 취소했습니다."),
     ),
 }
 
 # These two families also accept options before the optional action.
 POSITIONAL_ACTIONS = {"init": ("phase", "extract"), "app": ("app_action", "status")}
+FREQUENT_COMMANDS = ("status", "update", "app", "rollback")
+
+
+def option_names(*path):
+    return dict.fromkeys(line.split()[0] for key, entry in COMMANDS.items() if key[:len(path)] == path
+                         for line in entry.options)
+
+
+def takes_value(token, options):
+    # Match the unique long-option prefixes that argparse already accepts.
+    return token.startswith("--") and len(token) > 2 and sum(
+        option.startswith(token) for option in options) == 1
+
+
+def help_arguments(argv):
+    name = next((arg for arg in argv if arg not in HELP_FLAGS), "")
+    options = option_names(name)
+    remaining = []
+    requested = False
+    value = False
+    options_allowed = True
+    for arg in argv:
+        if arg in HELP_FLAGS and not (arg == "help" and value):
+            requested = True
+        else:
+            remaining.append(arg)
+        if arg == "--":
+            options_allowed = False
+        value = options_allowed and takes_value(arg, options)
+    return requested, remaining
 
 
 def write_line(stream, text):
@@ -997,7 +1030,7 @@ def help_key(argv):
                 return (name, next(tokens, default))
             if not token.startswith("-"):
                 return (name, token)
-            if "=" not in token:
+            if takes_value(token, option_names(name)):
                 next(tokens, None)
         return (name, default)
     return tuple(argv[:2]) if command_actions(name) else (name,)
@@ -1006,10 +1039,14 @@ def help_key(argv):
 def print_help(key=()):
     command = COMMANDS.get(key)
     if command is None:
-        lines = ["uedt-server · 패키징 서버 운영 명령"]
+        lines = ["uedt-server · 패키징 서버 운영 명령",
+                 "자주 쓰는 명령 · " + " / ".join(FREQUENT_COMMANDS)]
+        order = sorted(COMMANDS, key=lambda key: FREQUENT_COMMANDS.index(key[0])
+                       if key[0] in FREQUENT_COMMANDS else len(FREQUENT_COMMANDS))
         for group in ("조회", "변경", "삭제"):
             lines.extend(("", group))
-            for path, entry in COMMANDS.items():
+            for path in order:
+                entry = COMMANDS[path]
                 if entry.group != group:
                     continue
                 name = " ".join(path)
@@ -1024,10 +1061,14 @@ def print_help(key=()):
             "언제 쓰나요 · " + command.when, "상태 · " + effect,
             "실행 순서 · " + command.steps, "", "옵션",
         ]
+        if key == ("rollback",):
+            lines.insert(6, "직전 권장판 기록이 없거나 유지할 OS의 권장판은 그대로 둡니다.")
         lines.extend(command.options or ("  없음",))
         lines.extend(("", "예시"))
         lines.extend("  uedt-server " + example for example in command.examples)
-        lines.extend(("", "정상 결과 · " + command.success))
+        results = (command.success,) if isinstance(command.success, str) else command.success
+        lines.extend(("", "정상 결과 · " + results[0]))
+        lines.extend("  " + result for result in results[1:])
     write_line(sys.stdout, "\n".join(lines))
     return 0
 
@@ -1064,29 +1105,25 @@ def build_parser():
         if name in POSITIONAL_ACTIONS:
             dest, default = POSITIONAL_ACTIONS[name]
             command.add_argument(dest, nargs="?", default=default)
-        if name in ("update", "check", "init"):
-            command.add_argument("--code")
-            command.add_argument("--sha256")
-        if name in ("update", "check"):
-            command.add_argument("--previous-config")
-        if name in ("verify", "rollback", "init", "app"):
-            command.add_argument("--version")
-        if name == "app":
-            for option in ("--project", "--platform", "--folder", "--env", "--channel"):
-                command.add_argument(option)
         nested = command_actions(name)
         if nested and name not in POSITIONAL_ACTIONS:
             actions = command.add_subparsers(dest="log_action")
             for action in nested:
-                actions.add_parser(action, add_help=False).add_argument("--keep", type=int, default=20)
+                action_parser = actions.add_parser(action, add_help=False)
+                for option in option_names(name, action):
+                    action_parser.add_argument(option, type=int, default=20)
+        else:
+            for option in option_names(name):
+                command.add_argument(option)
     return parser
 
 
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
-    if not argv or any(arg in HELP_FLAGS for arg in argv):
-        return print_help(help_key([arg for arg in argv if arg not in HELP_FLAGS]))
+    requested, remaining = help_arguments(argv)
+    if not argv or requested:
+        return print_help(help_key(remaining))
 
     name = argv[0]
     if not any(key[0] == name for key in COMMANDS):

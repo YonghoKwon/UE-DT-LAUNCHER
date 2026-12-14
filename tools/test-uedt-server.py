@@ -13,6 +13,7 @@ import os
 from os import open as open_directory_fd
 from pathlib import Path
 import runpy
+import shlex
 import stat
 import subprocess
 import sys
@@ -110,6 +111,8 @@ class TestR13ServerContracts(unittest.TestCase):
                             listed = {line.lstrip().split("  ", 1)[0].split(" (", 1)[0]
                                       for line in general.splitlines() if line.startswith("  ")}
                             self.assertEqual(listed, set(expected))
+                            self.assertEqual(general.splitlines()[1],
+                                             "자주 쓰는 명령 · status / update / app / rollback")
                             for flag in flags:
                                 self.assertEqual(invoke(flag), (0, general, ""))
                             for name in (*expected, "init", "app"):
@@ -119,7 +122,7 @@ class TestR13ServerContracts(unittest.TestCase):
                                 self.assertEqual((detail[0], detail[2]), (0, ""))
                                 lines = detail[1].splitlines()
                                 self.assertEqual(lines[0], "uedt-server " + title)
-                                self.assertIn("정상 결과", lines[-1])
+                                self.assertIn("\n정상 결과 · ", detail[1])
                                 self.assertLessEqual(len(lines), 24)
                                 assert_fits(detail[1])
                                 for flag in flags:
@@ -128,6 +131,12 @@ class TestR13ServerContracts(unittest.TestCase):
                                         count += 1
                             self.assertEqual(invoke("init", "--version", "1.2.3", "-?", "verify"),
                                              invoke("help", "init", "verify"))
+                            for flag in flags:
+                                detail = invoke("help", "app", "start")
+                                self.assertEqual(invoke("app", "--folder", "help", flag, "start"), detail)
+                                self.assertEqual(invoke("app", "start", "--folder", "help", flag), detail)
+                            for flag in flags[1:]:
+                                self.assertEqual(invoke("app", "start", "--folder", flag), detail)
                             for args, suggestion in ((("updat",), "update"), (("lg",), "log clean"),
                                                      (("log",), "log clean"),
                                                      (("log", "cleen"), "log clean"),
@@ -153,27 +162,121 @@ class TestR13ServerContracts(unittest.TestCase):
     def test_routes_normal_commands_and_keeps_option_order(self):
         script = REPO / "packaging/linux/dt-setup/tools/uedt-server"
         main = runpy.run_path(str(script))["main"]
-        commands = main.__globals__["COMMANDS"]
-        calls = []
+        namespace = main.__globals__
+        commands = namespace["COMMANDS"]
+        routes = {
+            "update": ("cmd_update_or_check", {"is_update": True}),
+            "check": ("cmd_update_or_check", {"is_update": False}),
+            "status": ("cmd_status", {}),
+            "verify": ("cmd_verify", {}),
+            "rollback": ("cmd_rollback", {}),
+            "enroll": ("cmd_enroll", {}),
+            "init": ("cmd_init", {"phase": "extract"}),
+            "init extract": ("cmd_init", {"phase": "extract"}),
+            "init apply": ("cmd_init", {"phase": "apply"}),
+            "init verify": ("cmd_init", {"phase": "verify"}),
+            "app": ("cmd_app", {"app_action": "status"}),
+            "app status": ("cmd_app", {"app_action": "status"}),
+            "app start": ("cmd_app", {"app_action": "start"}),
+            "app intake": ("cmd_app", {"app_action": "intake"}),
+            "app approve": ("cmd_app", {"app_action": "approve"}),
+            "app promote": ("cmd_app", {"app_action": "promote"}),
+            "app verify": ("cmd_app", {"app_action": "verify"}),
+            "app rollback": ("cmd_app", {"app_action": "rollback"}),
+            "log clean": ("cmd_log_clean", {"log_action": "clean"}),
+        }
+        observed = []
+        codes = {namespace[name].__code__ for name, _ in routes.values()}
 
-        def record(key):
-            return lambda args: calls.append((key, args))
+        class Dispatched(BaseException):
+            pass
 
-        routes = {key: item._replace(handler=record(key)) for key, item in commands.items()}
-        with patch.dict(commands, routes), patch("os.umask"):
-            for key in commands:
-                main(list(key))
-                self.assertEqual(calls[-1][0], key)
-            main(["init"])
-            self.assertEqual(calls[-1][0], ("init", "extract"))
-            main(["app"])
-            self.assertEqual(calls[-1][0], ("app", "status"))
-            main(["init", "--version", "1.2.3", "verify"])
-            self.assertEqual(calls[-1][0], ("init", "verify"))
-            self.assertEqual(calls[-1][1].version, "1.2.3")
-            main(["app", "--project", "demo", "start", "--platform", "windows-x64"])
-            self.assertEqual(calls[-1][0], ("app", "start"))
-            self.assertEqual((calls[-1][1].project, calls[-1][1].platform), ("demo", "windows-x64"))
+        def capture(frame, event, _arg):
+            if event == "call" and frame.f_code in codes:
+                fields = dict(frame.f_locals)
+                options = fields.pop("args", fields.pop("_args", None))
+                observed.append((frame.f_code.co_name, dict(vars(options), **fields)))
+                raise Dispatched()
+
+        def check(args, route, **options):
+            sys.setprofile(capture)
+            try:
+                with self.assertRaises(Dispatched):
+                    main(args)
+            finally:
+                sys.setprofile(None)
+            handler, fields = observed.pop()
+            expected, fixed = routes[route]
+            self.assertEqual(handler, expected, args)
+            self.assertEqual({key: fields.get(key) for key in (*fixed, *options)},
+                             dict(fixed, **options), args)
+
+        with patch("os.umask"):
+            for route in routes:
+                check(route.split(), route)
+            check(["init", "--version", "1.2.3", "verify"], "init verify", version="1.2.3")
+            for args in (["app", "--folder", "help", "start", "--project", "demo"],
+                         ["app", "start", "--project", "demo", "--folder", "help"],
+                         ["app", "start", "--fold", "help", "--project", "demo"]):
+                check(args, "app start", folder="help", project="demo")
+            key = ("check",)
+            with patch.dict(commands, {key: commands[key]._replace(handler=commands[("update",)].handler)}):
+                with self.assertRaises(AssertionError):
+                    check(["check"], "check")
+            print("PASS route test rejects check running with is_update=True")
+
+            values = {"code": "0" * 16, "sha256": "0" * 64, "previous_config": "/fixture/last.json",
+                      "version": "1.2.3", "project": "demo", "platform": "linux-x64",
+                      "folder": "help", "env": "prod", "channel": "stable", "keep": 30}
+            for route in routes:
+                out = StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(main(["help", *route.split()]), 0)
+                lines = out.getvalue().splitlines()[1:]
+                sample_count = 0
+                for line in lines:
+                    line = line.strip()
+                    if line.startswith("uedt-server "):
+                        check(shlex.split(line)[1:], route)
+                        sample_count += 1
+                    elif line.startswith("--"):
+                        option = line.split()[0]
+                        key = option[2:].replace("-", "_")
+                        check([*route.split(), option, str(values[key])], route, **{key: values[key]})
+                self.assertGreater(sample_count, 0)
+
+    @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
+    def test_check_runs_preflight_and_update_runs_apply(self):
+        script = REPO / "packaging/linux/dt-setup/tools/uedt-server"
+        main = runpy.run_path(str(script))["main"]
+        with tempfile.TemporaryDirectory(prefix="uedt-server-help-route-") as tmp:
+            root = Path(tmp)
+            bundle = root / "bundle"
+            work = root / "work"
+            log = root / "step.log"
+            archive = work / "archive"
+            digest = "a" * 64
+            stubs = {
+                "operator_home": lambda: (None, root),
+                "require_tty": lambda: None,
+                "safe_copy_upload_archive": lambda *_args, **_kwargs: (work, archive, digest),
+                "extract_and_verify_bundle": lambda *_args: bundle,
+                "read_bundle_version": lambda *_args: "1.2.3",
+                "make_tmp_log_file": lambda *_args: log,
+            }
+            with patch.dict(main.__globals__, stubs), patch("os.umask"), patch("subprocess.run") as run, patch(
+                    "subprocess.call", return_value=0) as call, patch.object(sys, "stdout"):
+                run.return_value = SimpleNamespace(returncode=0, stdout=b"preflight output\n")
+                self.assertEqual(main(["check", "--code", digest]), 0)
+                args = run.call_args[0][0]
+                self.assertEqual(args[4], "preflight")
+                self.assertNotIn("--cleanup-old-folders", args)
+                call.assert_not_called()
+                self.assertEqual(main(["update", "--code", digest]), 0)
+                args = call.call_args[0][0]
+                self.assertEqual(args[4], "apply")
+                self.assertIn("--cleanup-old-folders", args)
+                self.assertEqual(run.call_count, 1)
 
     @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
     def test_bundled_help_stands_alone_with_ascii_locale(self):

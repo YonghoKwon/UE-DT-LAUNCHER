@@ -4,6 +4,7 @@
 from ci_text import configure_console
 configure_console()
 
+import argparse
 import ast
 import contextlib
 import io
@@ -13,16 +14,26 @@ from pathlib import Path
 import platform
 import py_compile
 import runpy
+import shlex
 import stat
 import subprocess
 import sys
 import tempfile
 import unicodedata
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "uedt-linux"
+ROUTES = {
+    "status": ("cmd_status", ()), "disk status": ("cmd_disk_status", ()),
+    "location": ("cmd_location", ()), "location show": ("cmd_location", ("show",)),
+    "location set": ("cmd_location", ("set",)), "location adopt": ("cmd_location", ("adopt",)),
+    "update": ("cmd_update", ()), "run": ("cmd_run", ()), "setup": ("cmd_setup", ()),
+    "enroll-finish": ("cmd_enroll_finish", ()), "enroll-retry": ("cmd_enroll_retry", ()),
+    "adopt": ("cmd_adopt", ()), "uninstall": ("cmd_uninstall", ()), "log clean": ("cmd_log_clean", ()),
+}
 
 
 def test_syntax_and_py36_compat():
@@ -46,6 +57,7 @@ def test_help():
         return
     main = runpy.run_path(str(SCRIPT))["main"]
     namespace = main.__globals__
+    flags = ("help", "--help", "-help", "-h", "-?")
 
     def invoke(args):
         out, err = io.StringIO(), io.StringIO()
@@ -106,8 +118,9 @@ def test_help():
                         assert_fits(general, 24)
                         listed = {line.lstrip().split("  ", 1)[0] for line in general.splitlines()
                                   if line.startswith("  ")}
-                        assert listed == set(expected)
-                        for flag in ("help", "--help", "-help", "-h", "-?"):
+                        assert listed == set(expected) - {"location adopt"}
+                        assert general.splitlines()[1] == "자주 쓰는 명령 · update / status / run"
+                        for flag in flags:
                             assert invoke([flag]) == (0, general, "")
                         for name in (*expected, "location show"):
                             args = name.split()
@@ -116,13 +129,26 @@ def test_help():
                             title = "location" if name == "location show" else name
                             assert result[1].splitlines()[0] == "uedt-linux " + title
                             assert_fits(result[1], 24)
-                            assert "정상 결과" in result[1].splitlines()[-1]
-                            for flag in ("help", "--help", "-help", "-h", "-?"):
+                            assert "\n정상 결과 · " in result[1]
+                            for flag in flags:
                                 for pos in range(len(args) + 1):
                                     assert invoke(args[:pos] + [flag] + args[pos:]) == result
                                     count += 1
                             if name == "run":
                                 assert invoke(["run", "--help", "--", "-?"]) == result
+                        assert invoke(["location", "set", "help"]) == invoke(["help", "location", "set"])
+                        for args in (["enroll-retry", "--name", "help", "--rejection", "fixture"],
+                                     ["location", "show", "--output", "help"]):
+                            title = args[:2] if args[0] == "location" else args[:1]
+                            detail = invoke(["help", *title])
+                            for flag in flags:
+                                assert invoke([flag, *args]) == detail
+                                assert invoke([*args, flag]) == detail
+                            option = "--output" if args[0] == "location" else "--name"
+                            for flag in flags[1:]:
+                                modified = args[:]
+                                modified[modified.index(option) + 1] = flag
+                                assert invoke(modified) == detail
 
                         for args, suggestion in ((["updat"], "update"), (["diks"], "disk status"),
                                                  (["disk"], "disk status"),
@@ -151,6 +177,136 @@ def test_help():
     assert res.returncode == 2 and not res.stdout
     assert "하위 명령을 지정하세요" in res.stderr.decode("utf-8")
     print("PASS help and dispatch agree, {} placements without dispatch or file changes".format(count))
+
+
+def test_routes():
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    commands = namespace["COMMANDS"]
+    observed = []
+    codes = {namespace[name].__code__ for name, _ in ROUTES.values()}
+
+    class Dispatched(BaseException):
+        pass
+
+    def capture(frame, event, _arg):
+        if event == "call" and frame.f_code in codes:
+            observed.append((frame.f_code.co_name, tuple(frame.f_locals["argv"])))
+            raise Dispatched()
+
+    def check(args, expectation):
+        sys.setprofile(capture)
+        try:
+            main(args)
+        except Dispatched:
+            assert observed.pop() == expectation, args
+        else:
+            raise AssertionError("command did not dispatch: " + repr(args))
+        finally:
+            sys.setprofile(None)
+
+    with patch("os.geteuid", return_value=65534):
+        for command, expectation in ROUTES.items():
+            check(command.split(), expectation)
+        for options in (["--name", "help", "--rejection", "fixture"],
+                        ["--rejection", "fixture", "--name", "help"]):
+            check(["enroll-retry", *options], ("cmd_enroll_retry", tuple(options)))
+        for options in (["show", "--output", "help", "--error-details"],
+                        ["--config", "cfg", "--launcher", "launcher", "show", "--output", "help"]):
+            check(["location", *options], ("cmd_location", tuple(options)))
+        status, update = commands[("status",)], commands[("update",)]
+        swapped = {("status",): status._replace(handler=update.handler),
+                   ("update",): update._replace(handler=status.handler)}
+        with patch.dict(commands, swapped):
+            try:
+                check(["status"], ROUTES["status"])
+            except AssertionError:
+                print("PASS route test rejects swapped status/update handlers")
+            else:
+                raise AssertionError("route test accepted swapped handlers")
+
+
+def test_documented_arguments(launcher=None):
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    values = {
+        "--launcher": "/fixture/UeDtLauncher", "--config": "/fixture/app.json",
+        "--output": "result.txt", "--layout": "simple", "--operation-id": "a" * 32,
+        "--resume-id": "b" * 32, "--name": "help", "--rejection": "fixture",
+        "--confirmation": "fixture", "--keep": "30",
+    }
+    forwarded = {"cmd_location", "cmd_adopt", "cmd_run", "cmd_log_clean"}
+
+    class OperationBoundary(BaseException):
+        pass
+
+    def boundary(*_args, **_kwargs):
+        raise OperationBoundary()
+
+    real_run = subprocess.run
+    with tempfile.TemporaryDirectory(prefix="uedt-linux-help-options-") as tmp:
+        fixture = Path(tmp)
+        config = fixture / "launcher.config.json"
+        config.write_bytes(b"{")  # Stop accepted arguments at an unreadable registration.
+        config.chmod(0o600)
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_DATA_HOME=tmp)
+
+        def check_forwarded(argv, args):
+            if launcher is not None:
+                result = real_run([str(launcher), *argv[1:]], cwd=tmp, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                expected = 0 if argv[1] == "log" else 1
+                assert result.returncode == expected, (args, argv, result.stderr)
+            return SimpleNamespace(returncode=0)
+
+        for name, (handler, _) in ROUTES.items():
+            if name == "location show":
+                continue
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                assert main(["help", *name.split()]) == 0
+            document = output.getvalue()
+            options = []
+            option_block = document.split("\n옵션\n", 1)[1].split("\n\n예시\n", 1)[0]
+            for line in option_block.splitlines():
+                syntax = line.strip().split("  ", 1)[0]
+                if not syntax.startswith("--"):
+                    continue
+                option = syntax.split()[0]
+                operands = [values[option]] if " " in syntax else []
+                options.append([option, *operands])
+            examples = [shlex.split(line.strip())[1:] for line in document.splitlines()
+                        if line.startswith("  uedt-linux ")]
+            assert examples, document
+            # All sample UI-only values are validated before the stubbed operation boundary.
+            example = examples[0]
+            if name == "location":
+                example = ["location", "show"]
+            for option in options:
+                examples.append(example + option)
+            with patch("os.geteuid", return_value=65534), patch("sys.stdin.isatty", return_value=True), patch(
+                    "builtins.input", side_effect=lambda prompt: "demo" if "이름" in prompt else "fixture"):
+                for args in examples:
+                    def run(argv, **_kwargs):
+                        return check_forwarded(argv, args)
+
+                    def resolve(*_args, **_kwargs):
+                        if handler in forwarded:
+                            return "/fixture/UeDtLauncher", str(config)
+                        boundary()
+
+                    with patch.dict(namespace, {"resolve_target": resolve, "load_saved_state": boundary,
+                                               "load_enrollment_context": boundary,
+                                               "resolve_active_launcher": lambda base, *_a, **_kw: (base, False),
+                                               "supports_subcommand": lambda *_args: True}), patch(
+                            "subprocess.run", side_effect=run) as process:
+                        try:
+                            code = main(args)
+                        except OperationBoundary:
+                            assert handler not in forwarded, args
+                        else:
+                            assert handler in forwarded and code == 0 and process.called, args
+    print("PASS all Linux help examples and options reached their parser boundaries")
 
 
 def test_linux_behavior():
@@ -293,6 +449,12 @@ def test_linux_behavior():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--launcher", type=Path, help="Published Linux launcher for forwarded options")
+    options = parser.parse_args()
     test_syntax_and_py36_compat()
     test_help()
+    if platform.system() == "Linux":
+        test_routes()
+        test_documented_arguments(options.launcher.resolve() if options.launcher else None)
     test_linux_behavior()
