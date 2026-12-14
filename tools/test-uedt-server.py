@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Unit and contract tests for R13-1 (uedt-server, launcher-checksums, log clean, folder cleanup, site_values)."""
 
+from ci_text import configure_console
+configure_console()
+
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from importlib import import_module
 from io import StringIO
 import json
 import os
+from os import open as open_directory_fd
 from pathlib import Path
 import runpy
 import stat
@@ -283,7 +287,7 @@ class TestR13ServerContracts(unittest.TestCase):
             upload = home / "uedt-upload"
             upload.mkdir(mode=0o755)
             arc = upload / "ue-dt-server-rhel84.tar.gz"
-            with tarfile.open(str(arc), "w:gz") as tf:
+            with tarfile.TarFile.gzopen(str(arc), "w"):
                 pass
             actual_sha = sha256_bytes(arc.read_bytes())
             user = SimpleNamespace(pw_name="tester")
@@ -380,7 +384,7 @@ class TestR13ServerContracts(unittest.TestCase):
             })
 
             # Active exclusive lock on $HOME must block log clean
-            fd = os.open(str(home), os.O_RDONLY | os.O_DIRECTORY)
+            fd = open_directory_fd(str(home), os.O_RDONLY | os.O_DIRECTORY)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with patch.dict(mod["cmd_log_clean"].__globals__, {

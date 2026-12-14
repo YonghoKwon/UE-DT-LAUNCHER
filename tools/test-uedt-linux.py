@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/uedt-linux (cross-platform syntax + Linux behavior)."""
 
+from ci_text import configure_console
+configure_console()
+
 import ast
 import contextlib
 import io
