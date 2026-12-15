@@ -2036,7 +2036,15 @@ def guide_124_tests(base):
         assert "새 서버의 첫 PC라면 [8장 첫 PC용 배포 준비](#first-server-apps)" in chapters[chapter]
         assert "6/7에서 해당 앱의 권장판을 지정한 뒤 진행" in chapters[chapter]
     init_steps = dict(short.split_steps(chapters["2"]))
-    assert "su - demo-server-user" in init_steps["2/5 설정하고 설치"]
+    assert "시스템 nginx를 설치·시작해 80번 포트에서 HTTP 응답" in chapters["2"]
+    assert "배포 서버용 18500번 포트는 비워" in chapters["2"]
+    setup = init_steps["2/5 설정하고 설치"]
+    assert "su - demo-server-user" in setup
+    assert "`signingKeyId`는 `demo-signing-id`처럼 새로 만들 서명키의 이름" in setup
+    assert "설치 단계가 서명키와 공개키를 만듭니다" in setup and "`Unmanaged destination`" in setup
+    verify = init_steps["4/5 연결 확인"]
+    assert "연결 확인을 마친 뒤 첫 배포 전에 새 서명키를 암호화해 백업" in verify
+    assert "/docs/operations/server.md#배포-서명키" in verify
     assert "(#first-server-apps)의 1~3번을 마칩니다." in init_steps["5/5 첫 PC용 권장판 준비"]
     assert "**현재 권장판 · 없음**" in app["6/7 권장판 지정"]
     pilot = app["[선택] 일반 Windows PC 한 대에서 확인"]

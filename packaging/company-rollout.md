@@ -105,7 +105,9 @@ uedt-server update --code {{CODE}}
 
 [장비 · 계정] 패키징 서버 · `demo-server-user` 및 nginx 관리자
 
-Rocky/RHEL 8.4 x86-64, Python 3, GNU tar, 로컬 XFS의 `/dt`, 사용자 systemd와 linger를 준비합니다.
+Rocky/RHEL 8.4 x86-64(glibc 2.28), Python 3, GNU tar와 점검 도구(`awk`, `bash`, `curl`, `df`, `findmnt`, `getconf`, `install`, `loginctl`, `openssl`, `pgrep`, `realpath`, `ss`, `systemctl`)를 준비합니다. 운영 계정에 쓰기·실행 권한이 있고 여유 공간이 충분한 로컬 XFS의 `/dt`를 준비하고 사용자 systemd와 linger를 켭니다.
+
+설치 전에 시스템 nginx를 설치·시작해 80번 포트에서 HTTP 응답을 확인합니다. 배포 서버용 18500번 포트는 비워 둡니다.
 
 ### 1/5 번들 준비
 
@@ -124,7 +126,7 @@ Rocky/RHEL 8.4 x86-64, Python 3, GNU tar, 로컬 XFS의 `/dt`, 사용자 systemd
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어간 같은 운영 계정에서 계속합니다. 앞에서 표시한 `company-dt-setup.conf`를 엽니다. `operatorUser`는 `demo-server-user`,
-`publicUrl`은 `http://updates.example.test:80`, `signingKeyId`는 승인된 기존 키의 `demo-signing-id`를 넣습니다.
+`publicUrl`은 `http://updates.example.test:80`, `signingKeyId`는 `demo-signing-id`처럼 새로 만들 서명키의 이름을 넣습니다. `init apply`의 설치 단계가 서명키와 공개키를 만듭니다. 새 서버의 `/dt/keys`에 기존 키 파일을 미리 배치하면 `Unmanaged destination`으로 설치가 중단됩니다.
 새 서버는 `nginxMode`에 `cutover`를 넣고 기존 배포 점검 경로인 `legacyProbe`가 404인지 확인합니다. 정적 배포를 병행할 서버는 `coexist`와 기존 점검 경로를 씁니다.
 
 ```bash
@@ -160,6 +162,8 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 ```
 
 정상 화면 · `✅ init verify 완료 · 로그 ...`
+
+연결 확인을 마친 뒤 첫 배포 전에 새 서명키를 암호화해 백업하고 승인된 오프라인 위치에 보관합니다. [배포 서명키 백업](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{{COMMIT}}/docs/operations/server.md#배포-서명키)
 
 ### 5/5 첫 PC용 권장판 준비
 
