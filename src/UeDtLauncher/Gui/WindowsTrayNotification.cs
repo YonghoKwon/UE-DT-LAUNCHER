@@ -10,10 +10,10 @@ internal static class WindowsTrayNotification
     internal static void TryShow(string project, bool completed, bool canLaunch, Action<string> recordFailure)
         => TryShowMessage(Message(project, completed, canLaunch), completed, recordFailure);
 
-    internal static void TryShowLauncherFailure(string message, Action<string> recordFailure)
-        => TryShowMessage(message, false, recordFailure);
+    internal static void TryShowLauncherFailure(string message, Action<string> recordFailure, Action open)
+        => TryShowMessage(message, false, recordFailure, open);
 
-    private static void TryShowMessage(string message, bool completed, Action<string> recordFailure)
+    private static void TryShowMessage(string message, bool completed, Action<string> recordFailure, Action? open = null)
     {
         RunGuarded(() =>
         {
@@ -21,7 +21,7 @@ internal static class WindowsTrayNotification
             // Shell Show can wait until dismissal. Keep it off both the UI thread and the thread pool.
             var worker = new Thread(() => RunGuarded(() =>
             {
-                if (OperatingSystem.IsWindows()) Show(message, completed);
+                if (OperatingSystem.IsWindows()) Show(message, completed, open);
             }, recordFailure)) { IsBackground = true };
             worker.SetApartmentState(ApartmentState.STA);
             worker.Start();
@@ -49,7 +49,7 @@ internal static class WindowsTrayNotification
         : canLaunch ? $"{project} · 설치 완료. 런처에서 실행" : $"{project} · 설치 완료";
 
     [SupportedOSPlatform("windows")]
-    private static void Show(string message, bool completed)
+    private static void Show(string message, bool completed, Action? open)
     {
         const uint noSound = 0x10;
         const uint respectQuietTime = 0x80;
@@ -64,7 +64,7 @@ internal static class WindowsTrayNotification
             notification.SetIconInfo(IntPtr.Zero, title);
             notification.SetBalloonInfo(title, message, (completed ? 1u : 2u) | noSound | respectQuietTime);
             notification.SetBalloonRetry(5000, 0, 0);
-            notification.Show(IntPtr.Zero, 1000, IntPtr.Zero);
+            notification.Show(IntPtr.Zero, 1000, open is null ? null : new NotificationCallback(open));
         }
         finally
         {
@@ -78,6 +78,23 @@ internal static class WindowsTrayNotification
         void SetBalloonInfo([MarshalAs(UnmanagedType.LPWStr)] string title, [MarshalAs(UnmanagedType.LPWStr)] string text, uint flags);
         void SetBalloonRetry(uint showTime, uint interval, uint retryCount);
         void SetIconInfo(IntPtr icon, [MarshalAs(UnmanagedType.LPWStr)] string tooltip);
-        void Show(IntPtr queryContinue, uint pollInterval, IntPtr callback);
+        void Show(IntPtr queryContinue, uint pollInterval,
+            [MarshalAs(UnmanagedType.Interface)] ILauncherTrayNotificationCallback? callback);
     }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    private sealed class NotificationCallback(Action open) : ILauncherTrayNotificationCallback
+    {
+        public void OnBalloonUserClick(IntPtr position) => open();
+        public void OnLeftClick(IntPtr position) => open();
+        public void OnContextMenu(IntPtr position) { }
+    }
+}
+
+[ComVisible(true), Guid("19108294-0441-4AFF-8013-FA0A730B0BEA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ILauncherTrayNotificationCallback
+{
+    void OnBalloonUserClick(IntPtr position);
+    void OnLeftClick(IntPtr position);
+    void OnContextMenu(IntPtr position);
 }

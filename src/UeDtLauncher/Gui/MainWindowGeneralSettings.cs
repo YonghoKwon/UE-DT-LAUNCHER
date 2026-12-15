@@ -34,6 +34,7 @@ public sealed partial class MainWindow
             traySettings.Children.Add(Identify(Muted(
                 "처음 설정의 업데이트 확인을 마치면 런처 업데이트 자동 적용을 설정할 수 있습니다.",
                 LauncherVisualTokens.FontCaption), "auto-apply-first-launch-pending", "런처 업데이트 자동 적용 보류 안내"));
+        if (LauncherRecoveryPanel(ConfigPath) is { } recovery) general.Children.Add(DialogCard(recovery));
         general.Children.Add(DialogCard(traySettings));
         Window? dialog = null;
         var feedback = CopyFeedback("settings-feedback");

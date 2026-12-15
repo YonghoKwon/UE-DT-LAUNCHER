@@ -188,6 +188,7 @@ public sealed partial class MainWindow
             {
                 finished = true;
                 if (cancellation.IsCancellationRequested) cancellation.Dispose();
+                else if (LauncherRecoveryPanel(path) is { } recovery) body.Children.Add(recovery);
             }
         };
         dialog.Show(PresentationWindow);

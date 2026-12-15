@@ -51,7 +51,7 @@ public sealed partial class MainWindow : Window
         return button;
     }
 
-    private Button SecondaryButton(string text, EventHandler<RoutedEventArgs> handler, double height)
+    private Button SecondaryButton(string text, EventHandler<RoutedEventArgs>? handler, double height)
     {
         var button = BaseButton(text, handler, height, Fg());
         button.Classes.Add("posco-secondary");
@@ -61,7 +61,7 @@ public sealed partial class MainWindow : Window
         return button;
     }
     private Button SmallButton(string text, EventHandler<RoutedEventArgs> handler) => SecondaryButton(text, handler, 34);
-    private Button BaseButton(string text, EventHandler<RoutedEventArgs> handler, double height, IBrush color)
+    private Button BaseButton(string text, EventHandler<RoutedEventArgs>? handler, double height, IBrush color)
     {
         var button = new Button
         {

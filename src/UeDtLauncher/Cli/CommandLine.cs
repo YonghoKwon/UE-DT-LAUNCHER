@@ -175,6 +175,7 @@ public static partial class Program
         output.WriteLine("  " + UninstallUsage);
         output.WriteLine("  doctor --update-folder (Windows)");
         output.WriteLine("  --version · --build-info · --active-launcher-path [--config <설정>]");
+        output.WriteLine("  launcher-update status|undo [--config <설정>] (Windows 1.2.4 슬롯에서 첫 시작 실패 복구)");
         output.WriteLine("  update-check --expect <버전> --commit <커밋> --config <설정>");
         output.WriteLine("  diagnostics export --config launcher.config.json [--output <diagnostics.zip>]");
         output.WriteLine("  scheduled-check --config <config.json> (one query/status cycle; default disabled, explicit interval required; never installs/starts apps)");
