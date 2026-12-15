@@ -77,7 +77,7 @@ internal static class InstalledAppRemovalState
         if (!OperatingSystem.IsWindows()) return false;
         var marker = Marker(directory, Path.Combine(directory, BackupManager.MetaDirName), null, true);
         return File.Exists(marker) && Read(marker, directory) is { } record &&
-            record.DirectoryIdentity == PortableUninstallFiles.DirectoryIdentity(directory);
+            record.DirectoryIdentity == PortableUninstallFiles.DirectoryIdentity(directory, appDataRoot: directory);
     }
 }
 

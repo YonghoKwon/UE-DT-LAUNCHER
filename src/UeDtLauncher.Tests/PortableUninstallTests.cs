@@ -768,7 +768,7 @@ public sealed class PortableUninstallTests
             await JsonFiles.WriteAsync(Configuration, Settings());
         }
 
-        internal async Task<SimpleInstallLayout> ConfigureSimpleApp(string pcName, string environment = "prod")
+        internal async Task<SimpleInstallLayout> ConfigureSimpleApp(string pcName, string environment = "prod", string? installPath = null)
         {
             var settings = Settings();
             settings.Security.CredentialName = pcName;
@@ -776,7 +776,7 @@ public sealed class PortableUninstallTests
             var key = PortableInstallLocations.TrackSimpleKey("fixture", environment, "stable", "windows-x64");
             settings.PortableInstallLocations = new()
             {
-                [key] = new(System.IO.Path.Combine(Path, "simple-app"), Guid.Empty.ToString("N"))
+                [key] = new(installPath ?? System.IO.Path.Combine(Path, "simple-app"), Guid.Empty.ToString("N"))
             };
             await JsonFiles.WriteAsync(Configuration, settings);
             return SimpleInstallLayout.Find(settings, "fixture", "windows-x64")!;

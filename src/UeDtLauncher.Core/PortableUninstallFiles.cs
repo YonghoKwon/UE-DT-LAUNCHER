@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Buffers;
 using System.Security.Cryptography;
 using System.Runtime.Versioning;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher;
@@ -9,7 +11,12 @@ namespace UeDtLauncher;
 internal sealed record UninstallFile(string Path, long Bytes, string Identity, string Sha256, bool VerifiedSlot,
     string? MountRoot, bool CurrentOwnerOnly, WindowsPathLease.FileIdentity FileId)
 {
-    internal string? AppDataRoot { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AppDataRoot { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SharedWrite { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProtectedPermissions { get; init; }
 }
 
 internal static partial class LogFileCleanup
@@ -28,6 +35,18 @@ internal static partial class LogFileCleanup
     internal static bool CanDeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: false);
 
     internal static bool DeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: true);
+
+    internal static (T Value, UninstallFile Proof) ReadAppRemovalDocument<T>(string path, int limit, string? appDataRoot)
+    {
+        using var directory = OpenUninstallDirectory(Path.GetDirectoryName(path)!, appDataRoot: appDataRoot);
+        using var file = directory.Open(path, delete: false);
+        using var bytes = new MemoryStream();
+        var proof = ReadUninstallFile(directory, file, path, false, null, false, capture: bytes, limit: limit) with
+        { AppDataRoot = appDataRoot };
+        bytes.Position = 0;
+        var value = JsonSerializer.Deserialize<T>(bytes, JsonFiles.Options) ?? throw new InvalidDataException();
+        return (value, proof);
+    }
 
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
     internal static void CheckHeldLinuxUninstallLock(string path, Microsoft.Win32.SafeHandles.SafeFileHandle handle,
@@ -101,10 +120,13 @@ internal static partial class LogFileCleanup
 
     private static DirectoryBinding OpenUninstallDirectory(string path, bool currentOwnerOnly = false, string? appDataRoot = null)
     {
+        if (appDataRoot is not null && (!OperatingSystem.IsWindows() || Path.GetDirectoryName(appDataRoot) is null ||
+            !(Paths.Equals(appDataRoot, path) || SafePath.IsInside(appDataRoot, path, SafePath.FileSystemComparison))))
+            throw new BoundaryException("승인한 앱 폴더 밖의 파일은 남깁니다.");
         if (HasProtectedComponent(path) && !(OperatingSystem.IsWindows() && appDataRoot is not null &&
             !HasProtectedComponent(appDataRoot) && SafePath.IsInside(appDataRoot, path, SafePath.FileSystemComparison)))
             throw new BoundaryException("보호 폴더를 보존합니다.");
-        if (OperatingSystem.IsWindows()) return new WindowsDirectory(path, allowTrustedOwner: !currentOwnerOnly);
+        if (OperatingSystem.IsWindows()) return new WindowsDirectory(path, allowTrustedOwner: !currentOwnerOnly, appRoot: appDataRoot);
         if (OperatingSystem.IsLinux()) return new LinuxDirectory(path, allowStickyDirectory: path == "/tmp");
         throw new PlatformNotSupportedException();
     }
@@ -127,10 +149,12 @@ internal static partial class LogFileCleanup
     }
 
     private static UninstallFile ReadUninstallFile(DirectoryBinding directory, Microsoft.Win32.SafeHandles.SafeFileHandle file,
-        string path, bool verifiedSlot, string? mountRoot, bool currentOwnerOnly, Func<string, SafeFileHandle, Item>? proof = null)
+        string path, bool verifiedSlot, string? mountRoot, bool currentOwnerOnly, Func<string, SafeFileHandle, Item>? proof = null,
+        Stream? capture = null, long limit = long.MaxValue)
     {
         proof ??= directory.Read;
         var before = proof(path, file);
+        if (before.Bytes > limit) throw new InvalidDataException("앱 설치 기록의 크기를 확인해 주세요.");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
@@ -142,25 +166,29 @@ internal static partial class LogFileCleanup
                 var read = RandomAccess.Read(file, buffer.AsSpan(0, length), offset);
                 if (read == 0) throw new IOException("파일이 바뀌었습니다.");
                 hash.AppendData(buffer, 0, read);
+                capture?.Write(buffer, 0, read);
                 offset += read;
             }
         }
         finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
         var digest = Convert.ToHexString(hash.GetHashAndReset());
         if (proof(path, file) != before) throw new IOException("파일이 바뀌었습니다.");
-        return new(path, before.Bytes, Identity(before), digest, verifiedSlot, mountRoot, currentOwnerOnly, before.FileId);
+        return new(path, before.Bytes, Identity(before), digest, verifiedSlot, mountRoot, currentOwnerOnly, before.FileId)
+        { SharedWrite = before.SharedWrite, ProtectedPermissions = !before.PlainInheritance };
     }
 
     private static string Identity(Item item) => $"{item.Directory}/{item.File}";
 
-    internal static void RemoveEmptyUninstallDirectory(string path)
+    internal static void RemoveEmptyUninstallDirectory(string path, string identity, string? appDataRoot)
     {
         if (Directory.EnumerateFileSystemEntries(path).Any()) return;
         if (OperatingSystem.IsWindows())
         {
-            var identity = WindowsPathLease.ReadDirectoryIdentity(path);
+            var expected = WindowsPathLease.ReadDirectoryIdentity(path);
+            if (expected.ToString() != identity) throw new IOException("폴더가 바뀌었습니다.");
             using var scope = new WindowsPathLease();
-            using var handle = scope.OpenDirectoryForMutation(path, identity);
+            using var handle = scope.OpenDirectoryForMutation(path, expected, readSecurity: appDataRoot is not null);
+            if (appDataRoot is not null) _ = RequireAppOwner(handle);
             WindowsPathLease.DeleteVerifiedPath(handle);
         }
         else if (OperatingSystem.IsLinux())
@@ -180,16 +208,17 @@ internal static partial class LogFileCleanup
 internal static class PortableUninstallFiles
 {
     [SupportedOSPlatform("windows")]
-    internal static void PreserveSiblingDirectory(string path, string destination, string identity)
+    internal static void PreserveSiblingDirectory(string path, string destination, string identity, string? appDataRoot = null)
     {
         if (!SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(destination)) ||
-            DirectoryIdentity(path) != identity || Attributes(destination) is not null)
+            DirectoryIdentity(path, appDataRoot: appDataRoot) != identity || Attributes(destination) is not null)
             throw new IOException("보존 폴더의 위치나 신원을 확인할 수 없습니다.");
         LauncherSlotPaths.CheckWrite(destination);
         var expected = WindowsPathLease.ReadDirectoryIdentity(path);
         if (expected.ToString() != identity) throw new IOException("보관 폴더가 바뀌었습니다.");
         using var lease = new WindowsPathLease();
-        using var source = lease.OpenDirectoryForMutation(path, expected);
+        using var source = lease.OpenDirectoryForMutation(path, expected, readSecurity: appDataRoot is not null);
+        if (appDataRoot is not null) _ = LogFileCleanup.RequireAppOwner(source);
         lease.RenameIntoPinnedDirectory(source, destination);
     }
 
@@ -205,17 +234,18 @@ internal static class PortableUninstallFiles
     {
         if (Attributes(path) is null) return;
         if (DirectoryIdentity(path, mountRoot, appDataRoot) != identity) throw new IOException("폴더가 바뀌었습니다.");
-        LogFileCleanup.RemoveEmptyUninstallDirectory(path);
+        LogFileCleanup.RemoveEmptyUninstallDirectory(path, identity, appDataRoot);
     }
 
-    internal static void CheckDirectoryDeletion(string path, string identity, string? mountRoot)
+    internal static void CheckDirectoryDeletion(string path, string identity, string? mountRoot, string? appDataRoot = null)
     {
-        if (DirectoryIdentity(path, mountRoot) != identity) throw new IOException("폴더가 바뀌었습니다.");
+        if (DirectoryIdentity(path, mountRoot, appDataRoot) != identity) throw new IOException("폴더가 바뀌었습니다.");
         if (!OperatingSystem.IsWindows()) return;
         var expected = WindowsPathLease.ReadDirectoryIdentity(path);
         if (expected.ToString() != identity) throw new IOException("폴더가 바뀌었습니다.");
         using var scope = new WindowsPathLease();
-        using var handle = scope.OpenDirectoryForMutation(path, expected);
+        using var handle = scope.OpenDirectoryForMutation(path, expected, readSecurity: appDataRoot is not null);
+        if (appDataRoot is not null) _ = LogFileCleanup.RequireAppOwner(handle);
     }
 
     internal static FileAttributes? Attributes(string path)
@@ -230,7 +260,7 @@ internal static class PortableUninstallFiles
             catch (FileNotFoundException) { return null; }
             catch (DirectoryNotFoundException) { return null; }
             if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("링크 또는 정션을 보존합니다.");
+                throw new LogFileCleanup.BoundaryException("링크 또는 정션을 보존합니다. 실제 설치 폴더를 확인해 주세요.");
         }
         return attributes;
     }

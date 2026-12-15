@@ -324,7 +324,8 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 recordPath = InstalledAppRemovalState.Marker(candidate.Path, metadata, candidate.SwapJournal, candidate.Previous);
                 removal = InstalledAppRemovalState.Read(recordPath, candidate.Path);
                 if (candidate.Previous && removal is not null && Directory.Exists(candidate.Path) &&
-                    PortableUninstallFiles.DirectoryIdentity(candidate.Path) != removal.DirectoryIdentity) removal = null;
+                    PortableUninstallFiles.DirectoryIdentity(candidate.Path,
+                        appDataRoot: OperatingSystem.IsWindows() ? candidate.Path : null) != removal.DirectoryIdentity) removal = null;
                 if (candidate.Simple && candidate.Previous && removal is null &&
                     Path.GetFileName(candidate.Path).Contains(".preserved-", StringComparison.OrdinalIgnoreCase) &&
                     !Exists(metadata, metadataRoot)) return null;

@@ -161,7 +161,8 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
         var previous = !SafePath.FileSystemComparer.Equals(folder, Root);
         if (InstalledAppRemovalState.Read(InstalledAppRemovalState.Marker(folder, metadata, JournalPath, previous), folder)
             is { Complete: false } removal && (!previous || Directory.Exists(folder) &&
-                PortableUninstallFiles.DirectoryIdentity(folder) == removal.DirectoryIdentity)) return null;
+                PortableUninstallFiles.DirectoryIdentity(folder,
+                    appDataRoot: OperatingSystem.IsWindows() ? folder : null) == removal.DirectoryIdentity)) return null;
         if (!Directory.Exists(metadata) && !File.Exists(metadata)) return null;
         var marker = SafePath.ResolveInsideChecked(folder, $"{Metadata}/identity.json");
         if (!File.Exists(marker) || new FileInfo(marker).Length > 8192)

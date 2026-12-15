@@ -24,7 +24,7 @@ internal sealed partial class PortableUninstall
     internal AppRemovalPlan ReadAppRemoval(string project, string? selectedPath, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        var settings = LogFileCleanup.ReadUninstallFile(configuration);
+        var settings = ReadRemovalConfiguration();
         var inventory = ReadAppRemovalInventory(token);
         var targets = inventory.Folders.Where(app => Paths.Equals(app.Project, project) &&
             (selectedPath is null || Paths.Equals(app.Path, selectedPath)) &&
@@ -34,8 +34,15 @@ internal sealed partial class PortableUninstall
         var plans = targets.Select(app => ReadRemovalTarget(app, inventory, token)).ToArray();
         if (selectedPath is null && inventory.BlockedPaths.Count != 0)
             throw new Refused("모든 설치 폴더를 확인할 수 없습니다. 설치 위치와 접근 권한을 확인하세요.");
-        if (LogFileCleanup.ReadUninstallFile(configuration) != settings) throw ChangedRemoval();
+        if (ReadRemovalConfiguration() != settings) throw ChangedRemoval();
         return new(project, selectedPath, settings, plans);
+    }
+
+    private UninstallFile ReadRemovalConfiguration()
+    {
+        try { return LogFileCleanup.ReadUninstallFile(configuration, currentOwnerOnly: true); }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        { throw new Refused("현재 Windows 계정의 보호된 등록 설정을 확인할 수 없습니다. 앱을 설치한 등록으로 다시 열어 주세요."); }
     }
 
     private InstalledAppInventory ReadAppRemovalInventory(CancellationToken token)
@@ -110,7 +117,7 @@ internal sealed partial class PortableUninstall
             catch (RelocationBlockedException)
             { throw new Refused("설치·업데이트·복구 작업이 진행 중이거나 기록이 남아 있습니다. 해당 작업을 먼저 끝내 주세요."); }
 
-            var identity = PortableUninstallFiles.DirectoryIdentity(app.Path);
+            var identity = PortableUninstallFiles.DirectoryIdentity(app.Path, appDataRoot: app.Path);
             var prior = InstalledAppRemovalState.Read(InstalledAppRemovalState.Marker(app), app.Path);
             if (prior is { Complete: true } && !File.Exists(Path.Combine(app.Metadata, "install-state.json")))
                 throw new Refused("설치 삭제가 끝났습니다.");
@@ -121,7 +128,7 @@ internal sealed partial class PortableUninstall
             if (!Paths.Equals(host.Path, app.Path) && Directory.Exists(host.Path))
             {
                 var hostMarker = InstalledAppRemovalState.Read(InstalledAppRemovalState.Marker(host), host.Path);
-                _ = RequireAppStopped(host, host.Metadata!, state, recordsRetiring: hostMarker?.Records is not null);
+                _ = RequireAppStopped(host, host.Metadata!, state, recordsRetiring: hostMarker?.Records is not null, scanAppExecutables: true);
             }
 
             Dictionary<string, AppRemovalItem> items = new(Paths);
@@ -134,10 +141,11 @@ internal sealed partial class PortableUninstall
             if (prior?.Records is { } retiring)
             {
                 _ = RequireAppStopped(app, app.Metadata, app.SwapJournal is null ? app.Metadata : Path.GetDirectoryName(app.SwapJournal)!,
-                    recordsRetiring: true);
+                    recordsRetiring: true, scanAppExecutables: true);
                 foreach (var file in retiring)
                 {
-                    if (!recordPaths.Contains(file.Path) || file.VerifiedSlot || file.MountRoot is not null || file.AppDataRoot is not null)
+                    if (!recordPaths.Contains(file.Path) || file.VerifiedSlot || file.MountRoot is not null ||
+                        file.AppDataRoot is not null && !Paths.Equals(file.AppDataRoot, AppRemovalRoot(app, file.Path)))
                         throw ChangedRemoval();
                     if (PortableUninstallFiles.Attributes(file.Path) is not null)
                         items.Add(file.Path, new(file.Path, file.Bytes, "설치 기록", file, Record: true));
@@ -154,7 +162,7 @@ internal sealed partial class PortableUninstall
                 {
                     _ = BackupManager.ReadReleaseBackupInfoAsync(app.Path, token).GetAwaiter().GetResult();
                     foreach (var path in recordPaths.Where(path => !entries.ContainsKey(path)))
-                        FileEntry(path, "이전 버전의 설치 기록", order: 40, launcherFiles: false);
+                        FileEntry(path, "이전 버전의 설치 기록", order: 40, launcherFiles: false, appDataRoot: AppRemovalRoot(app, path));
                 }
                 var manifest = projectRemovalManifest ?? throw ChangedRemoval();
                 foreach (var entry in entries.Values)
@@ -164,7 +172,7 @@ internal sealed partial class PortableUninstall
                     if (record && entry.File is null) throw new Refused("설치 기록을 읽거나 지울 수 없습니다. " + entry.Path);
                     items.Add(entry.Path, new(entry.Path, entry.Bytes, entry.Reason,
                         changed ? LogFileCleanup.ReadUninstallFile(entry.Path, appDataRoot: app.Path) : entry.File,
-                        Optional: changed, Changed: changed, Record: record, Unavailable: entry.Remove && entry.File is null));
+                        Optional: changed || entry.OptionalAppFile, Changed: changed, Record: record, Unavailable: entry.Remove && entry.File is null));
                 }
                 if (!items.ContainsKey(Path.Combine(app.Metadata, "install-state.json")) ||
                     !items.ContainsKey(Path.Combine(app.Metadata, "installed-manifest.json")) || manifest.Version != app.Version)
@@ -181,7 +189,20 @@ internal sealed partial class PortableUninstall
         }
         catch (Refused error) { return new(app, null, error.Message, null, [], new(Paths)); }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
-        { return new(app, null, "설치 기록, 파일 소유자 또는 실행 상태를 확인할 수 없습니다.", null, [], new(Paths)); }
+        {
+            var reason = error switch
+            {
+                LogFileCleanup.AppRemovalOwnerException owner => owner.Message,
+                LogFileCleanup.BoundaryException boundary => boundary.Message,
+                LauncherUpdateDirectoryAccessException => "설치 기록 폴더의 소유자나 권한을 확인할 수 없습니다. 설치한 계정으로 확인해 주세요.",
+                UnauthorizedAccessException or System.Security.SecurityException or System.ComponentModel.Win32Exception { NativeErrorCode: 5 } =>
+                    "앱 폴더나 기록에 접근할 수 없습니다. 설치한 Windows 계정과 폴더 권한을 확인해 주세요.",
+                FileNotFoundException or DirectoryNotFoundException or JsonException or InvalidDataException or ArgumentException or InvalidOperationException =>
+                    "설치 기록이 없거나 읽을 수 없습니다. 먼저 앱 설치 상태를 확인해 주세요.",
+                _ => "앱 파일 또는 폴더의 상태를 확인할 수 없습니다. 사용 중인 프로그램을 닫고 경로를 확인해 주세요."
+            };
+            return new(app, null, reason, null, [], new(Paths));
+        }
     }
 
     private static string PreservationPath(InstalledAppFolder app, string identity)
@@ -248,7 +269,8 @@ internal sealed partial class PortableUninstall
                 }
                 catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
                 {
-                    var reason = error is Refused refused ? refused.Message : "링크이거나 파일을 읽을 수 없습니다.";
+                    var reason = error is Refused or LogFileCleanup.AppRemovalOwnerException or LogFileCleanup.BoundaryException
+                        ? error.Message : "파일을 읽을 수 없습니다. 위치와 권한을 확인해 주세요.";
                     items.Add(path, new(path, null, reason, null, Optional: true, Unavailable: IsSharingFailure(error)));
                 }
             }
@@ -297,7 +319,7 @@ internal sealed partial class PortableUninstall
     internal AppRemovalResult ApplyAppRemoval(AppRemovalPlan approved, bool includeData)
     {
         using var settings = File.Open(configuration, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (LogFileCleanup.ReadUninstallFile(configuration) != approved.Configuration) throw ChangedRemoval();
+        if (ReadRemovalConfiguration() != approved.Configuration) throw ChangedRemoval();
         var inventory = ReadAppRemovalInventory(CancellationToken.None);
         var remaining = new List<AppRemovalItem>();
         var folders = new HashSet<string>(Paths);
@@ -437,7 +459,7 @@ internal sealed partial class PortableUninstall
                 if (!Paths.Equals(destination, plan.PreservedPath) || registrations.Shares(destination, projectRemoval: true) ||
                     OverlapsRuntimeData(destination)) throw ChangedRemoval();
                 if (!Paths.Equals(app.Path, destination))
-                    PortableUninstallFiles.PreserveSiblingDirectory(app.Path, destination, current.Identity!);
+                    PortableUninstallFiles.PreserveSiblingDirectory(app.Path, destination, current.Identity!, appDataRoot: app.Path);
                 preserved = destination;
                 for (var i = 0; i < remaining.Count; i++)
                     remaining[i] = remaining[i] with { Path = Path.Combine(destination, Path.GetRelativePath(app.Path, remaining[i].Path)) };
@@ -454,7 +476,7 @@ internal sealed partial class PortableUninstall
             WriteAppRemoval(marker, state with { Records = null, Complete = true });
             if (preserved is null)
             {
-                try { PortableUninstallFiles.DeleteEmptyDirectory(app.Path, current.Identity!); }
+                try { PortableUninstallFiles.DeleteEmptyDirectory(app.Path, current.Identity!, appDataRoot: app.Path); }
                 catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
                 { remaining.Add(new(app.Path, null, "빈 설치 폴더를 남겼습니다.", null)); }
             }

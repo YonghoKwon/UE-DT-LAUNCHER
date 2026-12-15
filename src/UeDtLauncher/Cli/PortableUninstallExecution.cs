@@ -179,7 +179,7 @@ internal sealed partial class PortableUninstall
                     continue;
                 if (Paths.Equals(path, cwd) || SafePath.IsInside(path, cwd, SafePath.FileSystemComparison))
                     throw new IOException("현재 작업 폴더입니다.");
-                if (checkAccess) PortableUninstallFiles.CheckDirectoryDeletion(path, proof.Identity, proof.MountRoot);
+                if (checkAccess) PortableUninstallFiles.CheckDirectoryDeletion(path, proof.Identity, proof.MountRoot, proof.AppRoot);
                 emptied.Add(path);
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
@@ -203,7 +203,8 @@ internal sealed partial class PortableUninstall
     private void CheckBoundConfiguration(UninstallPlan plan)
     {
         var expected = plan.Entries.Single(entry => Paths.Equals(entry.Path, configuration)).File;
-        if (LogFileCleanup.ReadUninstallFile(configuration, mountRoot: expected?.MountRoot) != expected)
+        if (LogFileCleanup.ReadUninstallFile(configuration, mountRoot: expected?.MountRoot,
+                currentOwnerOnly: expected?.CurrentOwnerOnly == true) != expected)
             throw new Refused("등록 설정이 바뀌었습니다. --plan으로 다시 확인하세요. " + configuration);
     }
 
@@ -254,6 +255,7 @@ internal sealed partial class PortableUninstall
                     continue;
                 }
                 FileStream stream;
+                var autoDelete = OperatingSystem.IsWindows() && !attributes.HasValue && transientWindowsAppLocks.Contains(path);
                 try
                 {
                     if (!attributes.HasValue && OperatingSystem.IsLinux())
@@ -263,6 +265,15 @@ internal sealed partial class PortableUninstall
                         leases.Add(stream);
                         leases.RecordCreatedLinux(path, parent, stream);
                         if (!LinuxFileAccess.TryLockConfiguration(stream.SafeFileHandle, exclusive: true)) throw LockRefused(path);
+                    }
+                    else if (autoDelete)
+                    {
+                        using var parent = new WindowsPathLease();
+                        parent.PinDirectory(Path.GetDirectoryName(path)!);
+                        stream = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+                            bufferSize: 1, FileOptions.DeleteOnClose);
+                        leases.Add(stream);
+                        leases.RecordAutomaticCleanup(path);
                     }
                     else
                     {
@@ -289,12 +300,12 @@ internal sealed partial class PortableUninstall
                     catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
                     { throw new Refused("제거 잠금 파일을 정리할 수 없습니다. 파일 권한과 사용 중인 프로세스를 확인하세요. " + path); }
                 }
-                else leases.Record(path, stream, created: !attributes.HasValue, removable, mountRoot);
+                else if (!autoDelete) leases.Record(path, stream, created: !attributes.HasValue, removable, mountRoot);
             }
             foreach (var app in InstalledAppInventory.Read(configuration).Folders.Where(app => app.Status != InstalledAppStatus.FolderMissing))
             {
                 var stateRoot = app.SwapJournal is { } swap ? Path.GetDirectoryName(swap)! : app.Metadata!;
-                RequireAppStopped(app, app.Metadata!, stateRoot);
+                RequireAppStopped(app, app.Metadata!, stateRoot, scanAppExecutables: OperatingSystem.IsWindows() && options.RemoveApps);
             }
             return leases;
         }
@@ -309,8 +320,10 @@ internal sealed partial class PortableUninstall
         private readonly Stack<IDisposable> leases = new();
         private readonly List<(string Path, WindowsPathLease.FileIdentity Identity, bool Created, bool Removable, string? MountRoot)> known = [];
         private readonly List<(string Path, SafeFileHandle Parent, FileStream Stream, LinuxFileAccess.Snapshot Snapshot)> createdLinux = [];
+        private readonly List<string> automaticCleanup = [];
         private bool finished;
         internal void Add(IDisposable lease) => leases.Push(lease);
+        internal void RecordAutomaticCleanup(string path) => automaticCleanup.Add(path);
 
         [SupportedOSPlatform("linux")]
         internal void RecordCreatedLinux(string path, SafeFileHandle parent, FileStream stream) =>
@@ -350,6 +363,15 @@ internal sealed partial class PortableUninstall
                     catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { remaining.Add(target.Path); }
                 }
             while (leases.TryPop(out var lease)) lease.Dispose();
+            foreach (var path in automaticCleanup)
+            {
+                try
+                {
+                    if (PortableUninstallFiles.Attributes(path) is null) { removed.Add(path); continue; }
+                }
+                catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+                remaining.Add(path);
+            }
             foreach (var target in known.Where(item => item.Created || completed && item.Removable))
             {
                 try
@@ -404,7 +426,7 @@ internal sealed partial class PortableUninstall
         {
             try
             {
-                PortableUninstallFiles.DeleteEmptyDirectory(directory, proof.Identity, proof.MountRoot);
+                PortableUninstallFiles.DeleteEmptyDirectory(directory, proof.Identity, proof.MountRoot, proof.AppRoot);
                 if (PortableUninstallFiles.Attributes(directory) is null) removed.Add(directory);
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
@@ -498,7 +520,7 @@ internal sealed partial class PortableUninstall
 
     private static bool RecoveryFileUnchanged(UninstallFile file)
     {
-        try { return LogFileCleanup.ReadUninstallFile(file.Path, file.VerifiedSlot, file.MountRoot, file.CurrentOwnerOnly) == file; }
+        try { return LogFileCleanup.ReadUninstallFile(file.Path, file.VerifiedSlot, file.MountRoot, file.CurrentOwnerOnly, file.AppDataRoot) == file; }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return false; }
     }
 
