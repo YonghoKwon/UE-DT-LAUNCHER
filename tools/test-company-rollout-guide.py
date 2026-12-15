@@ -1978,10 +1978,12 @@ def guide_124_tests(base):
     assert extract_check[2] == "powershell"
     assert windows_extract.index("2. 반입 폴더") < extract_check.start() < windows_extract.index("3. ZIP")
     assert short.RESULT.search(windows_extract, extract_check.end(), windows_extract.index("3. ZIP"))
+    assert f"1.2.3에서 {version} 버전으로 올립니다." in public
+    assert f"1.2.3보다 이전 버전에서 직접 올리는 경로는 {version} 최종 반영에서 확인하지 않았습니다." in public
+    assert len(list(short.FENCE.finditer(chapters["1"]))) == 1
     linux_steps = dict(short.split_steps(chapters["3"]))
-    first_linux, = short.FENCE.finditer(linux_steps["[선택] 1.2.2 이하에서 짧은 Linux 명령 준비와 반영"])
-    assert first_linux[3].splitlines()[1] == "umask 077 &&"
-    assert "1.2.3의 짧은 명령도 이 경고 뒤에 활성 런처 확인에 실패하면" in linux_steps[short.LINUX_REPAIR_STEP]
+    assert list(linux_steps) == ["1/1 런처 업데이트", short.LINUX_REPAIR_STEP]
+    assert "짧은 명령에서 **런처 업데이트 확인 실패 · 업데이트 폴더의 위치 또는 권한 문제**" in linux_steps[short.LINUX_REPAIR_STEP]
     assert "`staging`이나 `launcher-update-state`" in linux_steps[short.LINUX_REPAIR_STEP]
     assert f"{version} 버전으로" in public and f"{version}으로" not in public
     pair_check = app["2/7 결과 파일 두 개 확인"]

@@ -89,7 +89,7 @@ curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$leg
 > [!IMPORTANT]
 > 아래 `uedt-server check`, `uedt-server update`, `uedt-server verify`, `uedt-server rollback`은 사용자 systemd 서비스가 전제입니다. crond 배치에는 이 반영 경로를 지원하지 않습니다. crond에서 systemd로 이관하는 제품 절차도 제공하지 않으므로 운영 담당자에게 문의하세요.
 
-**운영자 / 위 Linux 계정의 대화형 터미널**에서 합니다. 1.2.0 이상에서 1.2.4로 바로 갱신합니다. 1.2.3의 기본 절차는 승인 코드를 사용하는 한 줄입니다. 처음 한 번 짧은 명령이 필요하면 승인 가이드의 첫 반영용 부트스트랩을 사용합니다.
+**운영자 / 위 Linux 계정의 대화형 터미널**에서 합니다. 1.2.3 서버는 승인 코드를 사용해 한 줄로 1.2.4 버전으로 갱신합니다.
 
 승인 자산 6개를 같은 계정의 `~/uedt-upload`에 바이너리 모드로 전송합니다. 아래에서 `VERSION`은 승인 릴리스의 버전입니다.
 
