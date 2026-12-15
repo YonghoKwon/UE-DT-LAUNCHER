@@ -1937,7 +1937,7 @@ def guide_124_tests(base):
     short = guide.short_rollout_guide
     version = "1.2.4"
     tag = "fixture-short-guide-124"
-    root = base / "guide-124-assets"
+    root = base.resolve() / "guide-124-assets"
     root.mkdir()
     fixture(root, version, short_update=True)
     records = guide.inventory(root, version, COMMIT)
