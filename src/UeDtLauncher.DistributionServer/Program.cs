@@ -85,6 +85,12 @@ if (action == "retention-policy")
     return;
 }
 var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
+if (action == "operator-app")
+{
+    reportingUsage = true;
+    await OperatorApp.RunAsync(settings, arguments.Skip(1).ToArray());
+    return;
+}
 if (action == "overview")
 {
     Environment.ExitCode = await ServerOverview.RunAsync(settings, configPath, arguments.Skip(1).ToArray(),

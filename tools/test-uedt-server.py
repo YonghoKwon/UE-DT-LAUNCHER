@@ -43,6 +43,46 @@ def write_file(path, data):
 
 class TestR13ServerContracts(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
+    def test_legacy_session_choice_only_for_an_active_intake_or_publication_job(self):
+        namespace = runpy.run_path(str(REPO / "packaging/linux/dt-setup/tools/uedt-server"))["main"].__globals__
+        pending = namespace["pending_legacy_app"]
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            current = home / ".uedt-package/current.json"
+            work = home / ".uedt-package.fixture"
+            state_file = work / "state.json"
+            session = {"run": str(work), "folder": "demo-folder"}
+            write_file(current, json.dumps(session))
+            log = home / "result.log"
+            upload = sha256_bytes(b"ftp-accept:demo-folder")[:32]
+            source = str(namespace["BASE"] / "store/incoming" / ("ftp-" + upload))
+            job = {"id": "a" * 24, "source": source, "state": "pending"}
+            receipt = {"jobId": job["id"]}
+            for state, jobs, expected in (
+                ({"intakeStarted": False}, [job], None),
+                ({"intakeStarted": True, "receipt": receipt, "promotion": ["release", 1]}, [job], None),
+                ({"intakeStarted": True, "receipt": receipt}, [], None),
+                ({"intakeStarted": True, "receipt": receipt}, [job], (session, "approve")),
+                ({"intakeStarted": True}, [dict(job, state="validating")], (session, "status")),
+                ({"intakeStarted": True, "receipt": {"jobId": "b" * 24}}, [job], None),
+            ):
+                with self.subTest(state=state, jobs=jobs):
+                    write_file(state_file, json.dumps(state))
+                    result = SimpleNamespace(returncode=0, stdout=json.dumps({"jobs": jobs}).encode())
+                    with patch("subprocess.run", return_value=result):
+                        self.assertEqual(pending(home, current, log), expected)
+
+    @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
+    def test_r14_delivery_commands_and_short_approval_help(self):
+        main = runpy.run_path(str(REPO / "packaging/linux/dt-setup/tools/uedt-server"))["main"]
+        for action, expected in (("add", ("FTP", "0755", "y")),
+                                 ("promote", ("l/w", "y")), ("rollback", ("l/w", "y"))):
+            with self.subTest(action=action), redirect_stdout(StringIO()) as output:
+                self.assertEqual(main(["app", action, "--help"]), 0)
+                for word in expected:
+                    self.assertIn(word, output.getvalue())
+
+    @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
     def test_help_routes_without_dispatch_or_io(self):
         script = REPO / "packaging/linux/dt-setup/tools/uedt-server"
         main = runpy.run_path(str(script))["main"]
@@ -67,7 +107,7 @@ class TestR13ServerContracts(unittest.TestCase):
         expected = (
             "status", "check", "verify", "init verify", "app status", "app verify", "update",
             "enroll", "init extract", "init apply", "rollback", "app start", "app intake",
-            "app approve", "app promote", "app rollback", "log clean",
+            "app approve", "app promote", "app rollback", "app add", "app grants", "log clean",
         )
         flags = ("help", "--help", "-help", "-h", "-?")
         with tempfile.TemporaryDirectory(prefix="uedt-server-help-") as tmp:
@@ -180,6 +220,8 @@ class TestR13ServerContracts(unittest.TestCase):
             "app start": ("cmd_app", {"app_action": "start"}),
             "app intake": ("cmd_app", {"app_action": "intake"}),
             "app approve": ("cmd_app", {"app_action": "approve"}),
+            "app add": ("cmd_app", {"app_action": "add"}),
+            "app grants": ("cmd_app", {"app_action": "grants"}),
             "app promote": ("cmd_app", {"app_action": "promote"}),
             "app verify": ("cmd_app", {"app_action": "verify"}),
             "app rollback": ("cmd_app", {"app_action": "rollback"}),
@@ -227,7 +269,8 @@ class TestR13ServerContracts(unittest.TestCase):
 
             values = {"code": "0" * 16, "sha256": "0" * 64, "previous_config": "/fixture/last.json",
                       "version": "1.2.3", "project": "demo", "platform": "linux-x64",
-                      "folder": "help", "env": "prod", "channel": "stable", "keep": 30}
+                      "folder": "help", "env": "prod", "channel": "stable", "keep": 30,
+                      "track": "demo-city:prod:stable"}
             for route in routes:
                 out = StringIO()
                 with redirect_stdout(out):
@@ -242,7 +285,10 @@ class TestR13ServerContracts(unittest.TestCase):
                     elif line.startswith("--"):
                         option = line.split()[0]
                         key = option[2:].replace("-", "_")
-                        check([*route.split(), option, str(values[key])], route, **{key: values[key]})
+                        if key in ("session", "select"):
+                            check([*route.split(), option], route, **{key: True})
+                        else:
+                            check([*route.split(), option, str(values[key])], route, **{key: values[key]})
                 self.assertGreater(sample_count, 0)
 
     @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")

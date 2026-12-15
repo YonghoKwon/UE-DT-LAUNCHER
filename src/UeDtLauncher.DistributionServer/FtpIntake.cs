@@ -53,7 +53,8 @@ internal static class FtpIntake
     }
 
     internal static async Task<FtpSubmission> SubmitOrResumeAsync(IntakeStore store, string directory,
-        Action<string> selected, CancellationToken token, ReleaseAccept.SiteIntakeApproval? siteApproval = null)
+        Action<string> selected, CancellationToken token, ReleaseAccept.SiteIntakeApproval? siteApproval = null,
+        IProgress<PackageWorkProgress>? observer = null)
     {
         using var maintenance = DistributionMaintenanceLease.Acquire(store.Root, false, create: false);
         var source = SourcePath(store, directory);
@@ -93,7 +94,7 @@ internal static class FtpIntake
                 Move(store.Root, record);
             }
         }
-        return await CompleteAsync(store, id, token, resume: true);
+        return await CompleteAsync(store, id, token, resume: true, observer: observer);
     }
 
     internal static async Task<FtpSubmission> ResumeAsync(IntakeStore store, string id, CancellationToken token)
@@ -128,7 +129,7 @@ internal static class FtpIntake
         return SafePath.ResolveInsideChecked(inbox, name);
     }
 
-    private static string FolderId(string name)
+    internal static string FolderId(string name)
     {
         // Both FTP entry points reserve the same inbox name, including after original cleanup and restore.
         var canonical = OperatingSystem.IsWindows() ? name.ToUpperInvariant() : name;
@@ -193,7 +194,8 @@ internal static class FtpIntake
             jobs.MaintenanceDeletions.Any(row => row.Id == "ftp-" + id && row.Job == job.Id && row.Path == path);
     }
 
-    private static async Task<FtpSubmission> CompleteAsync(IntakeStore store, string id, CancellationToken token, bool resume = false)
+    private static async Task<FtpSubmission> CompleteAsync(IntakeStore store, string id, CancellationToken token,
+        bool resume = false, IProgress<PackageWorkProgress>? observer = null)
     {
         var target = Incoming(store.Root, id);
         var job = resume ? FindExact(store, target) : store.Find(IntakeStore.JobId(target));
@@ -202,12 +204,14 @@ internal static class FtpIntake
         {
             if (jobId != IntakeStore.JobId(target))
                 throw new IntakeOperationException("Interrupted FTP intake belongs to a different store location.");
-            try { job = await store.IngestAsync(target, token); }
+            try { job = await store.IngestAsync(target, token, observer); }
             catch (IOException) when (Directory.Exists(target)) { job = store.Find(jobId); }
         }
         var timer = System.Diagnostics.Stopwatch.StartNew();
         while (job is null || job.State is "waiting" or "validating" || !resume && job.State == "publishing")
         {
+            if (job?.Phase is { } phase)
+                observer?.Report(new(phase, job.ProcessedBytes, job.TotalBytes, job.EstimatedAdditionalDiskBytes));
             if (!Directory.Exists(target) && job is null)
                 throw new IntakeOperationException("FTP intake has no recorded job or incoming folder.");
             if (timer.Elapsed > TimeSpan.FromMinutes(30)) throw new IntakeOperationException("FTP intake is waiting; check job " + jobId);
