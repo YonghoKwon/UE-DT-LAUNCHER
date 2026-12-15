@@ -956,6 +956,8 @@ def check_next_release_version(base, commit):
     subprocess.run([*args, "--site-values", str(values), "--private-output", str(base / "next-private"),
                     "--private-staging", str(staging)], check=True)
     name = guide.guide_name(version, private=True)
+    next_guide = (staging / name).read_text(encoding="utf-8")
+    assert f"{version} 버전으로" in next_guide and f"{version}으로" not in next_guide
     shutil.copyfile(staging / name, private / name)
     write_json(root / "environment.json", {})
     checksums.write_manifest(public)
@@ -1949,6 +1951,29 @@ def guide_124_tests(base):
     assert app_steps == ["1/7 패키지 만들기", "2/7 결과 파일 두 개 확인", "3/7 FTP로 전송",
                          "4/7 서버에서 게시", "5/7 검증 PC에서 설치하고 실행",
                          "6/7 권장판 지정", "7/7 권장판 확인"]
+    windows_update = dict(short.split_steps(chapters["5"]))["1/1 화면에서 업데이트 확인"]
+    windows_extract = dict(short.split_steps(chapters["6"]))["1/4 일반 PC에 압축 풀기"]
+    app = dict(short.split_steps(chapters["8"]))
+    for step in (windows_update, windows_extract, app["1/7 패키지 만들기"]):
+        assert re.findall(r"^(\d)\. ", step, re.M) == list("12345")
+    assert "메인 창에서 **새 버전 · 업데이트 확인**" in windows_update
+    assert "알림 영역의 **새 버전 확인**에서 다운로드 확인을 다시 시작" in windows_update
+    extract_check, = short.FENCE.finditer(windows_extract)
+    assert extract_check[2] == "powershell"
+    assert windows_extract.index("2. 반입 폴더") < extract_check.start() < windows_extract.index("3. ZIP")
+    assert short.RESULT.search(windows_extract, extract_check.end(), windows_extract.index("3. ZIP"))
+    assert f"{version} 버전으로" in public and f"{version}으로" not in public
+    pair_check = app["2/7 결과 파일 두 개 확인"]
+    assert "확장자 앞 이름이 같은 파일 두 개" in pair_check
+    assert "4/7에서 서버가 ZIP의 SHA-256을 대조" in pair_check
+    assert not any(key in pair_check for key in ("packageFile", "packageSize", "packageSha256"))
+    assert "6/7에서 권장판을 지정한 직후 첫 PC 한 대에서 확인" in app["5/7 검증 PC에서 설치하고 실행"]
+    assert "**현재 권장판 · 없음**" in app["6/7 권장판 지정"]
+    pilot = app["[선택] 일반 PC 한 대에서 확인"]
+    assert all(label in pilot for label in ("**설치**", "**업데이트**", "**실행**", "(#chapter-10)"))
+    server_rollback = dict(short.split_steps(chapters["10"]))["[복구] 서버와 런처 권장판"]
+    assert [block[3].strip() for block in short.FENCE.finditer(server_rollback)] == ["uedt-server rollback"]
+    assert "명령이 PATH에 없으면 `~/bin/uedt-server rollback`" in server_rollback
     recovery, = [block[3] for block in short.FENCE.finditer(chapters["7"]) if "launcher-update" in block[3]]
     assert [len(line) for line in recovery.splitlines()] == [90, 97, 100]
     mutations = (

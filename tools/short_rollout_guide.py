@@ -48,7 +48,7 @@ CHAPTER = re.compile(r"^## (\d+)\. (.+)$", re.M)
 STEP = re.compile(r"^### (?:▸ )?(.+)$", re.M)
 FENCE = re.compile(r"^ *(\x60{3,}|~{3,})(\w*) *\n(.*?)^ *\1 *$", re.M | re.S)
 ROLE = re.compile(r"^\[장비 · 계정\] \S.*$", re.M)
-RESULT = re.compile(r"^정상 화면 · \S.*$", re.M)
+RESULT = re.compile(r"^ {0,3}정상 화면 · \S.*$", re.M)
 END = "여기까지 하면 이 장은 끝입니다."
 CHAPTER_TITLES = (
     "패키징 서버 업데이트", "패키징 서버 처음 설치", "Linux 런처 업데이트", "Linux 런처 처음 설치",
