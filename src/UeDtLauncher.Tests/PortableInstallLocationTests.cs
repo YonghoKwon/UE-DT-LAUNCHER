@@ -89,13 +89,15 @@ public sealed class PortableInstallLocationTests
     }
 
     [Fact]
-    public void DestinationReportsTheDownloadScratchNameLimit()
+    public void DestinationUsesAShortScratchNameAndRejectsAnOverlongStagingComponent()
     {
         using var fixture = new Fixture();
         var plan = fixture.Destination();
         var shortInstallDirectory = Path.Combine(Path.GetPathRoot(plan.InstallDirectory)!, Guid.NewGuid().ToString("N"));
+        var candidate = plan with { InstallDirectory = shortInstallDirectory, Files = [new string('a', 214)] };
+        PortableInstallLocation.ValidateDestination(candidate, _ => long.MaxValue);
         var error = Assert.Throws<InstallPathLengthException>(() => PortableInstallLocation.ValidateDestination(
-            plan with { InstallDirectory = shortInstallDirectory, Files = [new string('a', 214)] }, _ => long.MaxValue));
+            candidate with { StagingDirectory = Path.Combine(plan.StagingDirectory, new string('s', 256)) }, _ => long.MaxValue));
         Assert.Contains(OperatingSystem.IsWindows()
             ? "설치 준비 경로의 폴더 또는 파일 이름이 256자로 한도 255자"
             : "설치 준비 경로의 폴더 또는 파일 이름이 256바이트로 한도 255바이트", error.Message);

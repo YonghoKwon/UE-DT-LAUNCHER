@@ -73,7 +73,8 @@ internal sealed partial class PortableInstallLocation
             throw new InvalidOperationException("이전 재설치의 폴더, 설정 또는 서명 배포가 다릅니다. 이전 설치 위치를 계속 사용할 수 있습니다.");
 
         var target = ReadConfiguration();
-        PortableInstallLocations.Set(target, key, new(directory, intent.Generation));
+        var releaseUsesVersionedOverride = PortableInstallLocations.Find(source, key, source.TargetPlatform)?.NewInstallOnly == true;
+        PortableInstallLocations.Set(target, key, new(directory, intent.Generation) { NewInstallOnly = releaseUsesVersionedOverride });
         // Use the already authenticated selection and the pinned Manifest URL for the detached engine run.
         target.ManifestUrl = original.ManifestUrl;
         target.ManifestSignatureUrl = original.ManifestSignatureUrl;
@@ -196,7 +197,7 @@ internal sealed partial class PortableInstallLocation
         {
             var updated = (JsonObject)_document.DeepClone();
             UpdateMap(updated, "portableInstallLocations", plan.Key, JsonSerializer.SerializeToNode(
-                new PortableInstallLocationOverride(plan.Target.InstallDir, intent.Generation), JsonFiles.Options)!);
+                PortableInstallLocations.Find(plan.Target, plan.Key, plan.Target.TargetPlatform)!, JsonFiles.Options)!);
             if (serviceKey is not null)
                 UpdateMap(updated, "portableServiceStateGenerations", serviceKey, JsonValue.Create(intent.Generation)!);
             SaveConfiguration(updated, () =>

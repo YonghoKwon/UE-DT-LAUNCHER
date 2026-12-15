@@ -341,10 +341,13 @@ internal sealed partial class PortableInstallLocation
         return false;
     }
 
-    internal static void ValidateDestination(Destination plan, Func<string, long?> available, bool resuming = false)
+    internal sealed record DestinationSpace(string Label, long AvailableBytes, long RequiredBytes);
+
+    internal static IReadOnlyList<DestinationSpace> ValidateDestination(Destination plan, Func<string, long?> available,
+        bool resuming = false, bool allowNewRoot = false)
     {
         ProtectedInstallPath.Check(plan.InstallDirectory, previous: false, plan.ProtectedPaths);
-        if (!Directory.Exists(plan.Root) || !IsLocalDisk(plan.Root))
+        if ((!allowNewRoot && !Directory.Exists(plan.Root)) || !IsLocalDisk(plan.Root))
             throw new IOException("로컬 고정 드라이브의 폴더를 선택해 주세요.");
         EnsureDestinationHasNoLinks(plan.InstallDirectory);
         var target = ExistingAttributes(plan.InstallDirectory);
@@ -356,23 +359,20 @@ internal sealed partial class PortableInstallLocation
             InstallPathLength.Check(SafePath.ResolveInside(plan.InstallDirectory, file), preparation: false, fileName: file);
             if (plan.MaterializationDirectory is { } materialization)
                 InstallPathLength.Check(SafePath.ResolveInside(materialization, file), preparation: true, fileName: file);
-            var staging = SafePath.ResolveInside(plan.StagingDirectory, file);
-            InstallPathLength.Check(LauncherEngine.DownloadScratchPath(staging, Guid.Empty), preparation: true, fileName: file);
+            InstallPathLength.Check(SafePath.ResolveInside(plan.StagingDirectory, file), preparation: true, fileName: file);
         }
+        InstallPathLength.Check(LauncherEngine.DownloadScratchPath(plan.StagingDirectory, Guid.Empty),
+            preparation: true, purpose: "설치 준비 임시 파일");
 
         var bytes = checked(plan.PayloadBytes + plan.PayloadBytes / 10);
         var stageVolume = Path.GetPathRoot(plan.StagingDirectory)!;
         if (!IsLocalDisk(plan.StagingDirectory))
             throw new IOException("설치 준비 경로에 로컬 고정 드라이브가 필요합니다.");
         SafePath.EnsureNoReparsePoints(stageVolume, plan.StagingDirectory);
-        if (bytes == 0) return;
+        if (bytes == 0 && !allowNewRoot) return [];
         if (SafePath.FileSystemComparer.Equals(VolumeIdentity(plan.Root), VolumeIdentity(plan.StagingDirectory)))
-            EnsureSpace(plan.Root, checked(bytes * 2), available);
-        else
-        {
-            EnsureSpace(plan.Root, bytes, available);
-            EnsureSpace(plan.StagingDirectory, bytes, available);
-        }
+            return [EnsureSpace("설치·준비", plan.Root, checked(bytes * 2), available)];
+        return [EnsureSpace("설치", plan.Root, bytes, available), EnsureSpace("준비", plan.StagingDirectory, bytes, available)];
     }
 
     private static void EnsureDestinationHasNoLinks(string directory)
@@ -382,12 +382,13 @@ internal sealed partial class PortableInstallLocation
         { throw new IOException("선택한 설치 경로에 링크가 있습니다. 실제 폴더를 선택해 주세요.", error); }
     }
 
-    private static void EnsureSpace(string path, long required, Func<string, long?> available)
+    private static DestinationSpace EnsureSpace(string label, string path, long required, Func<string, long?> available)
     {
         if (available(path) is not { } free)
             throw new IOException("디스크 여유 공간을 확인할 수 없습니다.");
         if (free < required)
             throw new IOException($"디스크 여유 공간이 부족합니다. 약 {DiskSpace.FormatBytes(required)} 필요, {DiskSpace.FormatBytes(free)} 사용 가능.");
+        return new(label, free, required);
     }
 
     private static bool IsLocalDisk(string path) => OperatingSystem.IsLinux()
