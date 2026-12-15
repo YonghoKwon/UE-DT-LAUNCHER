@@ -21,6 +21,8 @@ internal sealed record UninstallFile(string Path, long Bytes, string Identity, s
     public string? SharedWriterSids { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WriteDeleteSids { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PrivateAppAccess { get; init; }
 }
 
 internal static partial class LogFileCleanup
@@ -28,12 +30,13 @@ internal static partial class LogFileCleanup
     // Keep portable removal and log cleanup on the same handle-bound deletion
     // path. The caller still has to establish product and registration ownership.
     internal static UninstallFile ReadUninstallFile(string path, bool verifiedSlot = false, string? mountRoot = null,
-        bool currentOwnerOnly = false, string? appDataRoot = null)
+        bool currentOwnerOnly = false, string? appDataRoot = null, bool bindPrivateAppAccess = false)
     {
         CheckUninstallMount(mountRoot, path);
         using var directory = OpenUninstallDirectory(Path.GetDirectoryName(path)!, currentOwnerOnly, appDataRoot);
         using var file = directory.Open(path, delete: false);
-        return ReadUninstallFile(directory, file, path, verifiedSlot, mountRoot, currentOwnerOnly) with { AppDataRoot = appDataRoot };
+        return ReadUninstallFile(directory, file, path, verifiedSlot, mountRoot, currentOwnerOnly,
+            bindPrivateAppAccess: bindPrivateAppAccess) with { AppDataRoot = appDataRoot };
     }
 
     internal static bool CanDeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: false);
@@ -116,7 +119,8 @@ internal static partial class LogFileCleanup
         using var file = directory.Open(approved.Path, delete: true);
         var stamp = directory.Read(approved.Path, file);
         if (Identity(stamp) != approved.Identity || (ReadUninstallFile(directory, file, approved.Path, approved.VerifiedSlot,
-                approved.MountRoot, approved.CurrentOwnerOnly) with { AppDataRoot = approved.AppDataRoot }) != approved) return false;
+                approved.MountRoot, approved.CurrentOwnerOnly, bindPrivateAppAccess: approved.PrivateAppAccess)
+            with { AppDataRoot = approved.AppDataRoot }) != approved) return false;
         if (!delete) return true;
         CheckUninstallMount(approved.MountRoot, approved.Path);
         return directory.Delete(stamp, file, beforeQuarantine: null);
@@ -154,7 +158,7 @@ internal static partial class LogFileCleanup
 
     private static UninstallFile ReadUninstallFile(DirectoryBinding directory, Microsoft.Win32.SafeHandles.SafeFileHandle file,
         string path, bool verifiedSlot, string? mountRoot, bool currentOwnerOnly, Func<string, SafeFileHandle, Item>? proof = null,
-        Stream? capture = null, long limit = long.MaxValue)
+        Stream? capture = null, long limit = long.MaxValue, bool bindPrivateAppAccess = false)
     {
         proof ??= directory.Read;
         var before = proof(path, file);
@@ -180,7 +184,8 @@ internal static partial class LogFileCleanup
         return new(path, before.Bytes, Identity(before), digest, verifiedSlot, mountRoot, currentOwnerOnly, before.FileId)
         {
             SharedWrite = before.SharedWrite, ProtectedPermissions = !before.PlainInheritance,
-            SharedWriterSids = before.SharedWrite ? before.SharedWriterSids : null, WriteDeleteSids = before.WriteDeleteSids
+            SharedWriterSids = before.SharedWrite ? before.SharedWriterSids : null, WriteDeleteSids = before.WriteDeleteSids,
+            PrivateAppAccess = bindPrivateAppAccess && before.PrivateAppAccess
         };
     }
 

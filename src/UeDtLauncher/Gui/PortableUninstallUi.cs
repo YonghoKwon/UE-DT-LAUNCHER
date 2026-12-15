@@ -77,7 +77,10 @@ internal static class PortableUninstallUi
                 PortableUninstallSession.ReadSnapshot(configuration, executable, options, token,
                     windowsAccount: windowsAccount, runningExecutable: runningExecutable, extraBlockProvider: extraBlockProvider)),
             executorOverride ?? ((plan, token) =>
-                PortableUninstall.StartFromGui(plan, token, currentHelperDirectory: currentHelperDirectory)));
+                PortableUninstall.StartFromGui(plan, token, windowsAccount, currentHelperDirectory, legacyRechecked: readerOverride is null)),
+            approvalReader: readerOverride is null ? (plan, token) =>
+                PortableUninstallSession.ReadSnapshot(configuration, executable, plan.Options, token,
+                    windowsAccount: windowsAccount, runningExecutable: runningExecutable, extraBlockProvider: extraBlockProvider, approved: plan) : null);
 
         var window = new Window
         {

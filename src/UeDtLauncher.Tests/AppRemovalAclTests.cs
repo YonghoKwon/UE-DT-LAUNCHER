@@ -37,8 +37,25 @@ public sealed class AppRemovalAclTests(ITestOutputHelper output)
         AllowInheritedModify(new DirectoryInfo(metadata));
         var rootNotes = Path.Combine(app, "notes.txt");
         await File.WriteAllTextAsync(rootNotes, "notes at the install root");
-        var records = await RewriteRecords(fixture, metadata, simple, manifest => manifest.Files.Add(new()
-        { Path = "notes.txt", Size = new FileInfo(rootNotes).Length, Sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(rootNotes))) }));
+        var stage = Directory.CreateDirectory(Path.Combine(fixture.Path, "private-stage"));
+        var stageAcl = new DirectorySecurity();
+        stageAcl.SetAccessRuleProtection(true, false);
+        stageAcl.AddAccessRule(new FileSystemAccessRule(current.User!, FileSystemRights.FullControl,
+            children, PropagationFlags.None, AccessControlType.Allow));
+        stage.SetAccessControl(stageAcl);
+        var staged = Path.Combine(stage.FullName, "installed.dat");
+        var installed = Path.Combine(app, Path.GetFileName(staged));
+        await File.WriteAllTextAsync(staged, "managed data moved from private staging");
+        File.Move(staged, installed);
+        var records = await RewriteRecords(fixture, metadata, simple, manifest =>
+        {
+            foreach (var path in new[] { rootNotes, installed })
+                manifest.Files.Add(new()
+                {
+                    Path = Path.GetFileName(path), Size = new FileInfo(path).Length,
+                    Sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))
+                });
+        });
         var file = LogFileCleanup.ReadUninstallFile(rootNotes, appDataRoot: app);
         Assert.Contains(authenticated.Value, records.SharedWriterSids);
         Assert.False(file.ProtectedPermissions);
@@ -50,8 +67,12 @@ public sealed class AppRemovalAclTests(ITestOutputHelper output)
         var note = Assert.Single(target.Items, item => item.Path == rootNotes);
         Assert.False(note.Selected(includeData: false));
         Assert.True(note.Selected(includeData: true));
+        var managed = Assert.Single(target.Items, item => item.Path == installed);
+        Assert.True(managed.File?.PrivateAppAccess);
+        Assert.True(managed.Selected(includeData: false));
         var result = Reader(fixture).ApplyAppRemoval(plan, includeData: false);
         Assert.False(result.Incomplete);
+        Assert.False(File.Exists(installed));
         Assert.Equal("notes at the install root", File.ReadAllText(Path.Combine(Assert.Single(result.Folders), "notes.txt")));
     }
 

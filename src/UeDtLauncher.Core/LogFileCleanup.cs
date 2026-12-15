@@ -24,6 +24,7 @@ internal static partial class LogFileCleanup
         internal bool PlainInheritance { get; init; } = true;
         internal string? SharedWriterSids { get; init; }
         internal string? WriteDeleteSids { get; init; }
+        internal bool PrivateAppAccess { get; init; }
     }
     internal sealed record Preview(Item[] Items, int Kept, int Skipped, string? Guard = null, Func<Preview>? Refresh = null,
         string? ReceiptDirectory = null, string[]? Notices = null)
@@ -285,7 +286,8 @@ internal static partial class LogFileCleanup
                     SharedWrite = sharedWriters != "",
                     PlainInheritance = _plainInheritance && InheritsAppPermissions(appDescriptor),
                     SharedWriterSids = sharedWriters,
-                    WriteDeleteSids = WriteDeleteSids(appDescriptor)
+                    WriteDeleteSids = WriteDeleteSids(appDescriptor),
+                    PrivateAppAccess = HasPrivateAppAccess(appDescriptor, _user)
                 };
             }
             var acl = new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
@@ -360,6 +362,18 @@ internal static partial class LogFileCleanup
 
     [SupportedOSPlatform("windows")]
     private static bool IsEffectiveAce(GenericAce ace) => (ace.AceFlags & AceFlags.InheritOnly) == 0;
+
+    [SupportedOSPlatform("windows")]
+    private static bool HasPrivateAppAccess(RawSecurityDescriptor descriptor, SecurityIdentifier user)
+    {
+        const int genericRead = unchecked((int)0x80000000);
+        const int sensitive = WindowsPortableStorage.UpdateWriteMask | (int)FileSystemRights.ReadData | genericRead;
+        if (descriptor.DiscretionaryAcl is not { } acl) return false;
+        var entries = acl.Cast<GenericAce>().Where(IsEffectiveAce).ToArray();
+        return entries.Length != 0 && entries.All(ace =>
+            ace is CommonAce { AceQualifier: AceQualifier.AccessAllowed, IsCallback: false } allow &&
+            ((allow.AccessMask & sensitive) == 0 || WindowsPortableStorage.IsAppRemovalOwner(allow.SecurityIdentifier, user)));
+    }
 
     private static string JoinSids(IEnumerable<string> sids) => string.Join('|', sids.Distinct().Order(StringComparer.Ordinal));
 
