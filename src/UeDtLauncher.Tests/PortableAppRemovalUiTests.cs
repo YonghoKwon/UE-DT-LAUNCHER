@@ -50,8 +50,14 @@ public sealed class PortableAppRemovalUiTests
             Find<Button>(owner, "project-storage-delete-all").BringIntoView();
             Dispatcher.UIThread.RunJobs();
             owner.UpdateLayout();
+            var viewport = Find<ScrollViewer>(owner, "workspace-scroll");
             foreach (var id in new[] { "project-storage-delete-all", "project-storage-open-0", "project-storage-copy-0", "project-storage-delete-0" })
-                AssertWidth(owner, Find<Button>(owner, id));
+            {
+                var button = Find<Button>(owner, id);
+                AssertWidth(owner, button);
+                var point = button.TranslatePoint(default, viewport)!.Value;
+                Assert.True(point.Y >= -1 && point.Y + button.Bounds.Height <= viewport.Bounds.Height + 1, id);
+            }
             Capture(owner, "detail", dpi);
 
             var (confirmation, choice) = owner.CreateAppRemovalConfirmation(owner, "디지털 트윈 시험 프로젝트", plan);

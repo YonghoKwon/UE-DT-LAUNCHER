@@ -81,6 +81,7 @@ public sealed partial class MainWindow
         size.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
         size.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, 0);
         var panel = SettingsPanel(header);
+        panel.Spacing = LauncherVisualTokens.SpaceXs;
         var feedback = CopyFeedback("project-storage-feedback");
         var snapshot = _projectStorage;
         var config = _config;
