@@ -20,6 +20,7 @@ public static class LauncherFailure
         {
             if(ex is AgentOperationException agent) return agent.ErrorCode;
             if(ex is DeviceAuthenticationException authentication) return authentication.Code;
+            if(ex is CredentialPathAdvice pathAdvice) return pathAdvice.Code;
             if(ex is PackageInputException) return PackageInputException.Code;
             if(ex is SigningKeyMismatchException) return "signing-key-mismatch";
             if(ex is ConfigurationAccessException) return "configuration-access-denied";

@@ -414,6 +414,9 @@ public static partial class Program
                 return 0;
             }
             CheckExplicitWritePaths(command, args);
+            if (OperatingSystem.IsLinux() && (command is "run" or "enroll" ||
+                command == "credential" && args.Skip(1).FirstOrDefault() == "keygen"))
+                LinuxCredentialDirectories.Confirm.Value = ConfirmCredentialDirectories;
 
             return command switch
             {
@@ -468,6 +471,24 @@ public static partial class Program
             CrashReporter.Report(ex, "cli-command:" + supportId);
             return ex is PackageInputException package ? package.ExitCode : 1;
         }
+    }
+
+    private static bool ConfirmCredentialDirectories(IReadOnlyList<string> directories)
+    {
+        if (Console.IsInputRedirected) return false;
+        try
+        {
+            // The install guide captures stderr for its support log while stdin stays on the terminal.
+            using var terminal = Console.IsErrorRedirected
+                ? new StreamWriter(new FileStream("/proc/self/fd/0", FileMode.Open, FileAccess.Write)) : null;
+            var output = terminal ?? Console.Error;
+            foreach (var directory in directories) output.WriteLine(directory);
+            output.WriteLine("다른 계정이 인증키를 바꿔치기하지 못하도록 그룹·기타 쓰기 권한을 제거합니다.");
+            output.Write("계속하려면 y를 입력하세요: ");
+            output.Flush();
+            return string.Equals(Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private static void CheckExplicitWritePaths(string command, string[] args)

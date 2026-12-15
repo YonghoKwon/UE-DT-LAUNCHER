@@ -174,8 +174,11 @@ public static partial class Program
         {
             try
             {
-                var lookup = DiagnosticFolderLookup.Value ?? Environment.GetFolderPath;
-                var parent = lookup(folder, Environment.SpecialFolderOption.DoNotVerify);
+                var parent = DiagnosticFolderLookup.Value is { } lookup
+                    ? lookup(folder, Environment.SpecialFolderOption.DoNotVerify)
+                    : OperatingSystem.IsLinux() && folder == Environment.SpecialFolder.LocalApplicationData
+                        ? LinuxUserData.DataHome()
+                        : Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
                 if (!Path.IsPathFullyQualified(parent)) continue;
                 var output = PrepareQueryOutput(Path.Combine(parent, "DT Launcher Diagnostics", file), configPath,
                     display, createDirectory: true, missingConfig: missingConfig)!;

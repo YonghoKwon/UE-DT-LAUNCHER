@@ -76,7 +76,11 @@ public static partial class Program
         if (createDirectory)
         {
             SafePath.EnsureNoReparsePoints(Path.GetPathRoot(fullPath)!, fullPath);
-            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            var directory = Path.GetDirectoryName(fullPath)!;
+            if (OperatingSystem.IsLinux() && SafePath.IsInside(LinuxUserData.DataHome(), directory, SafePath.FileSystemComparison))
+                LinuxFileAccess.CreatePrivateDirectory(directory, exactMode: true);
+            else
+                Directory.CreateDirectory(directory);
         }
         CheckQueryOutputPath(fullPath);
         return new QueryOutput(fullPath);

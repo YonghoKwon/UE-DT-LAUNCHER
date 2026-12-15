@@ -145,6 +145,39 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         initial_install = command("run", "--no-launch")
         print(initial_install)
         active = activate_slot()
+        if legacy is None:
+            original_key, = (home / "data").rglob("remove-first.keycred")
+            original_hash = sha256(original_key)
+            elsewhere = home / "other-data"
+            elsewhere.mkdir(mode=0o700)
+            env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(elsewhere))
+            other_key = elsewhere / "UE-DT Launcher/credentials/remove-first.keycred"
+            for has_other in (False, True):
+                if has_other:
+                    subprocess.run([str(binary), "credential", "keygen", "--name", "remove-first", "--key-id", "different-key",
+                                    "--storage", "portable", "--public-out", str(home / "other-public.json")],
+                                   env=env, cwd=root, check=True, capture_output=True)
+                    other_hash = sha256(other_key)
+                    assert other_hash != original_hash
+                result = subprocess.run([str(active), "uninstall", "--plan", "--format", "json", "--config", str(config)],
+                                        env=env, cwd=root, capture_output=True, text=True, encoding="utf-8")
+                assert result.returncode == 4, result.stdout + result.stderr
+                mismatch = json.loads(result.stdout)["plan"]
+                assert any("XDG_DATA_HOME" in reason for reason in mismatch["blocks"])
+                assert not paths(mismatch, True) & {original_key, other_key}
+                assert sha256(original_key) == original_hash
+                assert sha256(other_key) == other_hash if has_other else not other_key.exists()
+            assert original_key in paths(plan(), True)
+            receipt = install / ".linux-enrollment.json"
+            saved_receipt = receipt.read_bytes()
+            try:
+                previous_format = json.loads(saved_receipt)
+                del previous_format["dataHome"]
+                receipt.write_text(json.dumps(previous_format), encoding="utf-8")
+                assert original_key in paths(plan(), True)
+            finally:
+                receipt.write_bytes(saved_receipt)
+            print("PASS credential plans bind the data home and preserve earlier receipt compatibility")
         if legacy is not None:
             unexpected = active.parent / "isolated-fallback-fixture.txt"
             unexpected.write_text("fixture file outside the signed slot inventory", encoding="utf-8")
