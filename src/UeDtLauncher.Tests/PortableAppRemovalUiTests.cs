@@ -34,6 +34,10 @@ public sealed class PortableAppRemovalUiTests
         var plan = reader.ReadAppRemoval("fixture", location, default);
         var target = Assert.Single(plan.Targets);
         Assert.Null(target.Block);
+        // The optional files are small enough to leave the rounded MiB display unchanged.
+        target = target with { Items = target.Items.Select(item => item.Path == payload
+            ? item with { Bytes = 64 * 1024 * 1024 } : item).ToArray() };
+        plan = plan with { Targets = [target] };
         var config = fixture.Settings();
         config.Projects = [new() { ProjectId = "fixture", DisplayName = "디지털 트윈 시험 프로젝트" }];
         var model = new LauncherDashboardViewModel(LauncherEdition.Developer)
@@ -71,6 +75,7 @@ public sealed class PortableAppRemovalUiTests
             Assert.False(confirm.IsDefault);
             Assert.False(data.IsChecked);
             Assert.Contains("내용이 바뀐 설치 파일 1개", size.Text);
+            var defaultSize = size.Text!.Split(" · 남는 항목")[0];
             AssertWidth(confirmation, cancel);
             AssertWidth(confirmation, confirm);
             AssertTextFits(confirmation);
@@ -79,6 +84,7 @@ public sealed class PortableAppRemovalUiTests
             Dispatcher.UIThread.RunJobs();
             confirmation.UpdateLayout();
             Assert.Contains("내용이 바뀐 설치 파일 0개", size.Text);
+            Assert.NotEqual(defaultSize, size.Text!.Split(" · 남는 항목")[0]);
             Capture(confirmation, "confirm-with-data", dpi);
             confirmation.Close();
             Assert.Null(choice());

@@ -101,7 +101,7 @@ public sealed partial class MainWindow
             var kept = items.Where(item => !item.Selected(includeData)).ToArray();
             var changed = kept.Count(item => item.Changed);
             var appFiles = kept.Count(item => item.Optional && !item.Changed && item.File is not null);
-            summary.Text = $"비워질 용량 {DiskSpace.FormatBytes(remove.Sum(item => item.Bytes ?? 0))} · " +
+            summary.Text = $"비워질 용량 {InstalledAppText.FormatSize(remove.Sum(item => item.Bytes ?? 0))} · " +
                 $"남는 항목 {kept.Length}개 / {DiskSpace.FormatBytes(kept.Sum(item => item.Bytes ?? 0))}\n" +
                 $"앱이 만든 파일 {appFiles}개 · 내용이 바뀐 설치 파일 {changed}개" +
                 (changed > 0 ? "\n내용이 바뀐 파일은 다시 설치할 때 경로가 겹칠 수 있습니다." : "") +
