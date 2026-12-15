@@ -249,6 +249,10 @@ def main():
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
     parser.add_argument("--legacy-gui-stall", action="store_true", help="Reproduce the prior operating receiver collision.")
+    parser.add_argument("--windows-recovery", action="store_true",
+                        help="Use an approved 1.2.3 bootstrap and 1.2.4/1.2.5 packages to exercise manual recovery.")
+    parser.add_argument("--windows-recovery-cli", action="store_true",
+                        help="Exercise first-failure recovery from a signed 1.2.4 slot with the approved 1.2.3 bootstrap.")
     args = parser.parse_args()
     if args.legacy_ui_evidence and (os.name != "nt" or not args.legacy_slot_package):
         parser.error("--legacy-ui-evidence requires the Windows legacy slot journey.")
@@ -262,7 +266,12 @@ def main():
         parser.error("--windows-other-commit requires --site-windows-zip")
     historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
                           args.restart_actor, args.legacy_gui_stall)
-    if args.legacy_slot_package:
+    if args.windows_recovery or args.windows_recovery_cli:
+        if (os.name != "nt" or args.windows_recovery == args.windows_recovery_cli or
+                bool(args.package_v3) != args.windows_recovery or not args.legacy_bootstrap_sha256 or args.ci_reject or
+                args.legacy_slot_package or args.company_portable or args.ci_summary or args.old):
+            parser.error("Windows recovery requires the historical bootstrap hash and the published package(s).")
+    elif args.legacy_slot_package:
         if (args.ci_reject or args.ci_summary or args.company_portable or any(historical_options) or
                 not args.legacy_bootstrap_sha256):
             parser.error("The legacy slot journey requires its own proof mode and the approved bootstrap hash.")
@@ -280,7 +289,7 @@ def main():
     windows = os.name == "nt"
     platform = "windows-x64" if windows else "linux-x64"
     suffix = ".exe" if windows else ""
-    portable = root / ("portable 확인 '’" if args.legacy_slot_package else
+    portable = root / ("Windows2 런처 확인" if args.windows_recovery_cli else "portable 확인 '’" if args.legacy_slot_package else
                        "portable '‘’‛" if windows and args.ci_reject else "portable")
     portable.mkdir()
     launcher = portable / ("UeDtLauncher" + suffix)
@@ -517,9 +526,9 @@ def main():
         serve("approve", job["id"])
         promote(lambda *values: run(server, *values), server_config, "ue-dt-launcher", version, platform)
 
-    def publish_ftp(package_dir):
+    def publish_ftp(package_dir, folder=None):
         version = package_fields(package_dir)["version"]
-        drop = root / "server" / "ftp-inbox" / package_dir.name
+        drop = root / "server" / "ftp-inbox" / (folder or package_dir.name)
         shutil.copytree(package_dir, drop)
         output = serve("release", "intake-ftp", "--source", drop)
         receipt = json.loads(output[output.index("{"):])
@@ -730,6 +739,212 @@ def main():
         assert confirmed["acceptedAttempt"] and confirmed["trial"] is None
         assert build().split("+", 1)[0] == active_version
         return confirmed
+
+    def windows_recovery():
+        from ctypes import wintypes
+        import psutil
+
+        assert digest(launcher) == args.legacy_bootstrap_sha256 and old.split("+", 1)[0] == "1.2.3"
+        key_files = [launcher, config, *private.rglob("*.keycred"), *(portable / "app").rglob("*")]
+        before = hash_files(key_files)
+
+        def replace_recommendation(package_dir, version):
+            nonlocal service
+            stop_server(service)
+            assert publish_ftp(package_dir.resolve(), f"recovery-{version}") == version
+            service = start_server()
+            wait_for(server_ready)
+
+        def stage_and_close(version, executable):
+            start()
+            wait_for(lambda: window_for(executable, main_only=True))
+            wait_for(lambda: (state().get("pending") or {}).get("version") == version)
+            close_window(executable, main_only=True)
+            assert launches[-1].wait(15) == 0
+            wait_for(lambda: not processes_for(executable))
+
+        def activate_with_receiver_collision(version, fallback):
+            release = reserve_windows_pipe(prefs)
+            try:
+                start()
+                wait_for(lambda: any(failure["slot"]["version"] == version for failure in state().get("failures") or ()))
+            finally:
+                release()
+            wait_for(lambda: launches[-1].poll() is not None or window_for(fallback, main_only=True), seconds=25)
+            if window_for(fallback, main_only=True):
+                close_window(fallback, main_only=True)
+            launches[-1].wait(25)
+
+        def active_pid(executable):
+            window = wait_for(lambda: window_for(executable, main_only=True))
+            pid = wintypes.DWORD()
+            ctypes.WinDLL("user32").GetWindowThreadProcessId(wintypes.HWND(window), ctypes.byref(pid))
+            return pid.value
+
+        replace_recommendation(args.package_v2, "1.2.4")
+        stage_and_close("1.2.4", launcher)
+        activate_with_receiver_collision("1.2.4", launcher)
+        first_failure = state()
+        assert first_failure["active"] is None and first_failure["pending"] is None
+        start()
+        wait_for(lambda: window_for(launcher, main_only=True))
+        close_window(launcher, main_only=True)
+        assert launches[-1].wait(15) == 0
+        assert state()["pending"] is None and state()["failures"] == first_failure["failures"]
+
+        # The separately rehearsed guide clears just this one legacy failure. This
+        # fixture uses the same state change to activate 1.2.4 before exercising the UI.
+        write(state_file, dict(first_failure, failures=[]))
+        stage_and_close("1.2.4", launcher)
+        start()
+        active = slot("1.2.4")
+        wait_for(lambda: window_for(active, main_only=True))
+        wait_for(lambda: (state().get("active") or {}).get("version") == "1.2.4")
+        close_window(active, main_only=True)
+        assert launches[-1].wait(15) == 0
+        wait_for(lambda: not processes_for(active))
+
+        replace_recommendation(args.package_v3, "1.2.5")
+        stage_and_close("1.2.5", active)
+        activate_with_receiver_collision("1.2.5", active)
+        retained = state()
+        assert retained["active"]["version"] == "1.2.4" and retained["pending"] is None
+        slot_hashes = hash_files(active.parent.iterdir())
+        start()
+        pid = active_pid(active)
+        prior_process = psutil.Process(pid)
+        invoke_update_folder_button(pid, "launcher-update-check")
+        invoke_update_folder_button(pid, "launcher-recovery-rollback")
+        rolled_back = wait_for(lambda: state() if state().get("recovery") else None)
+        assert rolled_back["pending"] is None and rolled_back["trial"] is None
+        assert (rolled_back["active"], rolled_back["previous"], rolled_back["acceptedAttempt"]) == (
+            retained["active"], retained["previous"], retained["acceptedAttempt"])
+        assert hash_files(active.parent.iterdir()) == slot_hashes
+        invoke_update_folder_button(pid, "launcher-recovery-apply")
+        next_slot = slot("1.2.5")
+        next_pid = active_pid(next_slot)
+        assert not prior_process.is_running()
+        accepted = wait_for(lambda: state() if (state().get("active") or {}).get("version") == "1.2.5" else None)
+        assert accepted["previous"] == retained["active"]
+        assert accepted["pending"] is None and accepted["trial"] is None and accepted["recovery"] is None
+        assert (state_file.parent / (accepted["acceptedAttempt"] + ".window")).is_file()
+        assert hash_files(key_files) == before and hash_files(active.parent.iterdir()) == slot_hashes
+        close_window(next_slot, main_only=True)
+        wait_for(lambda: not psutil.pid_exists(next_pid))
+        print("PASS historical bootstrap, first failure blocked, manual rollback, verified active-slot restart and old GUI exit")
+
+    def windows_recovery_cli(protected):
+        from ctypes import wintypes
+
+        assert digest(launcher) == args.legacy_bootstrap_sha256 and old.split("+", 1)[0] == "1.2.3"
+        stop_server(service)
+        assert publish_ftp(args.package_v2.resolve(), "recovery-1.2.4") == "1.2.4"
+        release = root / "server/releases/ue-dt-launcher/prod/stable/1.2.4" / platform
+        manifest = release / "manifest.json"
+        candidate = dict(version="1.2.4", origin=origin, manifestHash=digest(manifest))
+        directory = versions / ("1.2.4-" + candidate["manifestHash"])
+        shutil.copytree(release / "files", directory)
+        shutil.copyfile(manifest, directory / "manifest.json")
+        shutil.copyfile(release / "manifest.json.sig", directory / "manifest.sig")
+        executable = directory / launcher.name
+        state_file.parent.mkdir(exist_ok=True)
+        other_profile = state_file.with_name("developer.json")
+        write(other_profile, dict(schema=1))
+        other_failure = dict(slot=dict(candidate, version="1.2.6"), reason="payload-verification")
+        # A different origin keeps this record unrelated to the selected registration.
+        other_failure["slot"]["origin"] = "https://other.example"
+        failure = dict(slot=candidate, reason="startup-verification-failed")
+        original = dict(schema=1, active=None, previous=None, pending=None, trial=None, failures=[failure, other_failure])
+        write(state_file, original)
+        original_bytes = state_file.read_bytes()
+        stay = [launcher, other_profile, *directory.iterdir(), *protected]
+        before = hash_files(stay)
+
+        def attempt(action, expected=0, *options):
+            return run(executable, "launcher-update", action, *options, expected=expected)
+
+        def refusals_leave_snapshot(expected_bytes):
+            assert state_file.read_bytes() == expected_bytes
+            assert not list(state_file.parent.glob("*.undo.bak"))
+            assert not list(state_file.parent.glob("*.tmp"))
+            assert hash_files(stay) == before
+
+        assert "되돌릴 수 있습니다" in attempt("status")
+        refusals_leave_snapshot(original_bytes)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                      wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        for locked in ("general.lock", "general.session.lock", "developer.session.lock"):
+            handle = kernel.CreateFileW(str(state_file.with_name(locked)), 0xc0000000, 0, None, 4, 0, None)
+            if handle == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                assert "진행 중" in attempt("undo", 1)
+                refusals_leave_snapshot(original_bytes)
+            finally:
+                kernel.CloseHandle(handle)
+
+        invalid_states = [json.dumps(dict(original, failures=failures)).encode() for failures in
+                          (failure, [dict(failure, slot=dict(candidate, manifestHash="bad"))],
+                           [dict(failure, slot=dict(candidate, origin="https://other.example"))])]
+        invalid_states += [json.dumps({key: value for key, value in original.items() if key != "schema"}).encode(),
+                           original_bytes.replace(b'"schema": 1', b'"schema": 1, "Schema": 0')]
+        for invalid in invalid_states:
+            state_file.write_bytes(invalid)
+            assert "관리자" in attempt("undo", 1)
+            refusals_leave_snapshot(invalid)
+
+        state_file.write_bytes(original_bytes)
+        # The expected digest comes from the approved candidate package, independently of the installed slot.
+        package_dir = args.package_v2.resolve()
+        with zipfile.ZipFile(package_dir / package_fields(package_dir)["packageFile"]) as archive:
+            approved_executable = hashlib.sha256(archive.read(launcher.name)).hexdigest()
+        guide = r"""$h='@GENERAL_EXE_SHA256@';$a='launcher-update'
+$s=@(ls .\launcher-versions -Dir -Filter '1.2.4-*' -EA 0);$p="$($s[0].FullName)\UeDtLauncher.exe"
+if($s.Count-eq 1-and(Get-FileHash -L $p -EA:0).Hash-eq$h){&$p --powershell $a undo|oh}else{'관리자 문의'}"""
+
+        def guarded_undo(expected_digest):
+            command = guide.replace("@GENERAL_EXE_SHA256@", expected_digest)
+            assert len(command.splitlines()) == 3 and max(map(len, command.splitlines())) <= 100
+            return run_windows_powershell("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n" +
+                                          command + "\nexit $LASTEXITCODE\n")
+
+        def assert_stopped(result):
+            assert result.stdout.decode("utf-8-sig").strip() == "관리자 문의", (result.returncode, result.stdout, result.stderr)
+            refusals_leave_snapshot(original_bytes)
+
+        # A valid executable with a different expected digest would clear the failure if the guard ran it.
+        assert approved_executable == digest(executable) and approved_executable != "0" * 64
+        assert_stopped(guarded_undo("0" * 64))
+        handle = kernel.CreateFileW(str(executable), 0x80000000, 0, None, 3, 0, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            unreadable = guarded_undo(approved_executable)
+        finally:
+            kernel.CloseHandle(handle)
+        assert_stopped(unreadable)
+        ambiguous = versions / "1.2.4-ambiguous"
+        ambiguous.mkdir()
+        try:
+            assert_stopped(guarded_undo(approved_executable))
+        finally:
+            ambiguous.rmdir()
+        result = guarded_undo(approved_executable)
+        assert result.returncode == 0 and b".undo.bak" in result.stdout, (result.returncode, result.stdout, result.stderr)
+        backup, = state_file.parent.glob("*.undo.bak")
+        assert backup.read_bytes() == original_bytes
+        final = state_file.read_bytes()
+        assert not final.startswith(b"\xef\xbb\xbf") and state()["failures"] == [dict(other_failure, attempt=None)]
+        assert "없습니다" in attempt("undo", 1, "--config", config)
+        assert state_file.read_bytes() == final and list(state_file.parent.glob("*.undo.bak")) == [backup]
+        assert hash_files(stay) == before
+        write(root / "legacy-recovery-cli-proof.json", dict(bootstrap=old, before=hashlib.sha256(original_bytes).hexdigest(),
+            backup=digest(backup), after=digest(state_file), protectedFiles=len(before), hashes=before,
+            approvedGeneralSha256=approved_executable, shellGuards=["digest-mismatch", "unreadable", "ambiguous"]))
+        print("PASS real 1.2.3 bootstrap, signed 1.2.4 CLI, PS 5.1 pre-execution SHA-256 guard, rollback, backup and no-op refusals")
 
     def legacy_slot_journey():
         baseline_sha = digest(launcher)
@@ -1237,6 +1452,12 @@ try {
         protected_before = hash_files(protected)
         assert any(path.suffix == ".keycred" for path in protected)
         assert any(path.name == entry for path in protected)
+        if args.windows_recovery_cli:
+            windows_recovery_cli(protected)
+            return
+        if args.windows_recovery:
+            windows_recovery()
+            return
         if args.legacy_slot_package:
             legacy_slot_journey()
             return

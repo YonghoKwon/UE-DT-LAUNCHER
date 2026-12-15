@@ -692,7 +692,7 @@ uedt-server app status
 
 [장비 · 계정] Windows 개발 PC PowerShell 5.1 · UE 패키지를 만든 계정
 
-승인된 EXE 폴더에서 경로를 실제 UE ZIP 또는 폴더로 바꿔 실행합니다. 1/7과 같은 입력을 사용하고 2/7로 이어갑니다.
+승인된 EXE 폴더에서 작은따옴표 안 경로를 실제 UE ZIP 또는 폴더로 바꿔 실행합니다. 이름에 `%이름%`이 들어가면 탐색기에서 끌어다 놓거나 이 PowerShell 명령을 사용합니다. 요약의 원본 경로를 확인하고 2/7로 이어갑니다.
 
 ```powershell
 .\UeDtLauncher.exe pack 'D:\Builds\Demo Windows.zip' | Out-Host

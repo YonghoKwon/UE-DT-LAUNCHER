@@ -43,6 +43,8 @@ public static partial class Program
             return ReadPortableInstallInfo(args);
         if (OperatingSystem.IsWindows() && args.Length > 0 && args[0] == LauncherUpdateStartup.AutoApplyCommand)
             return LauncherUpdateStartup.RestartAfterExit(args);
+        if (OperatingSystem.IsWindows() && args.Length > 0 && args[0] == LauncherUpdateStartup.RecoveryRestartCommand)
+            return LauncherUpdateStartup.RestartRecoveryAfterExit(args);
         if (OperatingSystem.IsWindows() && PortableUninstall.TryRunWorker(args, out var uninstallExit))
             return uninstallExit;
 
@@ -148,6 +150,16 @@ public static partial class Program
         }
         if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["update-check", .. var updateCheck])
             return RunUpdateCheckAsync(updateCheck).GetAwaiter().GetResult();
+        if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["launcher-update", .. var recovery])
+        {
+            var recoveryResult = OperatingSystem.IsWindows()
+                ? LauncherUpdateStartup.RunLegacyRecoveryAsync(recovery).GetAwaiter().GetResult()
+                : (2, "launcher-update는 Windows 런처에서만 사용할 수 있습니다.");
+            var output = MachineStdout();
+            output.WriteLine(recoveryResult.Item2);
+            output.Flush();
+            return recoveryResult.Item1;
+        }
         if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["install-cli", .. var installCliArgs])
             return RunInstallCli(installCliArgs);
         if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["log", .. var clean])
