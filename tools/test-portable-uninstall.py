@@ -160,7 +160,7 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
                     other_hash = sha256(other_key)
                     assert other_hash != original_hash
                 result = subprocess.run([str(active), "uninstall", "--plan", "--format", "json", "--config", str(config)],
-                                        env=env, cwd=root, capture_output=True, text=True)
+                                        env=env, cwd=root, capture_output=True, text=True, encoding="utf-8")
                 assert result.returncode == 4, result.stdout + result.stderr
                 mismatch = json.loads(result.stdout)["plan"]
                 assert any("XDG_DATA_HOME" in reason for reason in mismatch["blocks"])

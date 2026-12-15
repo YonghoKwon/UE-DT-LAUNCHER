@@ -387,7 +387,7 @@ def test_linux_behavior():
         env.pop("UE_DT_AGENT_DATA_ROOT", None)
         for action in ("run", "update"):
             command = [sys.executable, str(SCRIPT), action, "--launcher", str(binary), "--config", str(settings)]
-            declined = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            declined = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8")
             assert declined.returncode == 4 and "chmod go-w -- " in declined.stderr, declined.stderr
             assert not marker.exists() and stat.S_IMODE(settings.stat().st_mode) == 0o664
             assert stat.S_IMODE(data.stat().st_mode) == 0o775
@@ -395,14 +395,14 @@ def test_linux_behavior():
         master, slave = pty.openpty()
         try:
             os.write(master, b"n\n")
-            refused = subprocess.run(command, env=env, stdin=slave, capture_output=True, text=True, timeout=30)
+            refused = subprocess.run(command, env=env, stdin=slave, capture_output=True, text=True, encoding="utf-8", timeout=30)
             assert refused.returncode == 4 and "계속하려면 y를 입력하세요:" in refused.stderr, refused.stderr
             assert not marker.exists() and stat.S_IMODE(settings.stat().st_mode) == 0o664
             assert stat.S_IMODE(data.stat().st_mode) == 0o775
             settings.chmod(0o600)
             os.write(master, b"y\n")
             allowed = subprocess.run([*command[:2], "run", *command[3:]], env=env, stdin=slave,
-                                     capture_output=True, text=True, timeout=30)
+                                     capture_output=True, text=True, encoding="utf-8", timeout=30)
             assert allowed.returncode == 0 and marker.exists(), allowed.stderr
             assert allowed.stderr.count("계속하려면 y를 입력하세요:") == 1
             assert stat.S_IMODE(data.stat().st_mode) == 0o755
