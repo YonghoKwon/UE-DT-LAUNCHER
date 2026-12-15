@@ -35,9 +35,7 @@ powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GU
 
 ## 시작 버전과 바뀐 점
 
-1.2.3에서 {{VERSION}} 버전으로 올립니다. 1장과 3장의 짧은 명령과 5장의 Windows 화면을 사용합니다. 이미 {{VERSION}} 이상이면 업데이트 장을 건너뜁니다.
-
-1.2.3보다 이전 버전에서 직접 올리는 경로는 {{VERSION}} 최종 반영에서 확인하지 않았습니다.
+{{START_VERSION}}
 
 ## 서버에 올릴 파일 6개
 
@@ -109,7 +107,7 @@ uedt-server update --code {{CODE}}
 
 Rocky/RHEL 8.4 x86-64, Python 3, GNU tar, 로컬 XFS의 `/dt`, 사용자 systemd와 linger를 준비합니다.
 
-### 1/4 번들 준비
+### 1/5 번들 준비
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
@@ -121,11 +119,11 @@ Rocky/RHEL 8.4 x86-64, Python 3, GNU tar, 로컬 XFS의 `/dt`, 사용자 systemd
 
 정상 화면 · `✅ init 완료 · 로그 ...`
 
-### 2/4 설정하고 설치
+### 2/5 설정하고 설치
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-앞에서 표시한 `company-dt-setup.conf`를 엽니다. `operatorUser`는 `demo-server-user`,
+`su - demo-server-user`로 들어간 같은 운영 계정에서 계속합니다. 앞에서 표시한 `company-dt-setup.conf`를 엽니다. `operatorUser`는 `demo-server-user`,
 `publicUrl`은 `http://updates.example.test:80`, `signingKeyId`는 승인된 기존 키의 `demo-signing-id`를 넣습니다.
 새 서버는 `nginxMode`에 `cutover`를 넣고 기존 배포 점검 경로인 `legacyProbe`가 404인지 확인합니다. 정적 배포를 병행할 서버는 `coexist`와 기존 점검 경로를 씁니다.
 
@@ -143,7 +141,7 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 정상 화면 · `✅ init apply 완료 · 로그 ...`
 
-### 3/4 nginx 적용
+### 3/5 nginx 적용
 
 [장비 · 계정] 패키징 서버 · nginx 관리자
 
@@ -151,7 +149,7 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 정상 화면 · `nginx: configuration file ... test is successful`
 
-### 4/4 연결 확인
+### 4/5 연결 확인
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
@@ -163,16 +161,15 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 정상 화면 · `✅ init verify 완료 · 로그 ...`
 
-여기까지 하면 이 장은 끝입니다.
-
-### [선택] 새 PC를 받기 전 권장판 게시
+### 5/5 첫 PC용 권장판 준비
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-완전히 새 서버에는 PC를 등록하기 전에 사용자에게 제공할 앱과 런처 권장판이 있어야 합니다.
-[8장](#8-3d-앱-패키지-올리기와-등록) 순서로 배포할 3D 앱을 등록합니다. 런처는 위 파일 표의 OS별 업데이트 ZIP과 `.release.json`을 FTP inbox에 올립니다. `su - demo-server-user`에서 `uedt-server app add`로 각 쌍을 게시하고, 승인된 후보를 확인한 뒤 `uedt-server app promote --select`로 각 OS의 `ue-dt-launcher/prod/stable` 권장판을 지정합니다. `uedt-server app status`로 결과를 확인합니다.
+PC를 등록하기 전에 [8장 첫 PC용 배포 준비](#first-server-apps)의 1~3번을 마칩니다.
 
 정상 화면 · `✅ app status 완료 · 로그 ...`
+
+여기까지 하면 이 장은 끝입니다.
 
 #### 이 장에서 쓰는 명령
 
@@ -236,6 +233,8 @@ uedt-linux update
 [장비 · 계정] Linux PC · `demo-linux-user` → 서버 · `demo-server-user` → Linux PC · `demo-linux-user`
 
 x86-64, glibc 2.28 이상, Python 3과 `readelf`가 필요합니다.
+
+새 서버의 첫 PC라면 [8장 첫 PC용 배포 준비](#first-server-apps)의 1~3번을 마쳤는지 확인합니다.
 
 ### 1/4 파일 받기
 
@@ -373,6 +372,7 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" \
 [장비 · 계정] Windows PC · 실제 사용자 → 서버 · `demo-server-user` → Windows PC · 같은 사용자
 
 일반 PC는 1/4부터 시작합니다. 공용 PC는 아래 **[선택] 공용 PC 준비**에서 배치를 마친 후 2/4를 진행합니다.
+새 서버의 첫 PC라면 [8장 첫 PC용 배포 준비](#first-server-apps)의 1~3번을 마쳤는지 확인합니다.
 
 <a id="1단계--ftp-전송과-일반-pc-처음-설정"></a>
 
@@ -590,6 +590,17 @@ Windows **내 프로그램**에서 프로젝트별 총 용량과 설치 위치�
 
 [장비 · 계정] 패키징 서버 · `demo-server-user`
 
+<a id="first-server-apps"></a>
+
+#### 새 서버의 첫 PC용 배포 준비
+
+새 서버의 2장 5/5에서 이 순서로 진행합니다. 기존 서버의 앱 추가는 아래 1/7부터 시작합니다.
+
+1. 첫 PC와 OS가 같은 **Shipping** 3D 앱을 1/7~4/7에서 준비·게시합니다. 등록 PC가 아직 없으면 서버에 **등록 PC가 없습니다.**가 표시됩니다.
+2. [서버에 올릴 파일 표](#서버에-올릴-파일-6개)에 있는 Linux·Windows 런처 업데이트 ZIP과 각각의 `.release.json`도 3/7과 4/7로 게시합니다.
+3. 6/7에서 첫 3D 앱과 두 OS의 `ue-dt-launcher/prod/stable` 권장판을 지정합니다. 7/7에서 세 트랙의 권장판을 확인합니다.
+4. 권장판을 확인하면 2장을 마칩니다. 이어서 4장 또는 6장에서 첫 PC를 같은 앱 트랙으로 등록하고 아래 해당 OS 절차대로 설치·실행합니다. 앱이 시작하지 않으면 추가 PC 등록을 멈추고 운영자에게 결과를 전달합니다.
+
 ### 1/7 패키지 만들기
 
 [장비 · 계정] Windows 개발 PC · UE 패키지를 만든 계정
@@ -640,11 +651,13 @@ uedt-server app add
 
 [장비 · 계정] 대상 OS의 검증 PC · 해당 트랙으로 등록한 계정
 
-특정 버전을 선택할 수 있는 검증 PC가 있으면 여기서 먼저 검증합니다. 일반 PC만 있으면 6/7에서 권장판을 지정한 직후 첫 PC 한 대에서 확인합니다.
+| 앱 종류 | 어느 PC에서 확인하나요? | 그런 PC가 없으면 어떻게 하나요? |
+|---|---|---|
+| 일반 Windows 앱 (`prod/stable`) | 해당 트랙이 보이는 Windows Developer에서 특정 버전을 확인합니다. | 6/7 직후 같은 트랙의 일반 Windows PC 한 대에서 확인합니다. PC가 없으면 먼저 6장에서 등록합니다. |
+| Linux 앱 (`prod/stable`) | 같은 프로젝트·트랙을 쓰는 등록 Linux PC에서 확인합니다. 특정 버전으로 등록했다면 승격 전에 확인하고, 권장판을 쓰는 등록이라면 6/7 직후 확인합니다. | 4장에서 해당 프로젝트로 Linux PC 한 대를 등록합니다. 새 서버의 첫 PC는 위 첫 PC용 배포 순서를 따릅니다. |
+| 개발용 앱 (`dev/beta`) | 같은 OS의 개발자 등록 PC에서 해당 트랙과 게시 버전을 확인합니다. | 권장판 지정 전에 멈추고 해당 트랙으로 검증 PC를 준비합니다. |
 
-새 프로젝트의 첫 권장판도 일반 PC 한 대에서 확인합니다. 실패하면 되돌릴 권장판이 없으므로 추가 PC 적용을 멈추고 운영자에게 결과를 전달합니다.
-
-Windows Developer 런처에서는 프로젝트·환경·채널을 고르고 **특정 버전**에서 게시한 버전을 선택합니다. 버전이 표시된 **업데이트**와 **실행**으로 확인합니다. Linux는 이 장 끝의 특정 버전 검증 절차를 사용합니다. 실행한 릴리스 ID와 앱의 시작·대표 동작·정상 종료 결과를 운영자에게 전달합니다.
+Windows Developer에서는 **특정 버전**에서 게시 버전을 고른 뒤 **업데이트**와 **실행**을 누릅니다. Linux는 이 장 끝의 Linux PC 확인 절차를 사용합니다. 실패하면 추가 PC 적용을 멈추고 실행한 릴리스 ID와 결과를 운영자에게 전달합니다.
 
 정상 화면 · Windows Developer의 **선택한 배포** 및 검증 PC의 앱 시작
 
@@ -662,7 +675,7 @@ uedt-server app promote --select
 
 정상 화면 · `권장판 · ...`와 `✅ app promote 완료 · 로그 ...`
 
-5/7에서 특정 버전을 확인할 PC가 없었다면 아래 **일반 PC 한 대에서 확인**을 마치고 7/7로 진행합니다.
+5/7 표에서 권장판으로 확인하는 경로를 골랐다면 아래 해당 OS 절차를 마치고 7/7로 진행합니다. 새 서버의 첫 PC는 위 첫 PC용 배포 순서를 따릅니다.
 
 ### 7/7 권장판 확인
 
@@ -678,7 +691,7 @@ uedt-server app status
 
 여기까지 하면 이 장은 끝입니다.
 
-### [선택] 일반 PC 한 대에서 확인
+### [선택] 일반 Windows PC 한 대에서 확인
 
 [장비 · 계정] 일반 Windows PC 한 대 · 해당 트랙으로 등록한 계정
 
@@ -698,17 +711,17 @@ uedt-server app status
 
 정상 화면 · **FTP로 올릴 파일 2개**와 SHA-256의 앞뒤 8자리
 
-### [선택] Linux PC에서 특정 버전 검증
+### [선택] Linux PC에서 설치하고 실행
 
 [장비 · 계정] Linux 검증 PC Bash · `demo-linux-user`
 
-`su - demo-linux-user`로 들어갑니다. 해당 트랙의 검증용 등록에서 `versionPolicy`가 `exact`이고 `requestedVersion`이 방금 게시한 버전인지 확인합니다. 등록이 여러 개면 `uedt-linux setup`에서 이 등록을 선택합니다.
+`su - demo-linux-user`로 들어갑니다. 등록이 여러 개면 `uedt-linux setup`에서 같은 프로젝트·트랙의 등록을 고릅니다. `exact` 등록에서는 게시 버전을 확인한 뒤 실행하고, 권장판을 쓰는 등록에서는 6/7 직후 실행합니다. 개발용 앱은 해당 트랙으로 등록한 개발자 PC와 `exact` 등록에서 먼저 확인합니다.
 
 ```bash
 uedt-linux run
 ```
 
-정상 화면 · `OK ... 프로그램 시작 확인을 마쳤습니다. log=...`와 실제 앱 시작
+정상 화면 · `[Catalog] Selected`에서 대상 프로젝트와 버전 확인, `OK ... 프로그램 시작 확인을 마쳤습니다. log=...`와 실제 앱 시작
 
 ### [선택] 등록된 PC에 트랙 권한 추가
 

@@ -959,6 +959,8 @@ def check_next_release_version(base, commit):
     name = guide.guide_name(version, private=True)
     next_guide = (staging / name).read_text(encoding="utf-8")
     assert f"{version} 버전으로" in next_guide and f"{version}으로" not in next_guide
+    start = next_guide.split("## 시작 버전과 바뀐 점\n", 1)[1].split("\n## ", 1)[0]
+    assert "승인된 릴리스의 적용 범위를 확인" in start and "1.2.3" not in start
     shutil.copyfile(staging / name, private / name)
     write_json(root / "environment.json", {})
     checksums.write_manifest(public)
@@ -1992,11 +1994,25 @@ def guide_124_tests(base):
     assert not any(key in pair_check for key in ("packageFile", "packageSize", "packageSha256"))
     assert "ls -ld -- /dt/store/ftp-inbox" in app["3/7 FTP로 전송"]
     first_recommendation = app["5/7 검증 PC에서 설치하고 실행"]
-    assert "6/7에서 권장판을 지정한 직후 첫 PC 한 대에서 확인" in first_recommendation
-    assert "첫 권장판도 일반 PC 한 대에서 확인" in first_recommendation
-    assert "되돌릴 권장판이 없으므로 추가 PC 적용을 멈추고" in first_recommendation
+    verifier_rows = [row.split(" | ") for row in first_recommendation.splitlines() if row.startswith("| ")][1:]
+    windows, linux, development = verifier_rows
+    assert "일반 Windows 앱" in windows[0] and "prod/stable" in windows[0]
+    assert "같은 트랙의 일반 Windows PC 한 대" in windows[2]
+    assert "Linux 앱" in linux[0] and "같은 프로젝트·트랙을 쓰는 등록 Linux PC" in linux[1]
+    assert "권장판을 쓰는 등록이라면 6/7 직후 확인" in linux[1]
+    assert "개발용 앱" in development[0] and "dev/beta" in development[0]
+    assert "같은 OS의 개발자 등록 PC" in development[1] and "권장판 지정 전에 멈추고" in development[2]
+    assert all("일반 Windows PC" not in " ".join(row) for row in (linux, development))
+    bootstrap = chapters["8"].split('<a id="first-server-apps"></a>', 1)[1].split("\n### ", 1)[0]
+    assert "기존 서버의 앱 추가는 아래 1/7" in bootstrap
+    assert bootstrap.index("1/7~4/7") < bootstrap.index("6/7") < bootstrap.index("첫 PC를 같은 앱 트랙으로 등록")
+    assert "등록 PC가 없습니다." in bootstrap
+    assert "새 서버의 첫 PC라면 [8장 첫 PC용 배포 준비](#first-server-apps)" in public
+    init_steps = dict(short.split_steps(chapters["2"]))
+    assert "su - demo-server-user" in init_steps["2/5 설정하고 설치"]
+    assert "(#first-server-apps)의 1~3번을 마칩니다." in init_steps["5/5 첫 PC용 권장판 준비"]
     assert "**현재 권장판 · 없음**" in app["6/7 권장판 지정"]
-    pilot = app["[선택] 일반 PC 한 대에서 확인"]
+    pilot = app["[선택] 일반 Windows PC 한 대에서 확인"]
     assert all(label in pilot for label in ("**설치**", "**업데이트**", "**실행**", "(#chapter-10)"))
     assert "이전 권장판이 있으면 운영자가" in pilot
     server_rollback = dict(short.split_steps(chapters["10"]))["[복구] 서버와 런처 권장판"]
@@ -2009,6 +2025,8 @@ def guide_124_tests(base):
         (sha, short.GENERAL_EXE_TOKEN, "자리표시"),
         ("uedt-server update --code ", "uedt-server check --code ", "1장 기본 서버 업데이트 한 줄"),
         ("uedt-linux update\n```", "uedt-linux status\n```", "3장 기본 Linux 업데이트 한 줄"),
+        ("PC를 등록하기 전에 [8장 첫 PC용 배포 준비](#first-server-apps)",
+         "PC를 등록하기 전에 [8장](#chapter-8)", "2장 최초 권장판 필수 단계"),
         ("uedt-server app add\n```", "uedt-server app intake\n```", "8장 게시·승격·확인 명령 순서"),
         ("uedt-server app promote --select\n```", "uedt-server app add\n```", "8장 게시·승격·확인 명령 순서"),
     )
