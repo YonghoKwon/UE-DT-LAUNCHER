@@ -40,27 +40,11 @@
       "viewer.lens.copy": "유형 비교 링크 복사"
     },
     "viewBox": [
-      400,
-      860
+      360,
+      808
     ],
     "legend": {
-      "entries": {
-        "frontend": {
-          "label": "담당자 작업"
-        },
-        "backend": {
-          "label": "서버 처리"
-        },
-        "security": {
-          "label": "확인과 승인"
-        },
-        "database": {
-          "label": "보관한 상태"
-        },
-        "external": {
-          "label": "등록 PC·복구"
-        }
-      }
+      "mode": "hidden"
     }
   },
   "layout": {
@@ -70,29 +54,29 @@
     {
       "id": "upload",
       "type": "frontend",
-      "label": "파일 6개 준비",
-      "sublabel": "한 폴더에 전송",
-      "size": [
-        154,
-        64
-      ],
+      "label": "파일 6개 올리기",
+      "sublabel": "같은 폴더에 전송",
       "pos": [
-        31,
-        62
+        59,
+        29
+      ],
+      "size": [
+        242,
+        65
       ]
     },
     {
       "id": "plan",
       "type": "security",
-      "label": "확인 코드 · 계획",
-      "sublabel": "uedt-server update",
-      "size": [
-        154,
-        64
-      ],
+      "label": "반영 전 검사",
+      "sublabel": "승인 코드 · 계획 확인",
       "pos": [
-        31,
-        180
+        59,
+        128
+      ],
+      "size": [
+        242,
+        65
       ]
     },
     {
@@ -100,97 +84,69 @@
       "type": "frontend",
       "label": "반영 승인",
       "sublabel": "키 백업 암호 입력",
-      "size": [
-        154,
-        64
-      ],
       "pos": [
-        31,
-        298
+        59,
+        227
+      ],
+      "size": [
+        242,
+        65
       ]
     },
     {
       "id": "apply",
       "type": "backend",
-      "label": "반영",
-      "sublabel": "서버 · 권장판",
-      "size": [
-        154,
-        64
-      ],
+      "label": "서버 전환",
+      "sublabel": "설정과 권장판 적용",
       "pos": [
-        31,
-        416
+        59,
+        326
+      ],
+      "size": [
+        242,
+        65
       ]
     },
     {
       "id": "verify",
-      "type": "security",
-      "label": "결과 확인",
-      "sublabel": "현재판과 직전판 보존",
-      "size": [
-        154,
-        64
-      ],
+      "type": "backend",
+      "label": "전환 결과 확인",
+      "sublabel": "현재판 · 직전판 보존",
       "pos": [
-        31,
-        534
+        20,
+        485
+      ],
+      "size": [
+        151,
+        65
       ]
     },
     {
       "id": "otherRetry",
       "type": "external",
       "label": "중단 후 이어가기",
-      "sublabel": "같은 update 재실행",
-      "size": [
-        154,
-        64
-      ],
+      "sublabel": "같은 update 다시 실행",
       "pos": [
-        219,
-        416
+        190,
+        485
+      ],
+      "size": [
+        149,
+        65
       ]
     },
     {
       "id": "otherRestore",
       "type": "external",
-      "label": "이전 서버 복구",
+      "label": "이전 버전으로",
       "sublabel": "uedt-server rollback",
-      "size": [
-        154,
-        64
-      ],
       "pos": [
-        219,
-        534
-      ]
-    },
-    {
-      "id": "otherKeep",
-      "type": "database",
-      "label": "현장 PC 유지",
-      "sublabel": "이미 받은 런처 유지",
-      "size": [
-        154,
-        64
-      ],
-      "pos": [
-        219,
-        652
-      ]
-    },
-    {
-      "id": "done",
-      "type": "backend",
-      "label": "반영 완료",
-      "sublabel": "현재판 확인",
-      "pos": [
-        31,
-        652
+        20,
+        627
       ],
       "size": [
-        154,
-        64
+        151,
+        65
       ]
     }
   ],
@@ -198,62 +154,72 @@
     {
       "from": "upload",
       "to": "plan",
-      "variant": "default",
       "fromSide": "bottom",
       "toSide": "top"
     },
     {
       "from": "plan",
       "to": "confirm",
-      "variant": "default",
       "fromSide": "bottom",
       "toSide": "top"
     },
     {
       "from": "confirm",
       "to": "apply",
-      "variant": "default",
       "fromSide": "bottom",
       "toSide": "top"
     },
     {
       "from": "apply",
       "to": "verify",
-      "variant": "default",
       "fromSide": "bottom",
-      "toSide": "top"
+      "toSide": "top",
+      "route": "orthogonal-v",
+      "via": [
+        [
+          180,
+          442
+        ],
+        [
+          95.5,
+          442
+        ]
+      ]
     },
     {
       "from": "apply",
       "to": "otherRetry",
-      "variant": "dashed",
-      "label": "작업 중단",
-      "fromSide": "right",
-      "toSide": "left",
-      "labelDy": -41
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "orthogonal-v",
+      "via": [
+        [
+          180,
+          442
+        ],
+        [
+          264.5,
+          442
+        ]
+      ],
+      "label": "중단",
+      "labelAt": [
+        271,
+        430
+      ],
+      "variant": "dashed"
     },
     {
       "from": "verify",
       "to": "otherRestore",
-      "variant": "security",
-      "label": "문제가 있으면 복구",
-      "fromSide": "right",
-      "toSide": "left",
-      "labelDy": -47
-    },
-    {
-      "from": "otherRestore",
-      "to": "otherKeep",
-      "variant": "default",
-      "fromSide": "bottom",
-      "toSide": "top"
-    },
-    {
-      "from": "verify",
-      "to": "done",
       "fromSide": "bottom",
       "toSide": "top",
-      "variant": "emphasis"
+      "label": "문제가 있으면",
+      "labelAt": [
+        151,
+        593
+      ],
+      "variant": "security"
     }
   ],
   "cards": [

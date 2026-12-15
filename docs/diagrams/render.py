@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 COMMIT = "9045d28304f325409b5170198633bb653fc203b9"
-NAMES = ("overview", "deploy", "enrollment", "launcher-update", "server-update")
+NAMES = ("overview", "deploy", "enrollment", "delivery-checks", "launcher-update", "server-update")
 NORMAL_FONT = '"Noto Sans KR Offline", Pretendard, "Noto Sans KR", "Malgun Gothic", sans-serif'
 
 
@@ -41,6 +41,7 @@ def main():
     font = base64.b64encode((ROOT / "noto-sans-kr.woff2").read_bytes()).decode("ascii")
     css = ('@font-face{font-family:"Noto Sans KR Offline";font-weight:100 900;'
            'font-display:block;src:url(data:font/woff2;base64,' + font + ') format("woff2")}\n')
+    theme_css = (ROOT / "theme.css").read_text(encoding="utf-8")
     env = dict(os.environ, ARCHIFY_UPDATE_CHECK_DISABLED="1", ARCHIFY_UPDATE_NOTICE_DISABLED="1",
                ARCHIFY_CHROME=str(args.chrome.resolve()))
     selected = args.only or NAMES
@@ -57,9 +58,14 @@ def main():
                          specification.name, html_file.name, "--quality", "showcase", "--json"], work, env)
                 if html_output and not phone:
                     html = html_file.read_text(encoding="utf-8")
-                    style = css + f'html,body,button,select,input,svg text{{font-family:{NORMAL_FONT}!important}}\n'
+                    style = css + theme_css + f'html,body,button,select,input,svg text{{font-family:{NORMAL_FONT}!important}}\n'
                     html = html.replace("</head>", f"<style>{style}</style></head>", 1)
+                    if name == "deploy":
+                        html = html.replace("<svg viewBox=", '<svg data-doc-flow="" viewBox=', 1)
+                    if name in ("delivery-checks", "server-update"):
+                        html = html.replace("<svg viewBox=", '<svg data-doc-centered="" viewBox=', 1)
                     if name == "overview":
+                        html = html.replace("<svg viewBox=", '<svg data-doc-overview="" viewBox=', 1)
                         overview_css = ("svg [data-node-id] text.t-primary{transform:translateY(-2px)}"
                                         "svg [data-node-id] text.t-muted{transform:translateY(2px)}")
                         html = html.replace("</head>", f"<style>{overview_css}</style></head>", 1)
@@ -71,7 +77,7 @@ def main():
                     svg_name = f"{name}-{mode}.svg"
                     checked(["node", str(renderer / "export-svg.mjs"), html_file.name, svg_name, theme], work, env)
                     # The export carries the renderer styles. Apply the same Korean font in the offline capture.
-                    (work / "font.css").write_text(css + f"svg text{{font-family:{NORMAL_FONT}!important}}",
+                    (work / "font.css").write_text(css + theme_css + f"svg text{{font-family:{NORMAL_FONT}!important}}",
                                                    encoding="utf-8", newline="\n")
         checked(["node", str(ROOT / "capture.mjs"), str(args.chrome.resolve()), str(output)], work, env)
     for name in selected:

@@ -40,104 +40,76 @@
       "viewer.lens.copy": "유형 비교 링크 복사"
     },
     "legend": {
-      "entries": {
-        "start": {
-          "label": "현재 사용"
-        },
-        "active": {
-          "label": "검증 작업"
-        },
-        "waiting": {
-          "label": "다음 시작 대기"
-        },
-        "decision": {
-          "label": "정상 여부 확인"
-        },
-        "success": {
-          "label": "활성판 전환"
-        },
-        "failure": {
-          "label": "직전 정상판 복귀"
-        }
-      }
+      "mode": "hidden"
     }
   },
   "mainPath": [
-    "current",
-    "verified",
     "ready",
     "probe",
     "new"
   ],
   "states": [
     {
-      "id": "current",
-      "type": "start",
-      "label": "현재 런처 사용",
-      "sublabel": "등록 PC"
-    },
-    {
-      "id": "verified",
-      "type": "active",
-      "label": "후보 파일 확인",
-      "sublabel": "서명·해시 대조"
-    },
-    {
       "id": "ready",
       "type": "waiting",
-      "label": "별도 슬롯에 준비",
-      "sublabel": "다음 시작 대기"
+      "label": "새 버전 준비",
+      "sublabel": "서명·해시 확인 후 보관",
+      "explanation": "후보를 현재 실행 파일과 별도의 슬롯에 준비합니다."
     },
     {
       "id": "probe",
       "type": "decision",
-      "label": "후보 시작 확인",
-      "sublabel": "정상 여부 확인"
+      "label": "새 버전 첫 시작",
+      "sublabel": "시작 성공 여부 확인"
     },
     {
       "id": "new",
       "type": "success",
-      "label": "후보를 활성판으로",
-      "sublabel": "업데이트 완료"
+      "label": "정상 전환",
+      "sublabel": "새 버전을 활성판으로"
     },
     {
       "id": "prior",
       "type": "failure",
-      "label": "이전 정상판으로",
+      "label": "이전 정상판으로 열기",
       "sublabel": "실패한 후보 제외"
+    },
+    {
+      "id": "retry",
+      "type": "active",
+      "label": "다시 적용",
+      "sublabel": "후보 확인 후 재시작",
+      "explanation": "복구 가능한 Windows 런처에서 업데이트 전으로 되돌린 뒤 다시 적용합니다. 후보를 다시 확인하고 런처가 재시작합니다."
     }
   ],
   "transitions": [
     {
-      "id": "current-verified",
-      "from": "current",
-      "to": "verified",
-      "label": "새 권장판"
-    },
-    {
-      "id": "verified-ready",
-      "from": "verified",
-      "to": "ready",
-      "label": "검증 완료"
-    },
-    {
-      "id": "ready-probe",
       "from": "ready",
       "to": "probe",
       "label": "런처 재시작"
     },
     {
-      "id": "probe-new",
       "from": "probe",
       "to": "new",
       "label": "정상"
     },
     {
-      "id": "probe-prior",
       "from": "probe",
       "to": "prior",
       "label": "시작 실패",
       "variant": "security"
+    },
+    {
+      "from": "prior",
+      "to": "retry",
+      "label": "업데이트 전으로 되돌리기",
+      "variant": "dashed"
+    },
+    {
+      "from": "retry",
+      "to": "probe",
+      "label": "새 버전으로 재시작",
+      "variant": "dashed"
     }
   ],
   "cards": [
@@ -145,7 +117,8 @@
       "dot": "emerald",
       "title": "되돌아갈 위치",
       "items": [
-        "시작을 확인할 때까지 직전 정상 런처를 보관합니다. UE 앱 버전은 별도로 관리합니다."
+        "시작을 확인할 때까지 직전 정상 런처를 보관합니다. UE 앱 버전은 별도로 관리합니다.",
+        "Windows는 업데이트 확인에서 복구 가능한 실패를 되돌리고, 후보 확인 뒤 다시 적용할 수 있습니다."
       ]
     }
   ]

@@ -2,7 +2,7 @@
   "schema_version": 2,
   "diagram_type": "workflow",
   "meta": {
-    "title": "3D 앱 배포",
+    "title": "3D 앱 배포 순서",
     "output": "deploy.html",
     "animation": "none",
     "visual_preset": "signal-flow",
@@ -40,158 +40,135 @@
       "viewer.lens.copy": "유형 비교 링크 복사"
     },
     "legend": {
-      "entries": {
-        "frontend": {
-          "label": "사람이 하는 일"
-        },
-        "backend": {
-          "label": "서버 처리"
-        },
-        "external": {
-          "label": "등록 PC"
-        },
-        "security": {
-          "label": "확인과 승인"
-        },
-        "database": {
-          "label": "보관한 상태"
-        }
-      }
+      "mode": "hidden"
     }
   },
   "lanes": [
     {
-      "id": "developer",
-      "label": "패키지 개발자"
+      "id": "publish-row",
+      "label": "준비와 게시"
     },
     {
-      "id": "server",
-      "label": "배포 서버"
-    },
-    {
-      "id": "client",
-      "label": "등록 PC"
+      "id": "apply-row",
+      "label": "검증과 적용"
     }
   ],
   "nodes": [
     {
       "id": "prepare",
-      "lane": "developer",
+      "lane": "publish-row",
       "col": 0,
       "type": "frontend",
-      "label": "패키지 만들기",
-      "sublabel": "ZIP · .release.json",
-      "width": 152
+      "label": "① 패키지 만들기",
+      "sublabel": "개발자 · 끌어다 놓기",
+      "explanation": "UE 빌드 폴더나 ZIP을 끌어다 놓아 배포 파일 두 개를 만듭니다.",
+      "width": 240,
+      "height": 64
     },
     {
       "id": "upload",
-      "lane": "developer",
+      "lane": "publish-row",
       "col": 1,
       "type": "frontend",
-      "label": "FTP 전송",
-      "sublabel": "두 파일 완료",
-      "width": 152
-    },
-    {
-      "id": "inspect",
-      "lane": "server",
-      "col": 2,
-      "type": "security",
-      "label": "게시 승인",
-      "sublabel": "app add · 번호와 y",
-      "width": 152
+      "label": "② FTP로 올리기",
+      "sublabel": "개발자 · ZIP + .release.json",
+      "explanation": "FTP로 두 파일을 올리고 전송이 끝났는지 확인합니다.",
+      "width": 240,
+      "height": 64
     },
     {
       "id": "publish",
-      "lane": "server",
-      "col": 3,
+      "lane": "publish-row",
+      "col": 2,
       "type": "backend",
-      "label": "검사·게시",
-      "sublabel": "전체 해시 확인",
-      "width": 152
+      "label": "③ 서버에 게시",
+      "sublabel": "운영자 · uedt-server app add",
+      "explanation": "운영자가 확인하면 서버가 전체 해시를 검사하고 게시합니다.",
+      "width": 240,
+      "height": 64
     },
     {
       "id": "exercise",
-      "lane": "client",
-      "col": 3,
-      "type": "external",
-      "label": "개발 검증",
-      "sublabel": "설치·실행 확인",
-      "width": 152
+      "lane": "apply-row",
+      "col": 0,
+      "type": "frontend",
+      "label": "④ 게시한 버전 확인",
+      "sublabel": "개발자 · 설치·실행 검증",
+      "explanation": "권한을 받은 개발자 PC에서 게시한 정확한 버전을 설치하고 실행합니다.",
+      "width": 240,
+      "height": 64
     },
     {
       "id": "promote",
-      "lane": "server",
-      "col": 4,
-      "type": "security",
-      "label": "권장판 지정",
-      "sublabel": "app promote · y",
-      "width": 152
+      "lane": "apply-row",
+      "col": 1,
+      "type": "backend",
+      "label": "⑤ 권장판 지정",
+      "sublabel": "운영자 · uedt-server app promote",
+      "explanation": "검증 결과와 릴리스 ID를 맞춘 뒤 운영자가 권장판을 지정합니다.",
+      "width": 240,
+      "height": 64
     },
     {
       "id": "install",
-      "lane": "client",
-      "col": 5,
-      "type": "frontend",
-      "label": "사용자 설치",
-      "sublabel": "PC 권한 확인",
-      "width": 152
+      "lane": "apply-row",
+      "col": 2,
+      "type": "external",
+      "label": "⑥ PC에서 업데이트",
+      "sublabel": "사용자 · 런처에서 적용",
+      "explanation": "사용자가 런처에서 앱 업데이트를 시작합니다.",
+      "width": 240,
+      "height": 64
     }
   ],
   "edges": [
     {
       "id": "prepare-upload",
       "from": "prepare",
-      "to": "upload"
+      "to": "upload",
+      "route": "straight",
+      "fromSide": "right",
+      "toSide": "left"
     },
     {
-      "id": "upload-inspect",
+      "id": "upload-publish",
       "from": "upload",
-      "to": "inspect",
-      "label": "전송 완료",
-      "variant": "dashed"
-    },
-    {
-      "id": "inspect-publish",
-      "from": "inspect",
-      "to": "publish"
+      "to": "publish",
+      "route": "straight",
+      "fromSide": "right",
+      "toSide": "left"
     },
     {
       "id": "publish-exercise",
       "from": "publish",
       "to": "exercise",
-      "label": "게시한 트랙"
+      "route": "drop",
+      "fromSide": "bottom",
+      "toSide": "top"
     },
     {
       "id": "exercise-promote",
       "from": "exercise",
       "to": "promote",
-      "label": "확인 결과",
-      "variant": "dashed"
+      "route": "straight",
+      "fromSide": "right",
+      "toSide": "left"
     },
     {
       "id": "promote-install",
       "from": "promote",
       "to": "install",
-      "label": "서명된 목록",
-      "variant": "security"
+      "route": "straight",
+      "fromSide": "right",
+      "toSide": "left"
     }
-  ],
-  "mainPath": [
-    "prepare",
-    "upload",
-    "inspect",
-    "publish",
-    "exercise",
-    "promote",
-    "install"
   ],
   "cards": [
     {
       "dot": "cyan",
-      "title": "읽는 법",
+      "title": "게시와 승격",
       "items": [
-        "게시한 트랙에서 특정 버전을 검증하고 app status로 권장판을 확인합니다. dev/beta 승격은 prod/stable 권장판을 바꾸지 않습니다."
+        "app add는 게시합니다. 개발자가 해당 버전을 검증하면 운영자가 app promote --select로 권장판을 지정합니다."
       ]
     }
   ]

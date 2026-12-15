@@ -40,27 +40,11 @@
       "viewer.lens.copy": "유형 비교 링크 복사"
     },
     "viewBox": [
-      400,
-      812
+      360,
+      642
     ],
     "legend": {
-      "entries": {
-        "frontend": {
-          "label": "현재 사용"
-        },
-        "backend": {
-          "label": "검증·전환"
-        },
-        "database": {
-          "label": "다음 시작 대기"
-        },
-        "security": {
-          "label": "정상 여부 확인"
-        },
-        "external": {
-          "label": "직전판 복귀"
-        }
-      }
+      "mode": "hidden"
     }
   },
   "layout": {
@@ -68,137 +52,199 @@
   },
   "components": [
     {
-      "id": "current",
-      "type": "frontend",
-      "label": "현재 런처 사용",
-      "sublabel": "등록 PC",
-      "size": [
-        154,
-        64
-      ],
-      "pos": [
-        31,
-        62
-      ]
-    },
-    {
-      "id": "verified",
-      "type": "backend",
-      "label": "후보 파일 확인",
-      "sublabel": "서명·해시 대조",
-      "size": [
-        154,
-        64
-      ],
-      "pos": [
-        31,
-        180
-      ]
-    },
-    {
       "id": "ready",
-      "type": "database",
-      "label": "별도 슬롯에 준비",
-      "sublabel": "다음 시작 대기",
-      "size": [
-        154,
-        64
-      ],
+      "type": "backend",
+      "label": "새 버전 준비",
+      "sublabel": "서명·해시 확인 후 보관",
       "pos": [
-        31,
-        298
+        57,
+        34
+      ],
+      "size": [
+        246,
+        66
       ]
     },
     {
       "id": "probe",
       "type": "security",
-      "label": "후보 시작 확인",
-      "sublabel": "정상 여부 확인",
-      "size": [
-        154,
-        64
-      ],
+      "label": "새 버전 첫 시작",
+      "sublabel": "시작 성공 여부 확인",
       "pos": [
-        31,
-        416
+        57,
+        136
+      ],
+      "size": [
+        246,
+        66
       ]
     },
     {
       "id": "new",
       "type": "backend",
-      "label": "후보를 활성판으로",
-      "sublabel": "업데이트 완료",
-      "size": [
-        154,
-        64
-      ],
+      "label": "정상 전환",
+      "sublabel": "새 버전을 활성판으로",
       "pos": [
-        31,
-        534
+        22,
+        260
+      ],
+      "size": [
+        145,
+        66
       ]
     },
     {
       "id": "prior",
-      "type": "external",
+      "type": "security",
       "label": "이전 정상판으로",
       "sublabel": "실패한 후보 제외",
-      "size": [
-        154,
-        64
-      ],
       "pos": [
-        219,
-        534
+        182,
+        260
+      ],
+      "size": [
+        155,
+        66
+      ]
+    },
+    {
+      "id": "undo",
+      "type": "external",
+      "label": "업데이트 전으로 되돌리기",
+      "sublabel": "Windows · 복구 가능한 실패",
+      "pos": [
+        99,
+        389
+      ],
+      "size": [
+        239,
+        66
+      ]
+    },
+    {
+      "id": "retry",
+      "type": "frontend",
+      "label": "다시 적용",
+      "sublabel": "후보 재검사 후 다시 시작",
+      "pos": [
+        99,
+        507
+      ],
+      "size": [
+        239,
+        66
       ]
     }
   ],
   "connections": [
     {
-      "from": "current",
-      "to": "verified",
-      "variant": "default",
-      "label": "새 권장판",
-      "fromSide": "bottom",
-      "toSide": "top"
-    },
-    {
-      "from": "verified",
-      "to": "ready",
-      "variant": "default",
-      "label": "검증 완료",
-      "fromSide": "bottom",
-      "toSide": "top"
-    },
-    {
       "from": "ready",
       "to": "probe",
-      "variant": "default",
-      "label": "런처 재시작",
       "fromSide": "bottom",
-      "toSide": "top"
+      "toSide": "top",
+      "label": "런처 재시작",
+      "labelAt": [
+        230,
+        122
+      ]
     },
     {
       "from": "probe",
       "to": "new",
-      "variant": "default",
-      "label": "정상",
       "fromSide": "bottom",
-      "toSide": "top"
+      "toSide": "top",
+      "route": "orthogonal-v",
+      "via": [
+        [
+          180,
+          225
+        ],
+        [
+          94.5,
+          225
+        ]
+      ],
+      "label": "정상",
+      "labelAt": [
+        95,
+        218
+      ]
     },
     {
       "from": "probe",
       "to": "prior",
-      "variant": "security",
-      "label": "시작 실패",
-      "fromSide": "right",
+      "fromSide": "bottom",
       "toSide": "top",
-      "route": "orthogonal-h",
+      "route": "orthogonal-v",
       "via": [
         [
-          296,
-          448
+          180,
+          225
+        ],
+        [
+          259.5,
+          225
         ]
-      ]
+      ],
+      "label": "시작 실패",
+      "labelAt": [
+        262,
+        218
+      ],
+      "variant": "security"
+    },
+    {
+      "from": "prior",
+      "to": "undo",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "orthogonal-v",
+      "via": [
+        [
+          259.5,
+          356
+        ],
+        [
+          218.5,
+          356
+        ]
+      ],
+      "label": "Windows 복구 가능",
+      "labelAt": [
+        229,
+        347
+      ],
+      "variant": "dashed"
+    },
+    {
+      "from": "undo",
+      "to": "retry",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "사용자 선택",
+      "labelAt": [
+        264,
+        485
+      ],
+      "variant": "dashed"
+    },
+    {
+      "from": "retry",
+      "to": "probe",
+      "fromSide": "right",
+      "toSide": "right",
+      "via": [
+        [
+          350,
+          540
+        ],
+        [
+          350,
+          169
+        ]
+      ],
+      "route": "orthogonal-h",
+      "variant": "dashed"
     }
   ],
   "cards": [
@@ -206,7 +252,8 @@
       "dot": "emerald",
       "title": "되돌아갈 위치",
       "items": [
-        "시작을 확인할 때까지 직전 정상 런처를 보관합니다. UE 앱 버전은 별도로 관리합니다."
+        "시작을 확인할 때까지 직전 정상 런처를 보관합니다. UE 앱 버전은 별도로 관리합니다.",
+        "Windows는 업데이트 확인에서 복구 가능한 실패를 되돌리고, 후보 확인 뒤 다시 적용할 수 있습니다."
       ]
     }
   ]

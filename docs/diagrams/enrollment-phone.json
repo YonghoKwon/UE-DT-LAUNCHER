@@ -6,27 +6,14 @@
     "locale": "ko",
     "output": "enrollment-phone.html",
     "viewBox": [
-      400,
-      1000
+      360,
+      720
     ],
     "animation": "none",
     "quality_profile": "showcase",
     "feedback_links": false,
     "legend": {
-      "entries": {
-        "frontend": {
-          "label": "사용자 조작·승인"
-        },
-        "security": {
-          "label": "서명과 주소 확인"
-        },
-        "external": {
-          "label": "사람이 파일 전달"
-        },
-        "database": {
-          "label": "확인 결과"
-        }
-      }
+      "mode": "hidden"
     },
     "translations": {
       "viewer.owner.lens": "유형 비교",
@@ -69,40 +56,40 @@
       "label": "1. 등록 프로필 선택",
       "sublabel": "사용자 → 런처",
       "pos": [
-        65,
-        54
+        52,
+        27
       ],
       "size": [
-        265,
-        58
+        254,
+        52
       ]
     },
     {
       "id": "observe",
       "type": "security",
-      "label": "2. 서버가 보는 주소 확인",
+      "label": "2. 접속 주소 확인",
       "sublabel": "런처 → 서버",
       "pos": [
-        65,
-        141
+        52,
+        104
       ],
       "size": [
-        265,
-        58
+        254,
+        52
       ]
     },
     {
       "id": "proof",
       "type": "database",
-      "label": "3. 관측 주소·증명 반환",
+      "label": "3. 주소·등록 증명",
       "sublabel": "서버 → 런처",
       "pos": [
-        65,
-        228
+        52,
+        181
       ],
       "size": [
-        265,
-        58
+        254,
+        52
       ]
     },
     {
@@ -111,96 +98,82 @@
       "label": "4. 공개 요청 파일 생성",
       "sublabel": "런처 → 사용자",
       "pos": [
-        65,
-        315
+        52,
+        258
       ],
       "size": [
-        265,
-        58
+        254,
+        52
       ]
     },
     {
       "id": "deliver",
       "type": "external",
-      "label": "5. 공개 요청 파일 전달",
+      "label": "5. 요청 파일 전달",
       "sublabel": "사용자 → 운영자",
       "pos": [
-        65,
-        402
+        52,
+        335
       ],
       "size": [
-        265,
-        58
+        254,
+        52
       ]
     },
     {
       "id": "approve",
       "type": "frontend",
-      "label": "6. PC와 트랙 권한 승인",
+      "label": "6. 프로젝트·채널 권한 승인",
       "sublabel": "운영자 → 서버",
       "pos": [
-        65,
-        489
+        52,
+        412
       ],
       "size": [
-        265,
-        58
+        254,
+        52
       ]
     },
     {
       "id": "finish",
       "type": "frontend",
-      "label": "7. 전달 후 등록 확인",
+      "label": "7. 승인 뒤 등록 확인",
       "sublabel": "사용자 → 런처",
       "pos": [
-        65,
-        576
+        52,
+        489
       ],
       "size": [
-        265,
-        58
+        254,
+        52
       ]
     },
     {
       "id": "catalog",
       "type": "security",
-      "label": "8. PC 키로 목록 조회 서명",
+      "label": "8. 서명한 목록 요청",
       "sublabel": "런처 → 서버",
       "pos": [
-        65,
-        663
+        52,
+        566
       ],
       "size": [
-        265,
-        58
+        254,
+        52
       ]
     },
     {
       "id": "signed",
       "type": "database",
-      "label": "9. 서명된 배포 목록",
+      "label": "9. 서명된 첫 배포 목록",
       "sublabel": "서버 → 런처",
       "pos": [
-        65,
-        750
+        52,
+        643
       ],
       "size": [
-        265,
-        58
-      ]
-    },
-    {
-      "id": "confirmed",
-      "type": "database",
-      "label": "10. 등록 완료 · 설정 저장",
-      "sublabel": "런처 → 사용자",
-      "pos": [
-        65,
-        837
-      ],
-      "size": [
-        265,
-        58
+        254,
+        52
       ]
     }
   ],
@@ -209,64 +182,49 @@
       "from": "profile",
       "to": "observe",
       "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
+      "toSide": "top"
     },
     {
       "from": "observe",
       "to": "proof",
       "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
+      "toSide": "top"
     },
     {
       "from": "proof",
       "to": "request",
       "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
+      "toSide": "top"
     },
     {
       "from": "request",
       "to": "deliver",
       "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
+      "toSide": "top"
     },
     {
       "from": "deliver",
       "to": "approve",
       "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
+      "toSide": "top"
     },
     {
       "from": "approve",
       "to": "finish",
       "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
+      "toSide": "top"
     },
     {
       "from": "finish",
       "to": "catalog",
       "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
+      "toSide": "top"
     },
     {
       "from": "catalog",
       "to": "signed",
       "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
-    },
-    {
-      "from": "signed",
-      "to": "confirmed",
-      "fromSide": "bottom",
-      "toSide": "top",
-      "variant": "default"
+      "toSide": "top"
     }
   ],
   "cards": [

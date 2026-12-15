@@ -7,30 +7,14 @@
     "output": "enrollment.html",
     "viewBox": [
       980,
-      615
+      555
     ],
     "column_fit": "spread",
     "animation": "none",
     "quality_profile": "showcase",
     "feedback_links": false,
     "legend": {
-      "entries": {
-        "default": {
-          "label": "사용자 조작"
-        },
-        "emphasis": {
-          "label": "운영자 승인"
-        },
-        "security": {
-          "label": "서명 또는 주소 확인"
-        },
-        "dashed": {
-          "label": "사람이 파일을 전달"
-        },
-        "return": {
-          "label": "확인 결과"
-        }
-      }
+      "mode": "hidden"
     },
     "translations": {
       "viewer.owner.lens": "유형 비교",
@@ -103,7 +87,7 @@
       "from": "launcher",
       "to": "server",
       "y": 200,
-      "label": "2. 서버가 보는 주소 확인",
+      "label": "2. 접속 주소 확인",
       "variant": "security"
     },
     {
@@ -111,7 +95,7 @@
       "from": "server",
       "to": "launcher",
       "y": 235,
-      "label": "3. 관측 주소·증명 반환",
+      "label": "3. 주소·등록 증명",
       "variant": "return"
     },
     {
@@ -127,7 +111,7 @@
       "from": "user",
       "to": "operator",
       "y": 305,
-      "label": "5. 공개 요청 파일 전달",
+      "label": "5. 요청 파일 전달",
       "variant": "dashed"
     },
     {
@@ -135,7 +119,7 @@
       "from": "operator",
       "to": "server",
       "y": 340,
-      "label": "6. PC와 트랙 권한 승인",
+      "label": "6. 프로젝트·채널 권한 승인",
       "variant": "emphasis"
     },
     {
@@ -143,7 +127,7 @@
       "from": "user",
       "to": "launcher",
       "y": 375,
-      "label": "7. 전달 후 등록 확인",
+      "label": "7. 승인 뒤 등록 확인",
       "variant": "default"
     },
     {
@@ -151,7 +135,7 @@
       "from": "launcher",
       "to": "server",
       "y": 410,
-      "label": "8. PC 키로 목록 조회 서명",
+      "label": "8. 서명한 목록 요청",
       "variant": "security"
     },
     {
@@ -159,15 +143,7 @@
       "from": "server",
       "to": "launcher",
       "y": 445,
-      "label": "9. 서명된 배포 목록",
-      "variant": "return"
-    },
-    {
-      "id": "confirmed",
-      "from": "launcher",
-      "to": "user",
-      "y": 480,
-      "label": "10. 등록 완료 · 설정 저장",
+      "label": "9. 서명된 첫 배포 목록",
       "variant": "return"
     }
   ],
