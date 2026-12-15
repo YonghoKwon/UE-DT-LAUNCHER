@@ -6,12 +6,16 @@ namespace UeDtLauncher.Distribution;
 internal static partial class ClientEnrollment
 {
     private const string LauncherBatchAction = "add-launcher-track";
+    private const string AppBatchAction = "add-app-track";
     private const string InactiveLauncherTrackStatus = "폐기됨 · 제외";
 
     internal static async Task<int> AddLauncherTrackAsync(DistributionSettings settings, OperationsConsolePrompt prompt,
         TextWriter output, CancellationToken token, bool dryRun = false, TimeProvider? clock = null,
-        Action? afterPolicyReplace = null, bool planJson = false, string? expectedPlan = null)
+        Action? afterPolicyReplace = null, bool planJson = false, string? expectedPlan = null,
+        string? appTrack = null, string[]? selected = null)
     {
+        var track = appTrack ?? EnrollmentInputs.LauncherTrack;
+        var action = appTrack is null ? LauncherBatchAction : AppBatchAction;
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         var path = Path.GetFullPath(settings.PolicyPath);
         var journal = SafePath.ResolveInsideChecked(store.Root, ClientPolicyJournal);
@@ -26,7 +30,11 @@ internal static partial class ClientEnrollment
             output.WriteLine(JsonSerializer.Serialize(new
             {
                 Fingerprint = fingerprint, Count = count,
-                Rows = rows.Select(row => new { ClientId = row.Id, row.Status })
+                Rows = rows.Select(row => new { ClientId = row.Id, row.Status }),
+                Preview = selected is null ? null : preview?.Edits.Select(row => new
+                {
+                    ClientId = row.Key, Before = preview.Before[row.Key], row.Value.After
+                })
             }, JsonFiles.Options));
         else
         {
@@ -58,16 +66,16 @@ internal static partial class ClientEnrollment
             if (current.Fingerprint != preview!.Fingerprint) throw PreviewChanged();
             var updated = Rewrite(current.Original, current.Edits);
             var clients = current.Edits.Keys.ToArray();
-            pending = new(Guid.NewGuid(), clients[0], LauncherBatchAction, null, HashPath(path),
-                AuthorityDocuments.Hash(current.Original), AuthorityDocuments.Hash(updated), EnrollmentInputs.LauncherTrack, clients);
+            pending = new(Guid.NewGuid(), clients[0], action, null, HashPath(path),
+                AuthorityDocuments.Hash(current.Original), AuthorityDocuments.Hash(updated), track, clients);
             AuthorityDisk.Write(journal, JsonSerializer.SerializeToUtf8Bytes(pending, JsonFiles.Options));
             await ApplyAsync(new([], current.Original, updated), path, store.Credentials, writer, null);
         }
         afterPolicyReplace?.Invoke();
         AuthorityDisk.FlushDirectory(Path.GetDirectoryName(path)!);
-        store.Credentials.CompleteLauncherTrackBatch(pending.BatchClients!, pending.Id, writer);
+        store.Credentials.CompleteTrackBatch(pending.BatchClients!, pending.Id, writer, track);
         RetireJournal();
-        output.WriteLine($"런처 트랙 추가 완료 · {count}대");
+        if (appTrack is null) output.WriteLine($"런처 트랙 추가 완료 · {count}대");
         return 0;
 
         async Task<ClientPolicyChange?> ReadPendingAsync()
@@ -76,7 +84,9 @@ internal static partial class ClientEnrollment
             ClientPolicyChange change;
             try { change = await ReadClientPolicyChangeAsync(journal); }
             catch (IOException) when (!Path.Exists(journal)) { return null; }
-            if (!change.IsLauncherBatch || change.PolicyPathHash != HashPath(path)) throw new ClientPolicyPendingException();
+            if (change.Action != action || change.Track != track || change.PolicyPathHash != HashPath(path) ||
+                selected is not null && !change.BatchClients!.All(id => selected.Contains(id, StringComparer.Ordinal)))
+                throw new ClientPolicyPendingException();
             return change;
         }
 
@@ -116,9 +126,12 @@ internal static partial class ClientEnrollment
             var active = keys.Where(key => DistributionDeviceKeys.IsActive(key, now)).Select(key => key.ClientId)
                 .Concat(tokens.Where(token => !token.Revoked && !CredentialLifecycle.IsExpired(token.ExpiresAtUtc, token.Expired, now))
                     .Select(token => token.Client)).ToHashSet(StringComparer.Ordinal);
-            var ids = registered.Concat(revoked).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+            if (selected is not null && !selected.All(registered.Contains))
+                throw new EnrollmentInputException(["등록 PC 목록이 바뀌었습니다. 다시 선택하세요."]);
+            var ids = (selected ?? registered.Concat(revoked)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
             var rows = new List<(string Id, string Status)>();
             var edits = new Dictionary<string, (ClientPolicyEdit, ClientPolicyState)>(StringComparer.Ordinal);
+            var before = new Dictionary<string, ClientPolicyState>(StringComparer.Ordinal);
             foreach (var id in ids)
             {
                 if (revoked.Contains(id) || !live.Contains(id)) rows.Add((id, InactiveLauncherTrackStatus));
@@ -126,21 +139,40 @@ internal static partial class ClientEnrollment
                 else if (!clients.TryGetValue(id, out var client)) rows.Add((id, "권한 정책 없음 · 제외"));
                 else
                 {
-                    var edit = new ClientPolicyEdit(id, "add-track", Track: EnrollmentInputs.LauncherTrack);
-                    var (after, changed) = EditPolicyState(PolicyState(client), edit);
+                    var edit = new ClientPolicyEdit(id, "add-track", Track: track);
+                    before[id] = PolicyState(client);
+                    var (after, changed) = EditPolicyState(before[id], edit);
                     if (changed) edits.Add(id, (edit, after));
                     rows.Add((id, changed ? "추가" : "이미 있음"));
                 }
             }
             var fingerprint = AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(new
             {
-                Policy = AuthorityDocuments.Hash(original), Auth = snapshot.Head.Sha256["auth"],
+                Policy = AuthorityDocuments.Hash(original), Auth = snapshot.Head.Sha256["auth"], Track = track,
                 Rows = rows.Select(row => new { row.Id, row.Status })
             }, JsonFiles.Options));
-            return new(original, rows, edits, fingerprint);
+            return new(original, rows, edits, before, fingerprint);
         }
     }
 
+    internal static async Task<JsonElement> AppTrackPlanAsync(DistributionSettings settings, string track, string[] selected,
+        string? confirmation, CancellationToken token)
+    {
+        if (selected.Length == 0 || selected.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("등록 PC를 선택하세요.");
+        var scope = NormalizePolicyEdit(new(selected[0], "add-track", Track: track)).Track!;
+        var store = IntakeStore.OpenExistingReadOnly(settings);
+        if (!store.Catalog.Snapshot().Releases.Any(row =>
+            $"{row.Metadata.ProjectId}:{row.Metadata.Environment}:{row.Metadata.Channel}" == scope))
+            throw new InvalidOperationException("게시된 트랙을 선택하세요.");
+        using var output = new StringWriter();
+        await AddLauncherTrackAsync(settings, new OperationsConsolePrompt(TextReader.Null, output), output, token,
+            dryRun: confirmation is null, planJson: true, expectedPlan: confirmation, appTrack: scope, selected: selected);
+        using var document = JsonDocument.Parse(output.ToString());
+        return document.RootElement.Clone();
+    }
+
     private sealed record LauncherTrackPlan(byte[] Original, List<(string Id, string Status)> Rows,
-        Dictionary<string, (ClientPolicyEdit, ClientPolicyState)> Edits, string Fingerprint);
+        Dictionary<string, (ClientPolicyEdit Edit, ClientPolicyState After)> Edits,
+        Dictionary<string, ClientPolicyState> Before, string Fingerprint);
 }

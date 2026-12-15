@@ -16,7 +16,7 @@ internal static partial class ClientEnrollment
         string PolicyPathHash, string Before, string After, string? Track = null, string[]? BatchClients = null)
     {
         internal ClientPolicyEdit Edit => new(ClientId, Action, Address, Track);
-        internal bool IsLauncherBatch => Action == LauncherBatchAction;
+        internal bool IsLauncherBatch => Action is LauncherBatchAction or AppBatchAction;
         internal bool IsRevokeBatch => Action == RevokeBatchAction;
     }
 
@@ -79,7 +79,10 @@ internal static partial class ClientEnrollment
             return pending.BatchClients is null && NormalizePolicyEdit(pending.Edit) == pending.Edit;
         if (pending.BatchClients is not { Length: > 0 } clients || pending.ClientId != clients[0] ||
             pending.Address is not null ||
-            (pending.IsLauncherBatch ? pending.Track != EnrollmentInputs.LauncherTrack || pending.Before == pending.After
+            (pending.IsLauncherBatch ? (pending.Action == LauncherBatchAction
+                ? pending.Track != EnrollmentInputs.LauncherTrack
+                : pending.Track is null || NormalizePolicyEdit(pending.Edit with { Action = "add-track" }).Track != pending.Track)
+                || pending.Before == pending.After
                 : pending.Track is not null || clients.Length > MaxRevocationClients) ||
             !clients.SequenceEqual(clients.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), StringComparer.Ordinal))
             return false;
@@ -89,6 +92,7 @@ internal static partial class ClientEnrollment
 
     private static ClientPolicyEdit SingleClientEdit(ClientPolicyChange pending) => pending.Action switch
     {
+        AppBatchAction => throw new EnrollmentInputException(["앱 트랙 추가가 진행 중입니다. 같은 app grants 명령으로 재개하세요."]),
         LauncherBatchAction => throw new EnrollmentInputException(["런처 트랙 일괄 추가가 진행 중입니다. 콘솔 17에서 완료하세요."]),
         RevokeBatchAction => throw new EnrollmentInputException(["PC 폐기가 진행 중입니다. 같은 ID 목록으로 다시 실행하거나 콘솔 22에서 완료하세요."]),
         _ => pending.Edit

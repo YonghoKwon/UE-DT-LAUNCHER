@@ -29,6 +29,8 @@
 - 회사 서버 일괄 반영은 미리 본 런처 ID·메타데이터 SHA-256을 실제 게시와 대조하고 OS별 revision으로 승격한다. 기존 동일 게시본 확인에는 권위 카탈로그의 메타데이터 해시를 사용한다. 등록 PC 권한 변경은 같은 미리보기의 fingerprint를 쓰기 잠금 안에서 대조한다.
 - ZIP + 외부 release.json을 비공개 snapshot으로 검사하고 관리자 승인 후 게시합니다. 업로드 프로그램을 서버에서 실행하지 않습니다.
 - .uploading/한 파일만 도착한 상태를 게시하지 않습니다. 동일 릴리스 식별자 덮어쓰기를 허용하지 않습니다.
+- `uedt-server app add`는 FTP 최상위의 `<id>-<version>-<os>.zip`과 같은 stem의 `.release.json` 또는 직계 완료 폴더의 기존 파일 짝을 읽습니다. 승인한 경로, 파일 신원, 릴리스 ID와 SHA-256을 비공개 작업에 기록합니다. 운영 계정이 소유한 파일만 권한을 조정하고 같은 저장소의 사본을 기존 FTP 저널로 접수합니다. 게시 확인 뒤 신원과 해시가 일치하는 원본 파일만 정리하며 사용자가 만든 폴더는 보존합니다.
+- `app status`는 권위 저장소의 한 세대에서 게시·권장·작업을 읽습니다. `app promote --select`와 `app rollback --select`는 선택한 릴리스 ID와 권장 revision으로 확인합니다. 기존 작업은 `--session`으로 확인합니다. 첫 게시에서 PC를 선택하면 콘솔의 트랙 추가와 같은 정책 편집·확인 fingerprint·감사 경로를 사용합니다.
 - approve는 게시만 한다. 첫 버전도 명시적 promote가 필요하며 PC별 추천은 현재 허용된 승격 이력의 마지막 판이다. 프로젝트/환경/채널/플랫폼을 섞거나 미승격판으로 fallback하지 않는다.
 - 승격/감사 기록은 한 transaction, expected revision 재검사를 사용한다. same-target/current-revision은 no-op이며 승인/서버 재시작은 이력을 변경하지 않는다. 승격은 다운로드 grant·설치·실행 티켓을 변경하지 않는다.
 - Catalog의 release/promotion은 동일한 authority HEAD 세대에서 읽는다. 새 selectionPolicy 요청은 전체 허용 목록, 구형 요청은 승격된 허용 목록만 제공한다. 인증·권한·fresh sequence·서명·요청 결속을 유지한다.
