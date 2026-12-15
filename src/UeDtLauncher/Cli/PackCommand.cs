@@ -48,7 +48,7 @@ public static partial class Program
         }
     }
 
-    private static async Task<int> PackInteractiveAsync(string source, string? profile, string? config,
+    internal static async Task<int> PackInteractiveAsync(string source, string? profile, string? config,
         Func<string, Task<string>> read, CancellationToken token)
     {
         source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
@@ -89,6 +89,7 @@ public static partial class Program
 
         Console.Error.WriteLine($"{HumanText.Safe(release.DisplayName)} ({release.ProjectId}) · {version} · {release.Platform}");
         Console.Error.WriteLine($"{release.Build} · {release.Environment}/{release.Channel} · 파일 {plan.Files}개 · {HumanText.Size(plan.ExpandedBytes)}");
+        Console.Error.WriteLine($"원본 경로 {DiagnosticRedactor.RedactLocalPath(source)}");
         Console.Error.WriteLine($"결과 폴더 {HumanText.Safe(destination)}");
         WriteDuplicateSummary(plan);
         if ((await read("파일 2개 만들기 · Enter로 확인")).Length != 0) throw new OperationCanceledException(token);

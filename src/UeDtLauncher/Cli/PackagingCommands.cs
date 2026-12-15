@@ -48,7 +48,7 @@ public static partial class Program
             throw new CliArgumentException("Omit --entry-point or supply --build to prepare an Unreal package.");
         var output = Get(args, "--output") ?? LauncherSlotPaths.Default(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(zip))!, "release.json"));
         var entryWarning = PublishPackageArchive.ClassifyExistingZip(zip, input.Metadata, input.Detection!);
-        try { await SidecarPackageValidator.GenerateAsync(zip, output, input.Metadata, default, new PackProgress()); }
+        try { await SidecarPackageValidator.GenerateAsync(zip, output, input.Metadata); }
         catch (ReleaseDocumentSizeException)
         {
             throw new CliArgumentException("release.json exceeds 1 MiB.");
@@ -68,14 +68,14 @@ public static partial class Program
             throw new CliArgumentException("Detected packages determine the payload root and use --output-dir.");
         if (Has(args, "--dry-run"))
         {
-            var plan = await PublishPackageArchive.PrepareAsync(zip, input.Metadata, null, input.Detection, progress: new PackProgress());
+            var plan = await PublishPackageArchive.PrepareAsync(zip, input.Metadata, null, input.Detection);
             WriteDuplicateSummary(plan);
             MachineStdout().WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
             return 0;
         }
         RequirePackageConfirmation(args, input);
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Required(args, "--output-dir")));
-        var result = await WriteDetectedPackageAsync(zip, destination, input, progress: new PackProgress());
+        var result = await WriteDetectedPackageAsync(zip, destination, input);
         WriteDuplicateSummary(result);
         MachineStdout().WriteLine(JsonSerializer.Serialize(new { OutputDirectory = destination, input.Metadata.ReleaseId, plan = result }, JsonFiles.Options));
         return 0;
@@ -87,7 +87,7 @@ public static partial class Program
             throw new CliArgumentException("prepare-package detects the entry and payload root and writes to --output-dir.");
         var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Required(args, "--source")));
         var input = await ReleaseMetadataInput.ReadAsync(args, detectPackage: true, requireDetection: true);
-        var plan = await PublishPackageArchive.PrepareAsync(source, input.Metadata, null, input.Detection, progress: new PackProgress());
+        var plan = await PublishPackageArchive.PrepareAsync(source, input.Metadata, null, input.Detection);
         WriteDuplicateSummary(plan);
         var release = input.Metadata;
         var folderName = $"upload-{release.ProjectId}-{release.Version}-{release.Environment}-{release.Channel}-{release.Platform}";
@@ -107,7 +107,7 @@ public static partial class Program
         }, JsonFiles.Options));
         if (Has(args, "--dry-run")) return 0;
         DocumentProgress.WriteLine("이 PC 에 파일만 만듭니다(업로드하지 않음)");
-        await WriteDetectedPackageAsync(source, destination, input, plan, progress: new PackProgress());
+        await WriteDetectedPackageAsync(source, destination, input, plan);
         DocumentProgress.WriteLine("패키지를 생성했습니다. 업로드는 하지 않습니다. " + destination);
         DocumentProgress.WriteLine("FTP로 package.zip과 release.json을 옮길 위치: " + ftpDirectory);
         DocumentProgress.WriteLine("전송 완료 후 운영자가 실행할 명령: " + intakeCommand);
@@ -134,8 +134,9 @@ public static partial class Program
                     !confirmedPlan.ExecutablePaths.SequenceEqual(plan.ExecutablePaths) ||
                     !confirmedPlan.DuplicateFiles.SequenceEqual(plan.DuplicateFiles)))
                 throw new CliArgumentException("Package details changed after preview. Review the new preview before continuing.");
-            var sidecar = Path.Combine(work, stem is null ? "release.json" : stem + ".release.json");
+            var sidecar = Path.Combine(work, "release.json");
             await SidecarPackageValidator.GenerateAsync(package, sidecar, input.Metadata, token, progress);
+            if (stem is not null) File.Move(sidecar, Path.Combine(work, stem + ".release.json"), overwrite: false);
             token.ThrowIfCancellationRequested();
             if (stem is not null && OperatingSystem.IsLinux())
             {

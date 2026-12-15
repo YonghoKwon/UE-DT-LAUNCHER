@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net.Http;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -88,6 +89,74 @@ public sealed class PackagePreparationTests : IDisposable
         Assert.Equal(255, (Program.PackStem(release) + ".release.json").Length);
         release.Version += "0";
         Assert.Throws<InvalidDataException>(() => Program.PackStem(release));
+    }
+
+    [Theory]
+    [InlineData(217, false)]
+    [InlineData(218, true)]
+    [InlineData(255, false)]
+    [InlineData(255, true)]
+    public async Task PackPublishesBothFilesAtTheNameBoundary(int sidecarLength, bool useZip)
+    {
+        var parent = Directory.CreateDirectory(Path.Combine(root, "DT 시험", "임시")).FullName;
+        const string binary = "Demo/Binaries/Win64/Demo-Win64-Shipping.exe";
+        var source = Path.Combine(parent, useZip ? "Windows_1207_2.zip" : "Windows 1207");
+        if (useZip)
+        {
+            using var zip = ZipFile.Open(source, ZipArchiveMode.Create);
+            foreach (var name in new[] { "Demo.exe", binary, binary })
+            {
+                using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                writer.Write("fixture");
+            }
+        }
+        else
+        {
+            var binaryPath = Path.Combine(source, binary);
+            Directory.CreateDirectory(Path.GetDirectoryName(binaryPath)!);
+            await File.WriteAllTextAsync(binaryPath, "fixture");
+            await File.WriteAllTextAsync(Path.Combine(source, "Demo.exe"), "fixture");
+        }
+
+        var project = new string('a', 128);
+        var version = new string('0', sidecarLength - 154);
+        var profile = Path.Combine(root, "project.json");
+        await JsonFiles.WriteAsync(profile, new UploadProjectProfile { ProjectId = project, DisplayName = "DT 시험" });
+        var preferences = Path.Combine(root, "preferences");
+        var originalPreferences = Environment.GetEnvironmentVariable("UE_DT_UI_PREFERENCES_DIR");
+        var oldError = Console.Error;
+        var oldOutput = Console.Out;
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        var input = new Queue<string>([version, ""]);
+        try
+        {
+            Environment.SetEnvironmentVariable("UE_DT_UI_PREFERENCES_DIR", preferences);
+            Console.SetError(stderr);
+            Console.SetOut(stdout);
+            Assert.Equal(0, await Program.PackInteractiveAsync(source, profile, null,
+                _ => Task.FromResult(input.Dequeue()), default));
+        }
+        finally
+        {
+            Console.SetOut(oldOutput);
+            Console.SetError(oldError);
+            Environment.SetEnvironmentVariable("UE_DT_UI_PREFERENCES_DIR", originalPreferences);
+        }
+
+        using var receipt = JsonDocument.Parse(stdout.ToString());
+        var destination = receipt.RootElement.GetProperty("outputDirectory").GetString()!;
+        var sidecar = Path.Combine(destination, receipt.RootElement.GetProperty("sidecarFile").GetString()!);
+        var release = await SidecarPackageValidator.ReadAsync(sidecar);
+        var package = Path.Combine(destination, release.PackageFile);
+        Assert.Equal(sidecarLength, Path.GetFileName(sidecar).Length);
+        Assert.Equal(release.PackageSize, new FileInfo(package).Length);
+        Assert.Equal(release.PackageSha256, await Hashing.Sha256FileAsync(package));
+        Assert.Equal(2, Directory.GetFiles(destination).Length);
+        Assert.Contains(source, stderr.ToString());
+        using var produced = ZipFile.OpenRead(package);
+        Assert.Single(produced.Entries, entry => entry.FullName == "Windows/" + binary);
+        if (useZip) Assert.Contains("2개 → 1개", stderr.ToString());
     }
 
     [Fact]

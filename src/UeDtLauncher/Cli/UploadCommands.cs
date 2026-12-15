@@ -66,18 +66,9 @@ public static partial class Program
             catch (InvalidDataException) { throw new CliArgumentException("--upload-id의 식별자 형식을 확인하세요."); }
         }
         var root = workRoot is null ? LauncherSlotPaths.Default("upload-work") : LauncherSlotPaths.Writable(workRoot);
-        UploadResult result;
-        try
-        {
-            result = await new ReleaseUploader(runner ?? new OpenSshProcessRunner()).ExecuteAsync(zip, input.Metadata,
-                profile, uploadId, root, dryRun, progress: value => UploadPresentation.Progress(errors, value),
-                keepWork: Has(args, "--keep-work"));
-        }
-        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException &&
-                                      error is not LauncherSlotWriteException)
-        {
-            throw new PackageInputException(zip, error, exitCode: 2);
-        }
+        var result = await new ReleaseUploader(runner ?? new OpenSshProcessRunner(), classifyZipErrors: true)
+            .ExecuteAsync(zip, input.Metadata, profile, uploadId, root, dryRun,
+                progress: value => UploadPresentation.Progress(errors, value), keepWork: Has(args, "--keep-work"));
         var statusCommand = result.Success && !result.DryRun
             ? "upload status --upload-id " + HumanText.Safe(result.UploadId) + " --wait"
             : null;

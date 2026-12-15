@@ -1,10 +1,11 @@
 namespace UeDtLauncher;
 
-internal sealed class PackageInputException(string path, Exception inner, int? exitCode = null) : Exception(Describe(inner), inner)
+internal sealed class PackageInputException(string path, Exception error, int? exitCode = null) : Exception(SafeCause(error))
 {
     internal const string Code = "package-input-invalid";
-    internal int ExitCode => exitCode ?? (InnerException is CliArgumentException usage ? usage.ExitCode : 1);
+    internal int ExitCode { get; } = exitCode ?? (error is CliArgumentException usage ? usage.ExitCode : 1);
     internal string Path { get; } = path;
+    internal string OperatorCause { get; } = Describe(error);
 
     internal static bool IsLocalFailure(Exception error) =>
         error is not LauncherSlotWriteException &&
@@ -16,6 +17,16 @@ internal sealed class PackageInputException(string path, Exception inner, int? e
         try { return await operation(); }
         catch (Exception error) when (IsLocalFailure(error)) { throw new PackageInputException(path, error); }
     }
+
+    private static string SafeCause(Exception error) => error switch
+    {
+        // Local file names and archive member names are shown only by the terminal renderer.
+        CliArgumentException { Message: "--zip에 기존 ZIP 파일을 지정하세요." } usage => usage.Message,
+        InvalidDataException data when data.Message.StartsWith("Required file is absent from ZIP:", StringComparison.Ordinal) =>
+            "프로젝트 설정에 지정한 ZIP 내부 경로에 파일이 없습니다.",
+        ReleaseDocumentSizeException => "release.json이 1 MiB를 넘습니다.",
+        _ => "로컬 패키지 파일을 처리하지 못했습니다."
+    };
 
     private static string Describe(Exception error) => error switch
     {

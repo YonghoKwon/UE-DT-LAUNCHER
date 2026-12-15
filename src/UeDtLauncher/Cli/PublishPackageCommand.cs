@@ -30,7 +30,7 @@ public static partial class Program
                 if (dryRun)
                 {
                     var plan = await PackageInputException.RunAsync(source!, () =>
-                        PublishPackageArchive.PrepareAsync(source!, input.Metadata, null, input.Detection, token, new PackProgress()));
+                        PublishPackageArchive.PrepareAsync(source!, input.Metadata, null, input.Detection, token));
                     WriteDuplicateSummary(plan);
                     MachineStdout().WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
                     return 0;
@@ -54,16 +54,15 @@ public static partial class Program
                 state = new(Guid.NewGuid().ToString("N"), origin);
                 try
                 {
-                    var progress = new PackProgress();
                     var plan = await PackageInputException.RunAsync(source!, () =>
-                        PublishPackageArchive.PrepareAsync(source!, input!.Metadata, zip, input.Detection, token, progress));
+                        PublishPackageArchive.PrepareAsync(source!, input!.Metadata, zip, input.Detection, token));
                     WriteDuplicateSummary(plan);
                     if (plan.Build is not null && !Has(args, "--confirm"))
                         throw new CliArgumentException("Preview the detected package with --dry-run, then use --confirm to upload.");
                     if (plan.EntryPointWarning is { } warning) Console.Error.WriteLine(warning);
                     await PackageInputException.RunAsync(source!, async () =>
                     {
-                        await SidecarPackageValidator.GenerateAsync(zip, sidecar, input!.Metadata, token, progress);
+                        await SidecarPackageValidator.GenerateAsync(zip, sidecar, input!.Metadata, token);
                         return true;
                     });
                     await JsonFiles.WriteAsync(journal, state, overwrite: false, cancellationToken: token);

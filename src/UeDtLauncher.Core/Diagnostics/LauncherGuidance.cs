@@ -24,7 +24,7 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
             return guidance with
             {
                 Message = includeLocalPath
-                    ? $"{HumanText.Safe(package.Path)} · {HumanText.Safe(package.Message)}"
+                    ? $"{HumanText.Safe(package.Path)} · {HumanText.Safe(package.OperatorCause)}"
                     : guidance.Message
             };
         if (error is CatalogTimeoutException catalog)
