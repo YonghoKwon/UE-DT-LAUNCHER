@@ -174,6 +174,7 @@ public class ProductionDashboardVisualTests
         var backend = new DelayedCheck();
         var window = fixture.Window(model, backend, (_, _, _) => catalog.Task, highContrast);
         window.Show();
+        using var startupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
             var startup = Initialize(window);
@@ -185,10 +186,15 @@ public class ProductionDashboardVisualTests
             Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Control>(), c => Id(c) == "project-install-status");
 
             catalog.SetResult(new CatalogSnapshot());
-            await backend.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var milestone = await Task.WhenAny(backend.Started.Task, startup).WaitAsync(startupDeadline.Token);
+            if (milestone == startup)
+            {
+                await startup;
+                Assert.Fail($"Startup completed before the status check began. State: {model.GeneralState}. Catalog: {model.CatalogState}.");
+            }
             Assert.True(Find<Border>(window, "startup-skeleton").IsEffectivelyVisible);
             backend.Completed.SetResult();
-            await startup.WaitAsync(TimeSpan.FromSeconds(5));
+            await startup.WaitAsync(startupDeadline.Token);
             Dispatcher.UIThread.RunJobs();
 
             Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Control>(), c => Id(c) == "startup-skeleton");
@@ -200,7 +206,18 @@ public class ProductionDashboardVisualTests
                 Assert.IsAssignableFrom<ISolidColorBrush>(state.Foreground).Color);
             Assert.True(Find<Button>(window, "primary-action").IsEnabled);
         }
-        finally { window.Close(); }
+        catch (OperationCanceledException) when (startupDeadline.IsCancellationRequested)
+        {
+            throw new TimeoutException(backend.Started.Task.IsCompleted
+                ? "Startup did not apply the released status result."
+                : "Startup did not reach the status check after the catalog was released.");
+        }
+        finally
+        {
+            catalog.TrySetCanceled();
+            backend.Completed.TrySetResult();
+            window.Close();
+        }
     }
 
     [AvaloniaFact]

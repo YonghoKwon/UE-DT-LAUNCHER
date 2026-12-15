@@ -16,7 +16,10 @@ public sealed partial class MainWindow
         ReferenceEquals(displayed, _config) && ConfigPath == path && context == CaptureUiOperation();
 
     private static SimpleInstallLayout? FindDisplayedFolderLayout(LauncherConfig displayed, string path, LauncherUiOperationContext context) =>
-        SimpleInstallLayout.Find(displayed, context.ProjectId, context.Platform, context.Environment, context.Channel, path);
+        context.Selection is { } selection &&
+        PortableInstallLocations.Find(displayed, selection.ReleaseId, selection.Platform) is { NewInstallOnly: true }
+            ? null
+            : SimpleInstallLayout.Find(displayed, context.ProjectId, context.Platform, context.Environment, context.Channel, path);
 
     private string? InstallLocationBlockReason()
     {
@@ -57,7 +60,9 @@ public sealed partial class MainWindow
             try
             {
                 var context = CaptureUiOperation();
-                path = FindDisplayedFolderLayout(_config, ConfigPath, context)?.Root ??
+                var locationKey = context.Selection?.ReleaseId ?? PortableInstallLocations.LegacyKey(context.ProjectId, context.Platform);
+                path = (PortableInstallLocations.Find(_config, locationKey, context.Platform) is { NewInstallOnly: true } saved
+                    ? saved.InstallDirectory : null) ?? FindDisplayedFolderLayout(_config, ConfigPath, context)?.Root ??
                     PortableInstallLocation.ConfiguredTrackRoot(_config, context) ??
                     PortableInstallLocation.ConfiguredRoot(_config, ConfigPath, _selectedProject.ProjectId);
             }

@@ -23,6 +23,7 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 | `versionPolicy/requestedVersion` | `versionPolicy`는 `latest` 또는 `exact`. exact에는 `requestedVersion`이 필요합니다. 권한은 서버가 판정합니다. |
 | `installDir/stateRootDir` | 관리형은 Agent, portable은 사용자 소유 루트. 정확한 선택별 설치와 상태를 관리합니다. [Windows 설치 위치 선택](../clients/windows.md#프로젝트-설치-위치) 또는 [Linux 설치 위치 명령](../clients/linux.md#설치-위치-변경)으로 첫 설치 위치를 설정하거나 이미 설치한 배포를 새 위치에 다시 설치할 수 있습니다. |
 | `portableInstallLocations` | Windows·Linux portable의 전환 완료 기록. 런처가 선택한 배포별 경로와 상태 세대를 함께 저장합니다. 기존 파일에 이 값이 없으면 `installDir` 및 `stateRootDir`의 기존 경로 계산을 사용합니다. |
+| `portableInstallLocations[*].newInstallOnly` | Windows 긴 경로 확인 후 저장한 새 설치 위치 표시. 저장된 경로는 해당 서명 배포에 적용됩니다. 설치 완료 전에는 다시 실행해도 잠금 아래 대상 폴더와 기존 파일을 확인합니다. 같은 프로젝트·환경·채널·플랫폼의 새 버전에서 기본 경로가 길면 이전에 승인한 기본 폴더와 새 버전 경로를 다시 검사합니다. |
 | `portableInstallLocations["simple/<프로젝트>/<플랫폼>"]` | 단순 폴더 선택 기록. `installDirectory`는 절대 폴더 경로, `generation`은 런처가 관리하는 세대입니다. Windows 설정과 `install-location set --layout simple`에서 변경합니다. |
 | `portableShortInstallRoot` | 새 portable 등록의 짧은 설치 기본 폴더. 이 값과 별도 구조 선택이 없는 기존 설정은 버전별 구조를 사용합니다. |
 | `portableInstallLocations["short/track/<프로젝트>/<환경>/<채널>/<플랫폼>"]` | 트랙별 짧은 위치와 세대 기록. `install-location set --layout short`로 선택합니다. |

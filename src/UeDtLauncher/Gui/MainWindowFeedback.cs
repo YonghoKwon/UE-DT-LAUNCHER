@@ -35,6 +35,7 @@ public sealed partial class MainWindow
     private async Task RefreshSelectionStatusAsync(bool rebuild=false)
     {
         if(_running)return;
+        RefreshProjectStorage();
         if (await RefreshPendingInstallLocationAsync()) return;
         if (await RefreshPendingRelocationResumeAsync()) return;
         if(UsesDistributionServer)

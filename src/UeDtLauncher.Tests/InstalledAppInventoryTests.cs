@@ -11,8 +11,47 @@ using Xunit;
 
 namespace UeDtLauncher;
 
-public sealed class InstalledAppInventoryTests
+public sealed class InstalledAppInventoryTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Fact]
+    public void ProjectStorageGroupsVersionsAndPreviousAcrossOneLargeInventory()
+    {
+        using var fixture = new Fixture();
+        var current = fixture.MarkVersioned("demo", "prod", "stable", "2");
+        fixture.MarkVersioned("demo", "prod", "stable", "1");
+        var simple = fixture.Short("factory", "prod", "stable");
+        fixture.MarkSimple(simple, "factory", "prod", "stable", "2");
+        fixture.MarkSimple(SimpleInstallLayout.PreviousPath(simple), "factory", "prod", "stable", "1", live: simple);
+        fixture.Save();
+        fixture.Save(Path.Combine(fixture.Root, "other.config.json"));
+        const int files = 4096;
+        for (var i = 0; i < files; i++)
+            fixture.Write(Path.Combine(current, "tree", (i / 64).ToString(), i + ".dat"), [42]);
+        var timer = Stopwatch.StartNew();
+        var inventory = InstalledAppInventory.Read(fixture.ConfigPath);
+        output.WriteLine($"{Environment.OSVersion} · {files} extra files · inventory {timer.Elapsed.TotalMilliseconds:F1} ms");
+        Assert.True(inventory.SharedFolders);
+        var groups = inventory.Folders.ToLookup(folder => folder.Project);
+        var demo = MainWindow.ProjectStorageDisplay(groups["demo"], false, false, inventory);
+        var factory = MainWindow.ProjectStorageDisplay(groups["factory"], false, false, inventory);
+        Assert.Equal(2, demo.Locations.Length);
+        Assert.Equal(2, factory.Locations.Length);
+        Assert.Contains("보관 없음", demo.Status);
+        Assert.DoesNotContain("보관 없음", factory.Status);
+        Assert.Contains(DiskSpace.FormatBytes(files + 26), demo.Status);
+        var previous = Assert.Single(factory.Locations, folder => folder.Previous);
+        Assert.Contains(DiskSpace.FormatBytes(previous.Bytes!.Value), factory.Status);
+        Assert.Equal("설치 안 됨", MainWindow.ProjectStorageDisplay([], false, false, inventory).Status);
+        var missing = previous with { Status = InstalledAppStatus.FolderMissing, Bytes = null };
+        Assert.Equal("설치 안 됨", MainWindow.ProjectStorageDisplay([missing with { RecordConfirmed = false }], false, false, inventory).Status);
+        Assert.Equal("설치 정보 읽기 실패", MainWindow.ProjectStorageDisplay([missing], false, false, inventory).Status);
+        Assert.Equal("설치 용량 계산 중", MainWindow.ProjectStorageDisplay([], true, false, null).Status);
+        Assert.Equal("설치 정보 읽기 실패", MainWindow.ProjectStorageDisplay([], false, true, null).Status);
+        var unreadable = previous with { Status = InstalledAppStatus.PartiallyRead, Bytes = null };
+        Assert.Contains("일부만 읽음", MainWindow.ProjectStorageDisplay([factory.Locations[0], unreadable], false, false, inventory).Status);
+        Assert.Equal("설치 정보 읽기 실패", MainWindow.ProjectStorageDisplay([unreadable], false, false, inventory).Status);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("backup-info.json")]

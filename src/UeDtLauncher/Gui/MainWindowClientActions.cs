@@ -256,7 +256,33 @@ public sealed partial class MainWindow : Window
                 history?.Finish(LauncherHistoryResult.Waiting);
                 return;
             }
-            var result = await _uiBackend.ExecuteAsync(context, config, repair, launch, progress, _fileLogger, operationCancellation.Token);
+            LauncherUiOperationResult result;
+            try
+            {
+                result = await _uiBackend.ExecuteAsync(context, config, repair, launch, progress, _fileLogger, operationCancellation.Token);
+            }
+            catch (InstallPathLengthException error) when (OperatingSystem.IsWindows() && !repair && !context.Managed &&
+                error.VerifiedManifest is not null)
+            {
+                var proposal = await ChooseShortInstallAsync(context, config, error, operationCancellation.Token);
+                if (proposal is null)
+                {
+                    RecordTrayWorkResult(TrayWorkResult.Cancelled);
+                    history?.Finish(LauncherHistoryResult.Cancelled);
+                    RecordCancelledOperation(null);
+                    return;
+                }
+                config = await RunProjectConfig(_selectedProject, DisplaySelectionContext(), repair, launch,
+                    token: operationCancellation.Token);
+                if (!await CanMutateRecommendationAsync(context, null, operationCancellation.Token, progress))
+                {
+                    history?.Finish(LauncherHistoryResult.Waiting);
+                    return;
+                }
+                config.ExpectedResumeManifestSha256 = ResumeCache.Digest(proposal.Manifest.Json);
+                config.ExpectedNewInstallDirectory = proposal.Destination.InstallDirectory;
+                result = await _uiBackend.ExecuteAsync(context, config, repair, launch, progress, _fileLogger, operationCancellation.Token);
+            }
             ValidateUiResult(context, result);
             if (result.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);
             _resumeOperation = null;
@@ -397,6 +423,7 @@ public sealed partial class MainWindow : Window
                 config.SimpleSourceMatch = SimpleInstallSourceMatch.Exact;
                 var repaired = await _uiBackend.ExecuteAsync(context, config, true, false, CreateUiProgress(history), _fileLogger, cancellation.Token);
                 ValidateUiResult(context, repaired);
+                RefreshProjectStorage();
                 if (repaired.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);
                 repairCommitted = true; ClearResumeAfterMutation(context);
                 history?.Finish(LauncherHistoryResult.Completed, "복구");

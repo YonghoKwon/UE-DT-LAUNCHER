@@ -8,7 +8,7 @@ public static class VersionedReleasePaths
         selection.Validate();
         if (config.VersionedInstallRoot is null) throw new InvalidOperationException("Versioned install root must be resolved first.");
         config.SelectedRelease = selection;
-        config.SimpleLayout = SimpleInstallLayout.Find(config, selection.ProjectId, selection.Platform, selection.Environment, selection.Channel);
+        config.SimpleLayout = SimpleLayoutFor(config, selection);
         if (config.SimpleLayout is { } simple)
         {
             simple.Bind(config, forLocationEdit);
@@ -21,6 +21,11 @@ public static class VersionedReleasePaths
         config.InstalledManifestPath = Path.Combine(state, "installed-manifest.json");
         config.InstallStatePath = Path.Combine(state, "install-state.json"); config.AppPidPath = Path.Combine(state, "app.pid");
     }
+
+    internal static SimpleInstallLayout? SimpleLayoutFor(LauncherConfig config, ReleaseSelection selection) =>
+        PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform) is { NewInstallOnly: true }
+            ? null
+            : SimpleInstallLayout.Find(config, selection.ProjectId, selection.Platform, selection.Environment, selection.Channel);
 
     internal static string InstallDirectory(LauncherConfig config, ReleaseSelection selection) =>
         PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform)?.InstallDirectory ??

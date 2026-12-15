@@ -64,6 +64,8 @@ public sealed partial class LauncherEngine : IDisposable
         LaunchWarning = null;
         if (_config.SimpleLayout is { } simple)
         {
+            if (_config.ExpectedNewInstallDirectory is not null)
+                throw new IOException("새 설치 위치를 확인할 수 없습니다. 설치 위치를 다시 확인해 주세요.");
             LauncherManifest simpleManifest;
             using (RuntimeServiceState.Lock(_config))
                 simpleManifest = await RunSimpleUnderServiceLockAsync(simple, cancellationToken);
@@ -88,6 +90,11 @@ public sealed partial class LauncherEngine : IDisposable
         var instanceLock = InstallationMutationLease.Acquire(_config);
         try
         {
+            var saved = _ownedSimpleWork is null ? PortableInstallLocations.NewInstallOverride(_config) : null;
+            if (_config.ExpectedNewInstallDirectory is { } intended &&
+                !SafePath.FileSystemComparer.Equals(intended, saved?.InstallDirectory))
+                throw new IOException("새 설치 위치가 바뀌었습니다. 설치 위치를 다시 확인해 주세요.");
+            if (saved is not null) SavedNewInstall.CheckPath(_config, saved);
             if (_ownedSimpleWork is null) PortableInstallTopology.CheckBound(_config, null);
             if (_ownedSimpleWork is { } ownedWork)
             {
@@ -116,6 +123,7 @@ public sealed partial class LauncherEngine : IDisposable
                 _config,
                 message => Log("Recovery", message),
                 cancellationToken, instanceLock);
+            if (saved is not null) await SavedNewInstall.RequireEmptyUntilCommittedAsync(_config, cancellationToken);
 
             Log("Manifest", "Downloading remote manifest...", 5);
             var manifestDocument = resumedDocument ?? await ManifestDownloader.DownloadAsync(
@@ -123,7 +131,10 @@ public sealed partial class LauncherEngine : IDisposable
                 _httpClient,
                 (stage, message, percent) => Log(stage, message, percent),
                 cancellationToken);
+            if (saved is not null && !manifestDocument.SignatureVerified)
+                throw new InvalidDataException("저장한 새 설치 위치에는 서명 검증이 완료된 배포만 설치할 수 있습니다.");
             var remoteManifest = manifestDocument.Manifest;
+            if (_ownedSimpleWork is null) InstallPathLength.CheckBeforeDownload(_config, manifestDocument);
             if (!_config.IsManagedDeployment && _ownedSimpleWork is null)
                 InstallPathLength.CheckWindowsFiles(_config.InstallDir, remoteManifest.Files.Select(file => file.Path));
             _readRetry.SetFileCount(remoteManifest.Files.Count);
@@ -217,7 +228,13 @@ public sealed partial class LauncherEngine : IDisposable
             throw new InvalidOperationException("단순 폴더에는 인증된 서명 파일 배포를 설치해 주세요.");
         if (RuntimeServiceState.RequireRelocationSource(_config, selection.Version) is not null)
             throw new InvalidOperationException("무인 서비스 배포는 기존 버전별 위치에서 관리해 주세요.");
-        InstallPathLength.Check(layout.LockPath, preparation: true, purpose: "설치 잠금 파일");
+        try { InstallPathLength.Check(layout.LockPath, preparation: true, purpose: "설치 잠금 파일"); }
+        catch (InstallPathLengthException error) when (OperatingSystem.IsWindows())
+        {
+            var signed = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: token);
+            if (signed.SignatureVerified) error.VerifiedManifest = signed;
+            throw;
+        }
         using var lease = InstallationMutationLease.Acquire(_config);
         var sourceMatch = _config.SimpleSourceMatch;
         if (sourceMatch is (SimpleInstallSourceMatch.Exact or SimpleInstallSourceMatch.SameTrack) &&
@@ -241,6 +258,7 @@ public sealed partial class LauncherEngine : IDisposable
         ManifestSha256 = ResumeCache.Digest(manifest.Json);
         if (_config.ExpectedResumeManifestSha256 is { } resumed && resumed != ManifestSha256)
             throw new InvalidDataException("서명 배포가 바뀌었습니다. 새 작업을 시작해 주세요.");
+        InstallPathLength.CheckBeforeDownload(_config, manifest);
         InstallPathLength.CheckWindowsFiles(layout.Root, manifest.Manifest.Files.Select(file => file.Path));
         await layout.RecoverDetachedWorkAsync(_config, selection, manifest, _httpClient,
             message => Log("Recovery", message), token);
@@ -361,6 +379,11 @@ public sealed partial class LauncherEngine : IDisposable
     {
         prepared.ThrowIfDisposed();
         prepared.Lease.Validate(_config);
+        if (_ownedSimpleWork is null && PortableInstallLocations.NewInstallOverride(_config) is { } saved)
+        {
+            SavedNewInstall.CheckPath(_config, saved);
+            await SavedNewInstall.RequireEmptyUntilCommittedAsync(_config, cancellationToken);
+        }
         CreateInstallationDirectory(_config.InstallDir);
         if (!prepared.HasLiveChanges)
         {
@@ -665,7 +688,8 @@ public sealed partial class LauncherEngine : IDisposable
     internal Action<string>? BeforeStagingVerification { get; set; }
     private sealed class CacheScratchIOException(Exception inner) : IOException("Resume cache scratch I/O failed.", inner);
 
-    internal static string DownloadScratchPath(string targetPath, Guid id) => $"{targetPath}.download-{id:N}";
+    internal static string DownloadScratchPath(string stagingDirectory, Guid id) =>
+        Path.Combine(stagingDirectory, $".download-{id:N}");
 
     private void RememberSimpleWorkFile(ManifestFile file) =>
         _ownedSimpleWork?.TryAdd("staging/" + file.Path, file.Sha256);
@@ -709,9 +733,13 @@ public sealed partial class LauncherEngine : IDisposable
         {
             Log("Cache", "이어받기 캐시에 쓸 수 없어 준비 폴더에 파일을 다시 다운로드합니다.");
         }
-        var scratch = DownloadScratchPath(targetPath, Guid.NewGuid());
+        var scratch = DownloadScratchPath(_config.StagingDir, Guid.NewGuid());
         if (!_config.IsManagedDeployment)
             InstallPathLength.Check(scratch, preparation: true, fileName: file.Path);
+        var scratchOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (OperatingSystem.IsLinux() && !_config.IsManagedDeployment)
+            scratchOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using (new FileStream(scratch, scratchOptions)) { }
         try
         {
             await TransferWithRetryAsync(uri, file, scratch,
@@ -921,7 +949,7 @@ public sealed partial class LauncherEngine : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // A read-shared file may be readable but cannot be renamed on Windows.
-            var copyPath = DownloadScratchPath(targetPath, Guid.NewGuid());
+            var copyPath = DownloadScratchPath(_config.StagingDir, Guid.NewGuid());
             if (!_config.IsManagedDeployment)
                 InstallPathLength.Check(copyPath, preparation: true, fileName: file.Path);
             var ownsCopy = false;
@@ -1014,11 +1042,13 @@ public sealed partial class LauncherEngine : IDisposable
         InstallationMutationLease lease)
     {
         var backupRoot = BackupManager.CreateBackupRoot(_config.BackupDir);
+        var protectedFirstInstall = localManifest is null && _ownedSimpleWork is null &&
+            PortableInstallLocations.NewInstallOverride(_config) is not null;
         var addedPaths = plan.DownloadOrRepair
-            .Where(file => !File.Exists(SafePath.ResolveInsideChecked(_config.InstallDir, file.Path)))
+            .Where(file => protectedFirstInstall || !File.Exists(SafePath.ResolveInsideChecked(_config.InstallDir, file.Path)))
             .Select(file => file.Path)
             .Concat(packageFiles
-                .Where(file => !File.Exists(SafePath.ResolveInsideChecked(_config.InstallDir, file.RelativeInstallPath)))
+                .Where(file => protectedFirstInstall || !File.Exists(SafePath.ResolveInsideChecked(_config.InstallDir, file.RelativeInstallPath)))
                 .Select(file => file.RelativeInstallPath))
             .ToList();
         var transaction = await UpdateTransactionManager.BeginAsync(
@@ -1027,7 +1057,9 @@ public sealed partial class LauncherEngine : IDisposable
             localManifest?.Version,
             remoteManifest.Version,
             addedPaths,
-            cancellationToken, lease);
+            cancellationToken, lease, protectedFirstInstall
+                ? remoteManifest.Files.Select(file => new FirstInstallFile(file.Path, file.Size, file.Sha256)).ToArray()
+                : null);
 
         try
         {
@@ -1075,7 +1107,7 @@ public sealed partial class LauncherEngine : IDisposable
                 if (File.Exists(installedPath)) BackupFile(installedPath, SafePath.ResolveInside(backupRoot, relativePath));
             }
 
-            foreach (var file in plan.DownloadOrRepair)
+            foreach (var file in protectedFirstInstall ? [] : plan.DownloadOrRepair)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var installedPath = SafePath.ResolveInsideChecked(_config.InstallDir, file.Path);
@@ -1083,7 +1115,7 @@ public sealed partial class LauncherEngine : IDisposable
                 if (File.Exists(installedPath)) BackupFile(installedPath, backupPath);
             }
 
-            foreach (var file in packageFiles)
+            foreach (var file in protectedFirstInstall ? [] : packageFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var installedPath = SafePath.ResolveInsideChecked(_config.InstallDir, file.RelativeInstallPath);
@@ -1106,7 +1138,7 @@ public sealed partial class LauncherEngine : IDisposable
                 var stagingPath = SafePath.ResolveInside(_config.StagingDir, file.Path);
                 var installedPath = SafePath.ResolveInsideChecked(_config.InstallDir, file.Path);
                 CreateInstallationDirectory(Path.GetDirectoryName(installedPath)!);
-                File.Move(stagingPath, installedPath, overwrite: true);
+                File.Move(stagingPath, installedPath, overwrite: !protectedFirstInstall);
                 TryMarkExecutable(installedPath, file.Executable);
             }
 
@@ -1115,7 +1147,12 @@ public sealed partial class LauncherEngine : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 var installedPath = SafePath.ResolveInsideChecked(_config.InstallDir, file.RelativeInstallPath);
                 CreateInstallationDirectory(Path.GetDirectoryName(installedPath)!);
-                if (OperatingSystem.IsWindows()) PublishWindowsPackageFile(file.SourcePath, installedPath);
+                if (protectedFirstInstall)
+                {
+                    File.Copy(file.SourcePath, installedPath, overwrite: false);
+                    File.Delete(file.SourcePath);
+                }
+                else if (OperatingSystem.IsWindows()) PublishWindowsPackageFile(file.SourcePath, installedPath);
                 else File.Move(file.SourcePath, installedPath, overwrite: true);
             }
         }

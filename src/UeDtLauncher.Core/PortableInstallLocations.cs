@@ -5,6 +5,9 @@ internal static class PortableInstallLocations
     internal const int MaximumLocations = 64;
 
     internal static string LegacyKey(string project, string platform) => $"legacy/{project}/{platform}";
+    internal static PortableInstallLocationOverride? NewInstallOverride(LauncherConfig config) =>
+        Find(config, config.SelectedRelease?.ReleaseId ?? LegacyKey(config.ProjectId ?? "default", config.TargetPlatform),
+            config.TargetPlatform) is { NewInstallOnly: true } location ? location : null;
     internal static string SimpleKey(string project, string platform) => $"simple/{project}/{platform}";
     internal static string TrackSimpleKey(string project, string environment, string channel, string platform) =>
         $"simple/track/{project}/{environment.ToLowerInvariant()}/{channel.ToLowerInvariant()}/{platform}";
