@@ -30,8 +30,8 @@ from promotion_fixture_support import promote
 from fixture_contract import claim, seal
 from service_fixture_support import PAYLOAD, PAYLOAD_NAME, PAYLOAD_ARGUMENTS, SERVICE_ENTRY, Payload, read_runtime, wait_runtime, use_fixture_python
 
-GUI_LONG_DISPLAY_NAME = "포스코DX 디지털 트윈 통합 운영 시뮬레이터 — 제철 공정·설비 상태·안전 점검 및 원격 협업 시험 프로젝트"
-GUI_SECONDARY_DISPLAY_NAME = "포스코DX 보조 검증 프로젝트 — 다중 프로젝트 선택 및 작은 화면 키보드 탐색을 위한 합성 시험"
+GUI_LONG_DISPLAY_NAME = "데모 공장 디지털 트윈 통합 운영 시뮬레이터 — 모형 공정·설비 상태·안전 점검 및 원격 협업 시험 프로젝트"
+GUI_SECONDARY_DISPLAY_NAME = "데모 시티 보조 검증 프로젝트 — 다중 프로젝트 선택 및 작은 화면 키보드 탐색을 위한 합성 시험"
 GUI_LONG_NOTES = (
     "긴 한글 프로젝트명과 여러 줄 릴리스 설명의 줄바꿈·말줄임·키보드 탐색을 확인하기 위한 결정적 합성 시험 데이터입니다. "
     "설비 상태와 공정 흐름을 함께 검토하고, 작업자가 선택한 배포 버전의 설치 상태·진행 단계·문제 해결 안내를 작은 화면에서도 구분할 수 있어야 합니다. "

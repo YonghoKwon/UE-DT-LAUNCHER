@@ -25,7 +25,7 @@ public class EnterpriseLayoutTests
         select new object[]{dev,pixels.Item1,pixels.Item2,scale};
     private static MainWindow Create(bool developer,double textScale=1)
     {
-        var model=new LauncherDashboardViewModel(developer?LauncherEdition.Developer:LauncherEdition.General) { Config=new LauncherConfig {ClientProfile=developer?"developer":"general",Projects=[new(){ProjectId="demo",DisplayName="포스코DX 디지털 트윈 프로젝트 — 긴 프로젝트 이름 접근성 확인",Description="릴리스 설명"}]},GeneralState=GeneralLauncherState.Ready };
+        var model=new LauncherDashboardViewModel(developer?LauncherEdition.Developer:LauncherEdition.General) { Config=new LauncherConfig {ClientProfile=developer?"developer":"general",Projects=[new(){ProjectId="demo",DisplayName="데모 시티 디지털 트윈 프로젝트 — 긴 프로젝트 이름 접근성 확인",Description="릴리스 설명"}]},GeneralState=GeneralLauncherState.Ready };
         return new(new("/nonexistent/fixture.json",LauncherConfigSource.Missing,false),model,new(textScale,false),false);
     }
 

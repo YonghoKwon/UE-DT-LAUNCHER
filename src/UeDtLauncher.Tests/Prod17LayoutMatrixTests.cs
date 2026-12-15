@@ -19,7 +19,7 @@ public class Prod17LayoutMatrixTests
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     private const double Tolerance = 1;
     private const string ProjectName =
-        "포스코DX 디지털 트윈 통합 운영 시뮬레이터 — 제철 공정·설비 상태·안전 점검 및 원격 협업 시험 프로젝트";
+        "데모 공장 디지털 트윈 통합 운영 시뮬레이터 — 모형 공정·설비 상태·안전 점검 및 원격 협업 시험 프로젝트";
     private static readonly string Platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
 
     public static IEnumerable<object[]> Cases =>
