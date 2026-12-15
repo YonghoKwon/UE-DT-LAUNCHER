@@ -36,7 +36,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
     private readonly HashSet<string> removableLocks = new(Paths);
     private readonly Dictionary<string, bool> cleanupDirectories = new(Paths);
     private readonly Dictionary<string, (string Identity, string? MountRoot)> cleanupIdentities = new(Paths);
-    private readonly UninstallRegistrations registrations = new(configuration, Path.GetDirectoryName(executable)!, windowsAccount);
+    private UninstallRegistrations registrations = new(configuration, Path.GetDirectoryName(executable)!, windowsAccount);
     private LauncherConfig config = null!;
     private LauncherManifest? projectRemovalManifest;
     private LegacyLinuxUpdate? legacyUpdate;
@@ -249,9 +249,12 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         if (!projectRemoval) RecordUnmanagedAppFiles(app.Path);
     }
 
-    private bool AppIsShared(InstalledAppFolder app) => registrations.Unknown.Count != 0 || registrations.Shares(app.Path) ||
-        registrations.Shares(app.Metadata!) || registrations.Shares(Resolve(config.StateRootDir)) ||
-        registrations.Shares(Resolve(config.InstallDir));
+    private bool AppIsShared(InstalledAppFolder app, bool protectRegistrationFiles = false)
+    {
+        bool Shared(string path) => registrations.Shares(path, projectRemoval: protectRegistrationFiles);
+        return registrations.Unknown.Count != 0 || Shared(app.Path) || Shared(app.Metadata!) ||
+            registrations.Shares(Resolve(config.StateRootDir)) || registrations.Shares(Resolve(config.InstallDir));
+    }
 
     private static string AppRecordReason(InstalledAppFolder app, string path) => Paths.Equals(path, app.SwapJournal)
         ? "완료된 설치 교체 기록"

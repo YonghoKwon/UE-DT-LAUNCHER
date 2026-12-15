@@ -105,10 +105,10 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         }
     }
 
-    internal bool Shares(string path, bool includeLogs = false)
+    internal bool Shares(string path, bool includeLogs = false, bool projectRemoval = false)
     {
         var identity = LogDirectoryIdentity.Read(path);
-        return other.Any(pair => PathsFor(pair.Key, pair.Value, includeLogs).Any(otherPath =>
+        return other.Any(pair => PathsFor(pair.Key, pair.Value, includeLogs, projectRemoval).Any(otherPath =>
             Overlap(path, otherPath) || identity.Overlaps(LogDirectoryIdentity.Read(otherPath))));
     }
 
@@ -141,10 +141,12 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         });
     }
 
-    private static IEnumerable<string> PathsFor(string configPath, LauncherConfig config, bool includeLogs) =>
+    private static IEnumerable<string> PathsFor(string configPath, LauncherConfig config, bool includeLogs, bool projectRemoval) =>
         new[] { config.InstallDir, config.StateRootDir, config.PortableShortInstallRoot, config.RuntimeData?.RootDirectory,
-                includeLogs ? config.LogDir : null }
+                includeLogs || projectRemoval ? config.LogDir : null, projectRemoval ? configPath : null }
             .Concat(config.PortableInstallLocations?.Values.Select(location => location.InstallDirectory) ?? [])
+            .Concat(projectRemoval ? config.PortableInstallLayouts?.Keys
+                .Select(key => PortableInstallLocations.VersionedTrackRoot(config, key)) ?? [] : [])
             .Concat(config.Projects.Select(project => project.InstallPath))
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => LauncherPaths.ResolveConfigRelative(configPath, path!));
@@ -171,7 +173,7 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
     private static readonly HashSet<string> ConfigurationProperties = new(StringComparer.OrdinalIgnoreCase)
     {
         "deploymentMode", "installDir", "stateRootDir", "manifestUrl", "catalogUrl", "distributionServerUrl",
-        "portableInstallLocations", "clientProfile", "targetPlatform"
+        "portableInstallLocations", "portableInstallLayouts", "clientProfile", "targetPlatform"
     };
 
     private static bool IsAuxiliary(string name) =>

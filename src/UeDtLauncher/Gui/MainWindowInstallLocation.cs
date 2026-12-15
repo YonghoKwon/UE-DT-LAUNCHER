@@ -117,7 +117,7 @@ public sealed partial class MainWindow
             panel.Children.Add(SimpleFolderSettings(() => dialog!, feedback, details));
         var simpleConfigured = HasProject && !_config.IsManagedDeployment && _configurationError is null &&
             FindDisplayedFolderLayout(_config, ConfigPath, CaptureUiOperation()) is not null;
-        if (simpleConfigured && _viewModel.ProjectStatus?.HasBackup == true)
+        if (simpleConfigured && _viewModel.ProjectStatus is { IsInstalled: true, HasBackup: true })
             panel.Children.Add(EnterpriseButton("백업 복원", "install-location-rollback", async (_, _) =>
             {
                 if (InstallLocationBlockReason() is { } blocked) { feedback.Text = blocked; return; }

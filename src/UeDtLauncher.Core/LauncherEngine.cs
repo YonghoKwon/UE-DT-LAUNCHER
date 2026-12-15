@@ -422,6 +422,7 @@ public sealed partial class LauncherEngine : IDisposable
         if (!prepared.HasLiveChanges)
         {
             Log("Plan", "Already up to date.", 70);
+            var reinstalling = InstalledAppRemovalState.Reinstalling(_config);
             if (!File.Exists(_config.InstallStatePath) || prepared.PackagePreparationRequested)
             {
                 await WriteInstallStateAsync(
@@ -431,9 +432,9 @@ public sealed partial class LauncherEngine : IDisposable
                     prepared.PackageHashes,
                     prepared.Packages.SkippedOptionalPackages,
                     cancellationToken);
-                if (!File.Exists(_config.InstalledManifestPath))
-                    await JsonFiles.WritePrivateAsync(_config.InstalledManifestPath, prepared.RemoteManifest, cancellationToken);
             }
+            if (reinstalling && !File.Exists(_config.InstalledManifestPath))
+                await JsonFiles.WritePrivateAsync(_config.InstalledManifestPath, prepared.RemoteManifest, cancellationToken);
             InstallationCommitted=true;
             return null;
         }

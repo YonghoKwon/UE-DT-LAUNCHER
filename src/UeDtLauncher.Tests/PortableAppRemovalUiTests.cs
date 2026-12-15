@@ -83,7 +83,7 @@ public sealed class PortableAppRemovalUiTests
             data.IsChecked = true;
             Dispatcher.UIThread.RunJobs();
             confirmation.UpdateLayout();
-            Assert.Contains("내용이 바뀐 설치 파일 0개", size.Text);
+            Assert.Contains("삭제 · 앱이 만들었거나 직접 넣은 파일 1개 · 내용이 바뀐 설치 파일 1개", size.Text);
             Assert.NotEqual(defaultSize, size.Text!.Split(" · 남는 항목")[0]);
             Capture(confirmation, "confirm-with-data", dpi);
             confirmation.Close();

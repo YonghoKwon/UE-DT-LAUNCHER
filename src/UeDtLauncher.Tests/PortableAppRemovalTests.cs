@@ -110,9 +110,19 @@ public sealed class PortableAppRemovalTests
 
         var previous = Reader(fixture).ReadAppRemoval("fixture", layout.Previous, default);
         Assert.Null(Assert.Single(previous.Targets).Block);
-        Assert.False(Reader(fixture).ApplyAppRemoval(previous, includeData: false).Incomplete);
+        var previousUserFile = Path.Combine(layout.Previous, "old-settings.ini");
+        File.WriteAllText(previousUserFile, "old configuration");
+        previous = Reader(fixture).ReadAppRemoval("fixture", layout.Previous, default);
+        var removedPrevious = Reader(fixture).ApplyAppRemoval(previous, includeData: false);
+        Assert.False(removedPrevious.Incomplete);
+        var preserved = Assert.Single(removedPrevious.Folders);
+        Assert.Equal(Assert.Single(previous.Targets).PreservedPath, preserved);
+        Assert.NotEqual(layout.Previous, preserved);
+        Assert.Equal("old configuration", File.ReadAllText(Path.Combine(preserved, "old-settings.ini")));
+        Assert.False(Directory.Exists(layout.Previous));
         Assert.Equal(selection, layout.ReadInstallation(layout.Root)?.Release);
         Assert.Null(SimpleFolderRollback.Preview(config, layout));
+        Assert.Equal("1.1.0", await File.ReadAllTextAsync(payload));
 
         var original = await File.ReadAllBytesAsync(payload);
         await File.WriteAllTextAsync(payload, "changed file");
@@ -171,6 +181,157 @@ public sealed class PortableAppRemovalTests
         Assert.Equal(original, await File.ReadAllBytesAsync(payload));
         Assert.Equal("preserve in place", File.ReadAllText(user));
         Assert.Equal(selection, layout.ReadInstallation(layout.Root)?.Release);
+    }
+
+    [Fact]
+    public async Task RetiredVersionedBackupIsRenamedAndDoesNotInterfereWithNextBackupOrRestore()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var payload = await fixture.AddApp(executableSource: Path.Combine(Environment.SystemDirectory, "cmd.exe"));
+        var app = Path.GetDirectoryName(payload)!;
+        var metadata = fixture.Metadata;
+        var backupRoot = Path.Combine(metadata, "backups");
+        var first = Path.Combine(backupRoot, "20000101000001");
+        await Backup(first);
+        File.WriteAllText(Path.Combine(first, "user.log"), "preserved data");
+        var reader = Reader(fixture);
+        var plan = reader.ReadAppRemoval("fixture", first, default);
+        Assert.Null(Assert.Single(plan.Targets).Block);
+        var destination = Directory.CreateDirectory(Assert.Single(plan.Targets).PreservedPath!).FullName;
+        Assert.True(Reader(fixture).ApplyAppRemoval(plan, includeData: false).Incomplete);
+        Assert.Equal("preserved data", File.ReadAllText(Path.Combine(first, "user.log")));
+        Directory.Delete(destination);
+        var retry = Reader(fixture).ReadAppRemoval("fixture", first, default);
+        var preserved = Assert.Single(Reader(fixture).ApplyAppRemoval(retry, includeData: false).Folders);
+        Assert.Contains(".preserved-", Path.GetFileName(preserved));
+        Assert.False(Directory.Exists(first));
+        Assert.Empty(BackupManager.List(backupRoot));
+        Assert.Equal("preserved data", File.ReadAllText(Path.Combine(preserved, "user.log")));
+
+        using (var running = Process.Start(new ProcessStartInfo(payload, "/d /c exit 0")
+        { UseShellExecute = false, CreateNoWindow = true })!)
+        {
+            await running.WaitForExitAsync();
+            Assert.Equal(0, running.ExitCode);
+        }
+        var config = fixture.Settings();
+        config.SchemaVersion = 1;
+        config.VersionedInstallRoot = config.InstallDir;
+        config.InstallDir = app;
+        config.BackupDir = backupRoot;
+        config.StagingDir = Path.Combine(metadata, "staging");
+        config.InstallStatePath = Path.Combine(metadata, "install-state.json");
+        config.InstalledManifestPath = Path.Combine(metadata, "installed-manifest.json");
+        config.AppPidPath = Path.Combine(metadata, "app.pid");
+        config.LaunchAfterUpdate = false;
+        config.ManifestUrl = "https://updates.example.com/manifest.json";
+        config.SelectedRelease = new("fixture", "prod", "stable", "windows-x64", "1.0.0");
+        RuntimeStore.Initialize(config);
+        var originalHash = await Hashing.Sha256FileAsync(payload);
+        var updated = await JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath);
+        var updatedBytes = "updated application payload"u8.ToArray();
+        var file = Assert.Single(updated.Files);
+        file.Url = "https://updates.example.com/files/" + file.Path;
+        file.Size = updatedBytes.Length;
+        file.Sha256 = Convert.ToHexString(SHA256.HashData(updatedBytes));
+        using var transport = new ClientPerformanceTests.PayloadHandler(updated, new() { [file.Path] = updatedBytes });
+        using var http = new HttpClient(transport);
+        using var engine = new LauncherEngine(config, null, null, echoToConsole: false, httpClient: http);
+        await engine.RunAsync();
+        Assert.Equal(updatedBytes, await File.ReadAllBytesAsync(payload));
+        var second = Assert.Single(BackupManager.List(backupRoot));
+        Assert.True(await BackupManager.RestoreSelectionAsync(config, Path.GetFileName(second.BackupRoot)));
+        Assert.Equal(originalHash, await Hashing.Sha256FileAsync(payload));
+        BackupManager.Prune(backupRoot, 0);
+        Assert.Equal("preserved data", File.ReadAllText(Path.Combine(preserved, "user.log")));
+
+        async Task Backup(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            File.Copy(payload, Path.Combine(folder, Path.GetFileName(payload)));
+            await BackupManager.WriteBackupMetadataAsync(folder, new BackupInfo
+            { PreviousVersion = "1.0.0", NewVersion = "1.0.0", AddedPaths = [] },
+                Path.Combine(metadata, "installed-manifest.json"), Path.Combine(metadata, "install-state.json"),
+                default, includeInventoryDigest: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SeparatelyConfiguredRegistrationBlocksBothScopesAtPreviewAndApply(bool all, bool logInsideApp)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var payload = await fixture.AddApp();
+        var app = Path.GetDirectoryName(payload)!;
+        var selection = all ? null : app;
+        var approved = Reader(fixture).ReadAppRemoval("fixture", selection, default);
+        Assert.Null(Assert.Single(approved.Targets).Block);
+
+        var otherRoot = Path.Combine(fixture.Path, "other-registration");
+        var other = fixture.Settings();
+        other.InstallDir = Path.Combine(otherRoot, "apps");
+        other.StateRootDir = Path.Combine(otherRoot, "state");
+        other.LogDir = logInsideApp ? Path.Combine(app, "other-logs") : Path.Combine(otherRoot, "logs");
+        if (!logInsideApp)
+            other.PortableInstallLayouts = new()
+            {
+                [PortableInstallLocations.ShortKey("fixture", "prod", "stable", "windows-x64")] = fixture.Settings().InstallDir
+            };
+        var otherConfiguration = Path.Combine(Path.GetDirectoryName(fixture.Configuration)!, "other-config.json");
+        await JsonFiles.WriteAsync(otherConfiguration, other);
+        var blocked = Reader(fixture).ReadAppRemoval("fixture", selection, default);
+        Assert.Contains("공유", Assert.Single(blocked.Targets).Block);
+        Assert.True(Reader(fixture).ApplyAppRemoval(approved, includeData: true).Incomplete);
+        Assert.True(File.Exists(payload));
+        Assert.True(File.Exists(Path.Combine(fixture.Metadata, "install-state.json")));
+        Assert.True(File.Exists(otherConfiguration));
+    }
+
+    [Fact]
+    public async Task SimpleRecordDirectoryFailureKeepsTheSameRemovalRetryable()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc");
+        var payload = fixture.InstallSimpleApp(layout, "1.0.0");
+        var configuration = new LauncherConfig
+        {
+            InstallDir = layout.Root, InstallStatePath = SimpleInstallLayout.StatePath(layout.Root),
+            InstalledManifestPath = SimpleInstallLayout.ManifestPath(layout.Root), SimpleLayout = layout
+        };
+        var plan = Reader(fixture).ReadAppRemoval("fixture", layout.Root, default);
+        var metadata = Path.GetDirectoryName(configuration.InstallStatePath)!;
+        var previous = RuntimeStatePersistence.Boundary.Value;
+        var opened = false;
+        try
+        {
+            RuntimeStatePersistence.Boundary.Value = (path, phase) =>
+            {
+                if (phase != "ack" || opened || !Path.GetFileName(path).StartsWith("app-removal-", StringComparison.Ordinal)) return;
+                opened = true;
+                // A separately created file makes the record folder nonempty after the approved records retire.
+                File.WriteAllText(Path.Combine(metadata, "unapproved.txt"), "keep");
+            };
+            var result = Reader(fixture).ApplyAppRemoval(plan, includeData: false);
+            Assert.True(result.Incomplete);
+        }
+        finally { RuntimeStatePersistence.Boundary.Value = previous; }
+        Assert.True(InstalledAppRemovalState.Pending(configuration));
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(metadata, "unapproved.txt")));
+        File.Delete(Path.Combine(metadata, "unapproved.txt"));
+        var retry = Reader(fixture).ReadAppRemoval("fixture", layout.Root, default);
+        Assert.False(Reader(fixture).ApplyAppRemoval(retry, includeData: false).Incomplete);
+        Assert.False(File.Exists(payload));
+        Assert.False(Directory.Exists(metadata));
+        Assert.True(InstalledAppRemovalState.Reinstalling(configuration));
     }
 
     [Fact]

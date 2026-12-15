@@ -39,7 +39,7 @@ internal static class InstalledAppRemovalState
     internal static bool Pending(LauncherConfig config) => ForInstallation(config) is { Complete: false };
 
     internal static bool Reinstalling(LauncherConfig config) => ForInstallation(config) is { Complete: true } &&
-        !File.Exists(config.InstallStatePath);
+        (!File.Exists(config.InstallStatePath) || !File.Exists(config.InstalledManifestPath));
 
     internal static void RequireFinished(LauncherConfig config)
     {

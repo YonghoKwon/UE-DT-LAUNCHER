@@ -323,6 +323,11 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             {
                 recordPath = InstalledAppRemovalState.Marker(candidate.Path, metadata, candidate.SwapJournal, candidate.Previous);
                 removal = InstalledAppRemovalState.Read(recordPath, candidate.Path);
+                if (candidate.Previous && removal is not null && Directory.Exists(candidate.Path) &&
+                    PortableUninstallFiles.DirectoryIdentity(candidate.Path) != removal.DirectoryIdentity) removal = null;
+                if (candidate.Simple && candidate.Previous && removal is null &&
+                    Path.GetFileName(candidate.Path).Contains(".preserved-", StringComparison.OrdinalIgnoreCase) &&
+                    !Exists(metadata, metadataRoot)) return null;
                 if (removal is { Complete: false }) release = removal.Release;
                 if (candidate.SwapJournal is { } swap)
                 {
@@ -336,7 +341,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 recordPath = statePath;
                 var state = removal is { Records: not null, Complete: false } ? null :
                     ReadFile<InstallState>(statePath, 64 * 1024, metadataRoot);
-                if (candidate.Previous && state is null)
+                if (candidate.Previous && state is null && removal is not { Complete: false })
                 {
                     recordPath = candidate.Path;
                     if (candidate.Simple)

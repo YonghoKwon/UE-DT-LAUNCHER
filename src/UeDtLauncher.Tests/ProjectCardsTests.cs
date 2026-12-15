@@ -20,6 +20,32 @@ namespace UeDtLauncher.Tests;
 
 public sealed class ProjectCardsTests
 {
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SimpleLocationShowsBackupRestoreOnlyWithACurrentInstallation(bool installed)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture { Allowed = ["a"] };
+        var config = fixture.Model.Config;
+        var simplePath = Path.Combine(Path.GetDirectoryName(config.InstallDir)!, "simple");
+        config.PortableInstallLocations = new()
+        {
+            [PortableInstallLocations.TrackSimpleKey("a", "prod", "stable", "windows-x64")] =
+                new(simplePath, Guid.NewGuid().ToString("N"))
+        };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, config);
+        fixture.Backend.RecommendationInstalled = installed;
+        fixture.Backend.HasBackup = true;
+        await fixture.Refresh();
+        var opened = fixture.Window.ShowInstallLocationAsync(fixture.Window);
+        await WaitFor(() => fixture.Window.OwnedWindows.Any());
+        var dialog = Assert.Single(fixture.Window.OwnedWindows);
+        Assert.Equal(installed, dialog.GetLogicalDescendants().OfType<Button>().Any(button => Id(button) == "install-location-rollback"));
+        dialog.Close();
+        await opened;
+    }
+
     [AvaloniaFact]
     public async Task RetainedAppFileConflictLeavesTheSameInstallActionAvailable()
     {
@@ -1099,6 +1125,7 @@ public sealed class ProjectCardsTests
         public string? PreviousVersion { get; set; }
         public string? LastActiveVersion { get; set; }
         public bool RecommendationInstalled { get; set; }
+        public bool HasBackup { get; set; }
         public bool RetainCancelledDownload { get; set; }
         public OperationStatus? ResumedOperation { get; private set; }
         private int _concurrentChecks;
@@ -1134,7 +1161,7 @@ public sealed class ProjectCardsTests
                 var damaged = DamagedReadback == selected;
                 var runtime = context.ProjectId == "b" ? new(RuntimeState.Quiescent, "fixture", "fixture") : Runtime;
                 var status = new ManagedProjectStatus(installed, installed ? selected.Version : null, selected.Version,
-                    !installed || damaged, 0, damaged ? 1 : 0, false, hint)
+                    !installed || damaged, 0, damaged ? 1 : 0, HasBackup, hint)
                 {
                     RecommendationHistory = LastActiveVersion is { } active
                         ? new(selected with { Version = active })

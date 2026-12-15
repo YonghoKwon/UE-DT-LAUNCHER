@@ -179,6 +179,20 @@ internal static partial class LogFileCleanup
 
 internal static class PortableUninstallFiles
 {
+    [SupportedOSPlatform("windows")]
+    internal static void PreserveSiblingDirectory(string path, string destination, string identity)
+    {
+        if (!SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(destination)) ||
+            DirectoryIdentity(path) != identity || Attributes(destination) is not null)
+            throw new IOException("보존 폴더의 위치나 신원을 확인할 수 없습니다.");
+        LauncherSlotPaths.CheckWrite(destination);
+        var expected = WindowsPathLease.ReadDirectoryIdentity(path);
+        if (expected.ToString() != identity) throw new IOException("보관 폴더가 바뀌었습니다.");
+        using var lease = new WindowsPathLease();
+        using var source = lease.OpenDirectoryForMutation(path, expected);
+        lease.RenameIntoPinnedDirectory(source, destination);
+    }
+
     internal static string DirectoryIdentity(string path, string? mountRoot = null, string? appDataRoot = null)
     {
         if (Attributes(path) is not { } type || (type & FileAttributes.Directory) == 0)
