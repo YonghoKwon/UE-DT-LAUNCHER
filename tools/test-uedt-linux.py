@@ -163,7 +163,7 @@ def test_help():
         assert snapshot() == before, "help or input errors changed files"
 
     with patch("os.geteuid", return_value=65534), patch.dict(namespace, {
-            "resolve_target": lambda launcher, config: (launcher, config)}), patch("subprocess.run") as run:
+            "resolve_target": lambda launcher, config, *, auto_fix_config_mode: (launcher, config)}), patch("subprocess.run") as run:
         run.return_value.returncode = 0
         tail = ["--help", "-help", "-h", "-?", "help", "--config", "app-option"]
         assert invoke(["run", "--launcher", "/launcher", "--config", "/registration", "--", *tail])[0] == 0
@@ -370,46 +370,102 @@ def test_linux_behavior():
 
         data = root / "portable-data"
         credentials = data / "UE-DT Launcher/credentials"
-        credentials.parent.mkdir(mode=0o700, parents=True)
-        credentials.mkdir(mode=0o700)
-        (credentials / "probe.keycred").touch(mode=0o600)
-        install = data / "ue-dt-launcher"
+        data.mkdir(mode=0o700)
+        install = root / "safe-launcher"
         install.mkdir(mode=0o700)
         marker = root / "launcher-was-run"
         binary = install / "UeDtLauncher"
-        binary.write_text("#!/bin/sh\nprintf ran > " + shlex.quote(str(marker)) + "\n", encoding="utf-8")
+        binary.write_text("#!/bin/sh\nprintf ran > " + shlex.quote(str(marker)) + "\nexit 17\n", encoding="utf-8")
         binary.chmod(0o700)
         settings = install / "launcher.config.json"
-        settings.write_text("{}\n", encoding="utf-8")
-        settings.chmod(0o664)
-        data.chmod(0o775)
         env = dict(os.environ, HOME=str(root), XDG_DATA_HOME=str(data))
         env.pop("UE_DT_AGENT_DATA_ROOT", None)
+        data.chmod(0o775)
+
+        def configure(deployment="portable", authentication="request-signature-v1", mode=0o600):
+            settings.write_text(json.dumps({
+                "schemaVersion": 3, "deploymentMode": deployment,
+                "security": {"authenticationMode": authentication, "credentialName": "probe"},
+            }), encoding="utf-8")
+            settings.chmod(mode)
+
+        def attempt(action, selected=binary, environment=env, stdin=subprocess.DEVNULL):
+            marker.unlink(missing_ok=True)
+            return subprocess.run([sys.executable, str(SCRIPT), action, "--launcher", str(selected), "--config", str(settings)],
+                                  env=environment, stdin=stdin, capture_output=True, text=True, encoding="utf-8", timeout=30)
+
+        def assert_untouched(result):
+            assert result.returncode == 17 and marker.exists(), result
+            assert "계속하려면" not in result.stderr and stat.S_IMODE(data.stat().st_mode) == 0o775
+
+        configure()
         for action in ("run", "update"):
-            command = [sys.executable, str(SCRIPT), action, "--launcher", str(binary), "--config", str(settings)]
-            declined = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8")
-            assert declined.returncode == 4 and "chmod go-w -- " in declined.stderr, declined.stderr
-            assert not marker.exists() and stat.S_IMODE(settings.stat().st_mode) == 0o664
-            assert stat.S_IMODE(data.stat().st_mode) == 0o775
+            assert_untouched(attempt(action))
+        credentials.parent.mkdir(mode=0o700)
+        credentials.mkdir(mode=0o700)
+        for mode in (0o700, 0o755):
+            credentials.chmod(mode)
+            for action in ("run", "update"):
+                assert_untouched(attempt(action))
+
+        credentials.chmod(0o700)
+        other = credentials / "other.keycred"
+        other.touch()
+        other.chmod(0o660)
+        for action in ("run", "update"):
+            assert_untouched(attempt(action))  # Only the unrelated key exists.
+            configure(deployment="managed-agent")
+            assert_untouched(attempt(action))
+            configure(authentication="bearer")
+            assert_untouched(attempt(action))
+            configure()
+
+        key = credentials / "probe.keycred"
+        key.touch(mode=0o600)
+        for action in ("run", "update"):
+            assert_untouched(attempt(action, environment=dict(env, UE_DT_AGENT_DATA_ROOT=str(root / "override"))))
+
         import pty
         master, slave = pty.openpty()
         try:
-            os.write(master, b"n\n")
-            refused = subprocess.run(command, env=env, stdin=slave, capture_output=True, text=True, encoding="utf-8", timeout=30)
-            assert refused.returncode == 4 and "계속하려면 y를 입력하세요:" in refused.stderr, refused.stderr
-            assert not marker.exists() and stat.S_IMODE(settings.stat().st_mode) == 0o664
-            assert stat.S_IMODE(data.stat().st_mode) == 0o775
-            settings.chmod(0o600)
-            os.write(master, b"y\n")
-            allowed = subprocess.run([*command[:2], "run", *command[3:]], env=env, stdin=slave,
-                                     capture_output=True, text=True, encoding="utf-8", timeout=30)
-            assert allowed.returncode == 0 and marker.exists(), allowed.stderr
-            assert allowed.stderr.count("계속하려면 y를 입력하세요:") == 1
-            assert stat.S_IMODE(data.stat().st_mode) == 0o755
+            for action in ("run", "update"):
+                configure(mode=0o664)
+                data.chmod(0o775)
+                declined = attempt(action)
+                assert declined.returncode == 4 and "chmod go-w -- " in declined.stderr, declined
+                assert not marker.exists() and stat.S_IMODE(settings.stat().st_mode) == 0o664
+                assert stat.S_IMODE(data.stat().st_mode) == 0o775
+                os.write(master, b"n\n")
+                refused = attempt(action, stdin=slave)
+                assert refused.returncode == 4 and "계속하려면 y를 입력하세요:" in refused.stderr, refused
+                assert not marker.exists() and stat.S_IMODE(settings.stat().st_mode) == 0o664
+                assert stat.S_IMODE(data.stat().st_mode) == 0o775
+                os.write(master, b"y\n")
+                allowed = attempt(action, stdin=slave)
+                assert allowed.returncode == 17 and marker.exists(), allowed
+                assert allowed.stderr.count("계속하려면 y를 입력하세요:") == 1
+                assert stat.S_IMODE(data.stat().st_mode) == 0o755 and stat.S_IMODE(settings.stat().st_mode) == 0o644
+                assert stat.S_IMODE(other.stat().st_mode) == 0o660
         finally:
             os.close(master)
             os.close(slave)
-        print("PASS credential preflight precedes launcher validation and settings changes")
+
+        nested = data / "ue-dt-launcher"
+        nested.mkdir(mode=0o700)
+        nested_binary = nested / binary.name
+        nested_binary.write_bytes(binary.read_bytes())
+        nested_binary.chmod(0o700)
+        for action in ("run", "update"):
+            data.chmod(0o775)
+            configure(mode=0o664)
+            blocked = attempt(action, selected=nested_binary)
+            assert blocked.returncode == 4 and not marker.exists(), blocked
+            advice = "chmod go-w -- " + shlex.quote(str(data))
+            assert advice in blocked.stderr and "계속하려면" not in blocked.stderr, blocked
+            assert stat.S_IMODE(settings.stat().st_mode) == 0o664 and stat.S_IMODE(data.stat().st_mode) == 0o775
+            subprocess.run(shlex.split(advice), check=True)
+            assert attempt(action, selected=nested_binary).returncode == 17 and marker.exists()
+        print("PASS credential preflight is bound to the validated target and selected key")
 
         # Blocker #2: Real 1.2.0~1.2.2 ~/uedt-linux-values.json schema + no /dt/uedt in standard_candidate_dirs
         import importlib.machinery, importlib.util, pwd

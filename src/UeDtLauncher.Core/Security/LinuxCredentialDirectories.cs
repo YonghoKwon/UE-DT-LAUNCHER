@@ -72,9 +72,13 @@ internal static class LinuxCredentialDirectories
     {
         if (entries.LastOrDefault() is { } leaf && leaf.Path == directory)
         {
-            if ((leaf.Identity.Mode & 0xfff) != OwnerOnly || leaf.Identity.Uid != LinuxFileAccess.EffectiveUserId)
-                throw Denied(directory, "인증키 전용 폴더의 소유자 또는 0700 권한을 확인하세요.");
-            if (ProtectedCredentialFile.ValidateExistingLinuxFile(leaf.Handle, name)) return;
+            var exists = ProtectedCredentialFile.ValidateExistingLinuxFile(leaf.Handle, name);
+            if (exists || creating)
+            {
+                if ((leaf.Identity.Mode & SharedWrite) != 0 || leaf.Identity.Uid != LinuxFileAccess.EffectiveUserId)
+                    throw Denied(directory, "인증키 전용 폴더의 소유자와 쓰기 권한을 확인하세요.");
+                return;
+            }
         }
         if (!creating) throw new FileNotFoundException();
     }
