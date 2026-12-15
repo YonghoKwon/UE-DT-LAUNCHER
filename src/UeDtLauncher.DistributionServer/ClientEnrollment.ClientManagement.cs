@@ -16,7 +16,7 @@ internal static partial class ClientEnrollment
         string PolicyPathHash, string Before, string After, string? Track = null, string[]? BatchClients = null)
     {
         internal ClientPolicyEdit Edit => new(ClientId, Action, Address, Track);
-        internal bool IsLauncherBatch => Action is LauncherBatchAction or AppBatchAction;
+        internal bool IsTrackBatch => Action is LauncherBatchAction or AppBatchAction;
         internal bool IsRevokeBatch => Action == RevokeBatchAction;
     }
 
@@ -75,11 +75,11 @@ internal static partial class ClientEnrollment
 
     private static bool ValidJournalEdit(ClientPolicyChange pending)
     {
-        if (!pending.IsLauncherBatch && !pending.IsRevokeBatch)
+        if (!pending.IsTrackBatch && !pending.IsRevokeBatch)
             return pending.BatchClients is null && NormalizePolicyEdit(pending.Edit) == pending.Edit;
         if (pending.BatchClients is not { Length: > 0 } clients || pending.ClientId != clients[0] ||
             pending.Address is not null ||
-            (pending.IsLauncherBatch ? (pending.Action == LauncherBatchAction
+            (pending.IsTrackBatch ? (pending.Action == LauncherBatchAction
                 ? pending.Track != EnrollmentInputs.LauncherTrack
                 : pending.Track is null || NormalizePolicyEdit(pending.Edit with { Action = "add-track" }).Track != pending.Track)
                 || pending.Before == pending.After

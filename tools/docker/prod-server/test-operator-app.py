@@ -76,6 +76,8 @@ def terminal(args, answers=(), ok=True):
                 index = output.find(marker.encode(), offset)
                 if index >= 0:
                     offset = index + len(marker.encode())
+                    if callable(answer):
+                        answer = answer()
                     os.write(master, answer.encode() + b"\n")
                     sent += 1
         else:
@@ -156,6 +158,12 @@ def main():
     assert "되돌리기" in app("promote", answers=(LINUX, PICK, YES))
     assert APP + "/prod/stable/2.0.0" in app("status")
     assert APP + "/prod/stable/1.0.0" in app("rollback", answers=(LINUX, PICK, YES))
+    windows = package("1.0.0", platform="windows-x64")
+    app("add", answers=(PICK, YES))
+    assert not any(path.exists() for path in windows)
+    app("promote", answers=(("플랫폼 [l/w]", "w"), PICK, YES))
+    assert APP + "/prod/stable/1.0.0/windows-x64" in app("status")
+    assert "이전 권장판이 없습니다" in app("rollback", answers=(("플랫폼 [l/w]", "w"),), ok=False)
     duplicate = package("1.0.0")
     original = head.read_bytes()
     assert "이미 게시된" in app("add", answers=(PICK,), ok=False)
@@ -170,6 +178,25 @@ def main():
     out = app("add", ok=False)
     assert all(message in out for message in ("링크입니다", "릴리스 정보 짝 없음", "남는 파일"))
     assert head.read_bytes() == original
+    broken, wrong = package("3.0.0")
+    raw = wrong.read_text()
+    wrong.write_text(raw.replace(broken.name, "different.zip"))
+    assert "파일 이름이 릴리스 정보와 다릅니다" in app("add", ok=False)
+    wrong.write_text(raw)
+    temp = broken.with_name(broken.name + ".uploading")
+    temp.touch()
+    assert "임시 파일이 있습니다" in app("add", ok=False)
+    temp.unlink()
+    assert head.read_bytes() == original
+
+    def replace_after_preview():
+        broken.write_bytes(b"changed")
+        return "y"
+
+    assert "크기가 다릅니다" in app("add", answers=(PICK, ("[y/N]", replace_after_preview)), ok=False)
+    assert head.read_bytes() == original and broken.read_bytes() == b"changed"
+    broken.unlink()
+    wrong.unlink()
     pending = package("4.0.0", "pending-legacy")
     intake = run("release", "intake-ftp", "--source", str(pending[0].parent))
     result = json.loads(intake[intake.index(b"{"):])
@@ -192,6 +219,15 @@ def main():
         # Keep this unrelated, foreign folder in the fixture; subsequent tests select the first by release.
     print("PASS direct and nested FTP, 0775/0664, TTY, grants, promotion, status, rollback, duplicate and invalid pairs")
     resumes()
+    plan = Path.home() / "archive-8.json"
+    run("release", "delete", "--project-id", APP, "--environment", "prod", "--channel", "stable",
+        "--platform", "linux-x64", "--version", "8.0.0", "--plan", str(plan))
+    run("release", "delete", "--apply", "--plan", str(plan), "--confirm")
+    archived = package("8.0.0")
+    original = head.read_bytes()
+    assert "아카이브된 릴리스 ID" in app("add", answers=(PICK,), ok=False)
+    assert head.read_bytes() == original and all(path.exists() for path in archived)
+    print("PASS archived release ID refused before writes")
 
 
 def register_clients(launcher):

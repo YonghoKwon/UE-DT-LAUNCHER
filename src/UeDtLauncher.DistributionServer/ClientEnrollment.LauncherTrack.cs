@@ -27,15 +27,18 @@ internal static partial class ClientEnrollment
             AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(pending, JsonFiles.Options));
         if (expectedPlan is not null && expectedPlan != fingerprint) throw PreviewChanged();
         if (planJson)
-            output.WriteLine(JsonSerializer.Serialize(new
+        {
+            var planRows = rows.Select(row => new { ClientId = row.Id, row.Status });
+            var result = selected is null ? (object)new { Fingerprint = fingerprint, Count = count, Rows = planRows } : new
             {
-                Fingerprint = fingerprint, Count = count,
-                Rows = rows.Select(row => new { ClientId = row.Id, row.Status }),
-                Preview = selected is null ? null : preview?.Edits.Select(row => new
+                Fingerprint = fingerprint, Count = count, Rows = planRows,
+                Preview = preview?.Edits.Select(row => new
                 {
                     ClientId = row.Key, Before = preview.Before[row.Key], row.Value.After
                 })
-            }, JsonFiles.Options));
+            };
+            output.WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options));
+        }
         else
         {
             output.WriteLine($"추가할 다운로드·실행 트랙 · {EnrollmentInputs.LauncherTrack}");
@@ -146,11 +149,14 @@ internal static partial class ClientEnrollment
                     rows.Add((id, changed ? "추가" : "이미 있음"));
                 }
             }
-            var fingerprint = AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(new
+            var policy = AuthorityDocuments.Hash(original);
+            var auth = snapshot.Head.Sha256["auth"];
+            var planRows = rows.Select(row => new { row.Id, row.Status });
+            var binding = selected is null ? (object)new { Policy = policy, Auth = auth, Rows = planRows } : new
             {
-                Policy = AuthorityDocuments.Hash(original), Auth = snapshot.Head.Sha256["auth"], Track = track,
-                Rows = rows.Select(row => new { row.Id, row.Status })
-            }, JsonFiles.Options));
+                Policy = policy, Auth = auth, Track = track, Rows = planRows
+            };
+            var fingerprint = AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(binding, JsonFiles.Options));
             return new(original, rows, edits, before, fingerprint);
         }
     }

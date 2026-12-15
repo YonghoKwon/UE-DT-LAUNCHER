@@ -42,7 +42,7 @@ ROW = re.compile(r"\| ([A-Za-z0-9._-]+) \| ([1-9][0-9]*) \| ([a-f0-9]{64}) \|")
 HEADER = ["| 파일 | 바이트 | SHA-256 |", "|---|---:|---|"]
 PLACEHOLDER = "여기에 입력"
 TEMPLATE_FIELD = re.compile(r"\{\{([A-Z_]+)\}\}")
-SERVER_TOOLS = ("operator-error.sh", "operator_error.py", "rollout-guide.py", "rollout-package.py", "rollout-app.py",
+SERVER_TOOLS = ("operator-error.sh", "operator_error.py", "rollout-guide.py", "rollout-package.py",
                 "site_values.py", "update-site.py")
 SERVER_UPDATE_TOOL = "tools/uedt-server"
 PACKAGE_STAGES = ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback")
