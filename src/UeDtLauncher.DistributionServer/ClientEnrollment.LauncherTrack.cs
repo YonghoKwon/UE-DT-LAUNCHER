@@ -12,7 +12,7 @@ internal static partial class ClientEnrollment
     internal static async Task<int> AddLauncherTrackAsync(DistributionSettings settings, OperationsConsolePrompt prompt,
         TextWriter output, CancellationToken token, bool dryRun = false, TimeProvider? clock = null,
         Action? afterPolicyReplace = null, bool planJson = false, string? expectedPlan = null,
-        string? appTrack = null, string[]? selected = null)
+        string? appTrack = null, string[]? selected = null, bool recoveryOnly = false)
     {
         var track = appTrack ?? EnrollmentInputs.LauncherTrack;
         var action = appTrack is null ? LauncherBatchAction : AppBatchAction;
@@ -20,6 +20,7 @@ internal static partial class ClientEnrollment
         var path = Path.GetFullPath(settings.PolicyPath);
         var journal = SafePath.ResolveInsideChecked(store.Root, ClientPolicyJournal);
         var pending = await ReadPendingAsync();
+        if (recoveryOnly && pending is null) throw PreviewChanged();
         var preview = pending is null ? await PrepareAsync() : null;
         var rows = preview?.Rows ?? pending!.BatchClients!.Select(id => (Id: id, Status: "완료 대기")).ToList();
         var count = preview?.Edits.Count ?? pending!.BatchClients!.Length;
@@ -60,13 +61,21 @@ internal static partial class ClientEnrollment
                 throw PreviewChanged();
             var original = await ReadPolicyAsync(path);
             if (RequirePendingPolicy(pending, original) == pending.Before)
+            {
+                if (appTrack is not null && !HasPublishedTrack(store, appTrack))
+                {
+                    RetireJournal();
+                    throw PreviewChanged();
+                }
                 await ApplyPendingPolicy(pending, await PrepareAsync());
+            }
         }
         else
         {
             if (currentPending is not null) throw PreviewChanged();
             var current = await PrepareAsync();
             if (current.Fingerprint != preview!.Fingerprint) throw PreviewChanged();
+            if (appTrack is not null && !HasPublishedTrack(store, appTrack)) throw PreviewChanged();
             var updated = Rewrite(current.Original, current.Edits);
             var clients = current.Edits.Keys.ToArray();
             pending = new(Guid.NewGuid(), clients[0], action, null, HashPath(path),
@@ -126,10 +135,8 @@ internal static partial class ClientEnrollment
             var live = keys.Where(key => !key.Revoked).Select(key => key.ClientId)
                 .Concat(tokens.Where(token => !token.Revoked).Select(token => token.Client)).ToHashSet(StringComparer.Ordinal);
             var now = (clock ?? TimeProvider.System).GetUtcNow();
-            var active = keys.Where(key => DistributionDeviceKeys.IsActive(key, now)).Select(key => key.ClientId)
-                .Concat(tokens.Where(token => !token.Revoked && !CredentialLifecycle.IsExpired(token.ExpiresAtUtc, token.Expired, now))
-                    .Select(token => token.Client)).ToHashSet(StringComparer.Ordinal);
-            if (selected is not null && !selected.All(registered.Contains))
+            var active = ActiveTrackClients(keys, tokens, now);
+            if (selected is not null && !recoveryOnly && !selected.All(registered.Contains))
                 throw new EnrollmentInputException(["등록 PC 목록이 바뀌었습니다. 다시 선택하세요."]);
             var ids = (selected ?? registered.Concat(revoked)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
             var rows = new List<(string Id, string Status)>();
@@ -168,8 +175,7 @@ internal static partial class ClientEnrollment
             throw new ArgumentException("등록 PC를 선택하세요.");
         var scope = NormalizePolicyEdit(new(selected[0], "add-track", Track: track)).Track!;
         var store = IntakeStore.OpenExistingReadOnly(settings);
-        if (!store.Catalog.Snapshot().Releases.Any(row =>
-            $"{row.Metadata.ProjectId}:{row.Metadata.Environment}:{row.Metadata.Channel}" == scope))
+        if (!HasPublishedTrack(store, scope))
             throw new InvalidOperationException("게시된 트랙을 선택하세요.");
         using var output = new StringWriter();
         await AddLauncherTrackAsync(settings, new OperationsConsolePrompt(TextReader.Null, output), output, token,
@@ -177,6 +183,48 @@ internal static partial class ClientEnrollment
         using var document = JsonDocument.Parse(output.ToString());
         return document.RootElement.Clone();
     }
+
+    internal static async Task<object> ResumeAppTrackAsync(DistributionSettings settings, string? confirmation,
+        CancellationToken token)
+    {
+        var store = IntakeStore.OpenForEnrollmentValidation(settings);
+        var journal = SafePath.ResolveInsideChecked(store.Root, ClientPolicyJournal);
+        ClientPolicyChange? pending = null;
+        try { if (Path.Exists(journal)) pending = await ReadClientPolicyChangeAsync(journal); }
+        catch (IOException) when (!Path.Exists(journal)) { }
+        if (pending is null)
+        {
+            if (confirmation is not null) throw new ClientPolicyPendingException();
+            return new { Pending = false };
+        }
+        if (pending.Action != AppBatchAction || pending.PolicyPathHash != HashPath(Path.GetFullPath(settings.PolicyPath)))
+            throw new ClientPolicyPendingException();
+        var fingerprint = AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(pending, JsonFiles.Options));
+        if (confirmation is not null)
+            await AddLauncherTrackAsync(settings, new OperationsConsolePrompt(TextReader.Null, TextWriter.Null), TextWriter.Null,
+                token, expectedPlan: confirmation, appTrack: pending.Track, selected: pending.BatchClients, recoveryOnly: true);
+        else
+            _ = RequirePendingPolicy(pending, await ReadPolicyAsync(Path.GetFullPath(settings.PolicyPath)));
+        return new { Pending = true, pending.Track, Clients = pending.BatchClients, Fingerprint = fingerprint };
+    }
+
+    private static bool HasPublishedTrack(IntakeStore store, string scope) => store.Catalog.Snapshot().Releases.Any(row =>
+        $"{row.Metadata.ProjectId}:{row.Metadata.Environment}:{row.Metadata.Channel}" == scope);
+
+    internal static async Task<string[]> AppTrackClientsAsync(DistributionSettings settings)
+    {
+        var store = IntakeStore.OpenForEnrollmentValidation(settings);
+        var (keys, tokens, revoked) = CredentialAuthority.ClientInventory(store.Authority.ReadSnapshot());
+        var active = ActiveTrackClients(keys, tokens, DateTimeOffset.UtcNow);
+        var policy = ParsePolicy(await ReadPolicyAsync(Path.GetFullPath(settings.PolicyPath)));
+        return policy.Clients.Select(row => row.Id).Where(id => active.Contains(id) && !revoked.Contains(id))
+            .Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static HashSet<string> ActiveTrackClients(RegisteredDeviceKey[] keys, CredentialMetadata[] tokens, DateTimeOffset now) =>
+        keys.Where(key => DistributionDeviceKeys.IsActive(key, now)).Select(key => key.ClientId)
+            .Concat(tokens.Where(token => !token.Revoked && !CredentialLifecycle.IsExpired(token.ExpiresAtUtc, token.Expired, now))
+                .Select(token => token.Client)).ToHashSet(StringComparer.Ordinal);
 
     private sealed record LauncherTrackPlan(byte[] Original, List<(string Id, string Status)> Rows,
         Dictionary<string, (ClientPolicyEdit Edit, ClientPolicyState After)> Edits,

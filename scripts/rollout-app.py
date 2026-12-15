@@ -18,6 +18,8 @@ import uuid
 SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 PLATFORMS = {"l": "linux-x64", "w": "windows-x64"}
 SIDECAR_LIMIT = 1024 * 1024
+COPY_RESERVE = 64 * 1024 * 1024
+FINISHED_PHASES = ("done", "failed")
 DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
 
@@ -209,6 +211,23 @@ def transfer(fd, destination=None, notice=None):
     return digest.hexdigest()
 
 
+def same_prefix(partial, original, size):
+    for offset in range(0, size, 1024 * 1024):
+        count = min(1024 * 1024, size - offset)
+        expected = os.pread(original, count, offset)
+        if len(expected) != count or os.pread(partial, count, offset) != expected:
+            return False
+    return True
+
+
+def check_copy_space(work, size):
+    space = os.fstatvfs(work)
+    available = space.f_bavail * space.f_frsize
+    needed = size + COPY_RESERVE
+    require(available >= needed, "복사 공간 부족 · 필요 {:,} B · 남음 {:,} B · 작업 저장소의 여유 공간을 확보하세요."
+            .format(needed, available))
+
+
 def track_of(release):
     return release.rsplit("/", 2)[0] + "/" + release.rsplit("/", 1)[-1]
 
@@ -333,7 +352,7 @@ class Operator:
             mount = mount_id(store)
             inbox = stack.enter_context(opened("ftp-inbox", DIR_FLAGS, store, mount))
             rows = scan(inbox, mount, self.say)
-            active = [(path, state) for path, state in read_states(self.records) if state["phase"] != "done"]
+            active = [(path, state) for path, state in read_states(self.records) if state["phase"] not in FINISHED_PHASES]
             for path, state in active:
                 # A changed re-upload remains a separate candidate and cannot replace the saved approval.
                 rows = [row for row in rows if not same_delivery(row, state["row"])]
@@ -366,7 +385,7 @@ class Operator:
                 raise DeliveryError("다른 app add 작업이 진행 중입니다. 완료 뒤 다시 실행하세요.") from None
             if path is None:
                 self.preflight(row, self.app("status"))
-                require(not any(other["phase"] != "done" and (other["row"]["release"] == row["release"] or
+                require(not any(other["phase"] not in FINISHED_PHASES and (other["row"]["release"] == row["release"] or
                     (other["row"]["folder"], other["row"]["names"]) == (row["folder"], row["names"]))
                     for _, other in read_states(self.records)), "같은 원본이 진행 중입니다. 재개 항목을 고르세요.")
                 path = self.records / (uuid.uuid4().hex + ".json")
@@ -374,7 +393,7 @@ class Operator:
                 persist(path, state)
             else:
                 state = json.loads(path.read_text(encoding="utf-8"))
-                require(state["phase"] != "done", "이미 완료된 작업입니다. app status를 확인하세요.")
+                require(state["phase"] not in FINISHED_PHASES, "이미 끝난 작업입니다. app status를 확인하세요.")
             try:
                 os.mkdir(".uedt-app-work", mode=0o700, dir_fd=store)
             except FileExistsError:
@@ -391,15 +410,24 @@ class Operator:
             try:
                 self.stage(path, state, tag, work, inbox, mount)
             except (OSError, ValueError, KeyError, DeliveryError) as error:
-                if state["phase"] == "copy":
-                    # The source was never consumed. A new delivery can be selected after correction.
-                    state["phase"] = "done"
+                if state["phase"] in ("copy", "normalize"):
+                    self.discard_copy(state, tag, work, mount)
+                    state["phase"] = "failed"
                     persist(path, state)
                 raise DeliveryError("{} · {}".format(visible(self.inbox / (row["folder"] or row["names"][1])),
                                                      visible(error))) from None
         if state["phase"] == "intake":
             self.say("접수 · " + row["release"])
-            receipt = self.app("intake", tag, row["release"], row["metadata"])
+            try:
+                receipt = self.app("intake", tag, row["release"], row["metadata"])
+            except DeliveryError:
+                # A lost response or a held server claim must keep the resumable tag.
+                job = self.app("intake-job", tag)["job"]
+                if job and job["state"] in ("failed", "rejected"):
+                    self.record_intake_failure(path, state, job["id"], job["state"], job.get("source"))
+                raise
+            if receipt["state"] in ("failed", "rejected"):
+                self.record_intake_failure(path, state, receipt["jobId"], receipt["state"], receipt["preservedAt"])
             require(receipt["state"] in ("pending", "publishing", "published") and receipt["originalRemoved"] and
                     not receipt["preservedAt"], "접수 실패 · 작업 {} · 원본과 서버 로그를 확인하세요.".format(receipt["jobId"]))
             state.update(phase="approve", job=receipt["jobId"])
@@ -424,6 +452,15 @@ class Operator:
         self.say("설치·실행 확인 뒤 권장판 지정 · ~/bin/uedt-server app promote --select")
 
     @staticmethod
+    def record_intake_failure(path, state, job, outcome, preserved):
+        state.update(phase="failed", job=job, intakeFailure=outcome, preservedAt=preserved)
+        persist(path, state)
+        message = "접수 실패 · 작업 {} · 파일을 고쳐 같은 버전으로 다시 올리세요.".format(job)
+        if preserved:
+            message += " · 보존 경로 {} · 작업 로그와 서버 정리 메뉴를 확인하세요.".format(visible(preserved))
+        raise DeliveryError(message)
+
+    @staticmethod
     def check_receipt(receipt, row, job):
         require(receipt["releaseId"] == row["release"] and receipt["jobId"] == job and
                 receipt["packageSha256"].lower() == row["sha"], "게시 결과가 승인한 패키지와 다릅니다.")
@@ -432,14 +469,8 @@ class Operator:
         row = state["row"]
         if state["phase"] == "copy":
             self.say("원본 재검사 · " + row["release"])
-            try:
-                os.mkdir(tag, mode=0o700, dir_fd=work)
-            except FileExistsError:
-                pass
             with ExitStack() as stack:
                 source = stack.enter_context(self.source(inbox, mount, row))
-                target = stack.enter_context(opened(tag, DIR_FLAGS, work, mount))
-                private_directory(target)
                 require(read_pair(source, row["names"][0], row["folder"] is None, mount) ==
                         {key: value for key, value in row.items() if key not in ("folder", "directory")},
                         "선택한 파일 짝이 바뀌었습니다. 다시 조회하세요.")
@@ -449,15 +480,29 @@ class Operator:
                 raw = read_sidecar(side)
                 require(hashlib.sha256(raw).hexdigest() == row["metadata"], "릴리스 정보가 바뀌었습니다.")
                 self.app("check-sidecar", data=raw)
-                require(set(os.listdir(target)) <= {"release.json", row["names"][1]}, "작업 폴더에 다른 파일이 있습니다.")
-                for name in os.listdir(target):
-                    os.unlink(name, dir_fd=target)  # The interrupted copy belongs to this private record.
+                inputs = {"release.json": side, row["names"][1]: archive}
+                require(self.discard_copy(state, tag, work, mount, inputs), "이전 사본을 확인하세요.")
+                check_copy_space(work, len(raw) + row["size"])
+                os.mkdir(tag, mode=0o700, dir_fd=work)
+                target = stack.enter_context(opened(tag, DIR_FLAGS, work, mount))
+                private_directory(target)
+                os.fsync(work)
+                state.update(copyDirectory=identity(os.fstat(target))[:4], copyFiles={})
+                persist(path, state)
                 for name, fd in zip(("release.json", row["names"][1]), (side, archive)):
                     with opened(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, target, mount) as output:
-                        with os.fdopen(os.dup(output), "wb") as stream:
-                            actual = transfer(fd, stream, self.say if fd == archive else None)
-                            stream.flush()
-                            os.fsync(stream.fileno())
+                        stamp = identity(file_info(output))
+                        os.fsync(target)
+                        state["copyFiles"][name] = {"created": stamp[:6]}
+                        persist(path, state)
+                        try:
+                            with os.fdopen(os.dup(output), "wb") as stream:
+                                actual = transfer(fd, stream, self.say if fd == archive else None)
+                                stream.flush()
+                                os.fsync(stream.fileno())
+                        finally:
+                            state["copyFiles"][name]["written"] = identity(file_info(output))
+                            persist(path, state)
                     require(actual == (row["sha"] if fd == archive else row["metadata"]),
                             "전체 SHA-256이 다릅니다. 전송한 ZIP과 릴리스 정보를 확인하세요.")
                 require([identity(file_info(fd)) for fd in (side, archive)] == row["identities"] and
@@ -503,9 +548,47 @@ class Operator:
         state["phase"] = "intake"
         persist(path, state)
 
+    def discard_copy(self, state, tag, work, mount, inputs=None):
+        scratch = self.store / ".uedt-app-work" / tag
+        try:
+            with opened(tag, DIR_FLAGS, work, mount) as target:
+                private_directory(target)
+                require(identity(os.fstat(target))[:4] == state.get("copyDirectory"), "사본 폴더의 신원이 다릅니다.")
+                for name in os.listdir(target):
+                    recorded = state.get("copyFiles", {}).get(name)
+                    if not recorded:
+                        self.say("사본 보존 · " + visible(scratch / name))
+                        continue
+                    try:
+                        with opened(name, FILE_FLAGS, target, mount) as fd:
+                            current = identity(file_info(fd))
+                            original = (inputs or {}).get(name)
+                            require(current[:6] == recorded["created"] and
+                                    (current == recorded.get("written") or original is not None and
+                                     "written" not in recorded and same_prefix(fd, original, current[6])) and
+                                    identity(os.stat(name, dir_fd=target, follow_symlinks=False)) == current,
+                                    "이번에 만든 사본인지 확인할 수 없습니다.")
+                            os.unlink(name, dir_fd=target)
+                            os.fsync(target)
+                    except (OSError, DeliveryError) as error:
+                        self.say("사본 보존 · {} · {}".format(visible(scratch / name), visible(error)))
+                if os.listdir(target):
+                    return False
+                os.rmdir(tag, dir_fd=work)
+                os.fsync(work)
+        except FileNotFoundError:
+            return True
+        except (OSError, DeliveryError) as error:
+            self.say("사본 보존 · {} · {}".format(visible(scratch), visible(error)))
+            return False
+        return True
+
     def cleanup(self, state, tag, work, inbox, mount):
         row = state["row"]
         custody = tag + ".cleanup"
+        folder_slot = tag + ".folder"
+        if row["folder"] and folder_slot in os.listdir(work):
+            self.finish_folder_cleanup(row, folder_slot, work, inbox, mount)
         try:
             os.mkdir(custody, mode=0o700, dir_fd=work)
         except FileExistsError:
@@ -524,12 +607,43 @@ class Operator:
                         except (OSError, DeliveryError) as error:
                             origin = self.inbox / (row["folder"] or "") / name
                             self.say("원본 보존 · {} · {}".format(visible(origin), visible(error)))
+                    if row["folder"]:
+                        folder = row["folder"]
+                        if os.fstat(source).st_uid == os.getuid() and not os.listdir(source) and not os.listdir(held):
+                            rename_new(folder, folder_slot, inbox, work)
+                            os.fsync(inbox)
+                            os.fsync(work)
+                            self.finish_folder_cleanup(row, folder_slot, work, inbox, mount)
+                        else:
+                            self.folder_preserved(self.inbox / folder)
+            except FileNotFoundError:
+                pass  # A prior invocation may already have removed the empty folder.
             except (OSError, DeliveryError) as error:
                 self.say("원본 보존 · {} · {}".format(visible(self.inbox / (row["folder"] or "")), visible(error)))
             if os.listdir(held):
                 self.say("정리 중 보존한 파일 · " + visible(self.store / ".uedt-app-work" / custody))
             else:
                 os.rmdir(custody, dir_fd=work)
+
+    def finish_folder_cleanup(self, row, slot, work, inbox, mount):
+        try:
+            with opened(slot, DIR_FLAGS, work, mount) as directory:
+                require(identity(os.fstat(directory))[:4] == row["directory"] and not os.listdir(directory),
+                        "완료 폴더가 바뀌었습니다.")
+                os.rmdir(slot, dir_fd=work)
+                os.fsync(work)
+        except (OSError, DeliveryError):
+            try:
+                rename_new(slot, row["folder"], work, inbox)
+                os.fsync(inbox)
+                os.fsync(work)
+                self.folder_preserved(self.inbox / row["folder"])
+            except OSError:
+                self.folder_preserved(self.store / ".uedt-app-work" / slot)
+
+    def folder_preserved(self, path):
+        self.say("완료 폴더 보존 · {} · FTP에 남은 폴더와 파일을 확인한 뒤 백업·반영 사전 점검을 다시 하세요."
+                 .format(visible(path)))
 
     @staticmethod
     def clean_file(source, held, mount, name, expected, digest):
@@ -557,11 +671,18 @@ class Operator:
 
     def grants(self, track):
         require(re.fullmatch(":".join([SEGMENT] * 3), track), "--track 프로젝트:환경:채널을 지정하세요.")
+        pending = self.app("grant-recovery", "preview")
+        if pending["pending"]:
+            self.say("중단된 PC 권한 작업 · {} · {}".format(pending["track"], ", ".join(pending["clients"])))
+            self.confirm("기존 작업을 먼저 완료할까요?")
+            self.app("grant-recovery", pending["fingerprint"])
+            self.say("PC 권한 작업 재개 완료")
+            if pending["track"] == track:
+                return
         self.say("이 트랙을 볼 PC · " + track)
         self.say("나중에 추가 · ~/bin/uedt-server app grants --track " + track)
         self.say("새 PC 등록 프로필 · 운영 콘솔 19에서 이 트랙을 기본값으로 선택하세요.")
-        clients = sorted({row["clientId"] for row in self.server_json("client", "list", "--json")
-                          if not (row["clientRevoked"] or row["keyRevoked"] or row["expired"])})
+        clients = self.app("grant-clients")
         if not clients:
             self.say("등록 PC가 없습니다.")
             return
@@ -644,7 +765,7 @@ class Operator:
         if not tracks:
             self.say("게시된 앱 트랙이 없습니다.")
         for _, state in read_states(self.records):
-            if state["phase"] != "done":
+            if state["phase"] not in FINISHED_PHASES:
                 self.say("app add 재개 · {} · {}".format(state["row"]["release"], state["phase"]))
         for job in snapshot["jobs"]:
             self.say("진행 중 · {} · {} · {}".format(job["id"], job["state"], visible(job["source"])))

@@ -23,6 +23,7 @@ CONFIG = BASE / "config/server.json"
 SERVER = BASE / "publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer"
 WRAPPER = Path.home() / "bin/uedt-server"
 REPO = Path(__file__).resolve().parents[3]
+PRODUCT = Path(os.environ.get("UEDT_TEST_OPERATOR_SOURCE", str(REPO)))
 
 
 def package(version, name=None, platform="linux-x64", destination=None):
@@ -115,12 +116,12 @@ def setup():
     INBOX.mkdir(mode=0o755)
     INBOX.chmod(0o1777)
     WRAPPER.parent.mkdir(exist_ok=True)
-    WRAPPER.write_bytes((REPO / "packaging/linux/dt-setup/tools/uedt-server").read_bytes().replace(b"\r\n", b"\n"))
+    WRAPPER.write_bytes((PRODUCT / "packaging/linux/dt-setup/tools/uedt-server").read_bytes().replace(b"\r\n", b"\n"))
     WRAPPER.chmod(0o755)
     bundle = Path.home() / "uedt-bundle/release-1.2.4/ue-dt-server-rhel84"
     bundle.mkdir(parents=True)
     for name in ("rollout-package.py", "rollout-app.py"):
-        shutil.copyfile(str(REPO / "scripts" / name), str(bundle / name))
+        shutil.copyfile(str(PRODUCT / "scripts" / name), str(bundle / name))
     (bundle / "SHA256SUMS").write_text("".join(
         "{}  {}\n".format(hashlib.sha256(path.read_bytes()).hexdigest(), path.name) for path in sorted(bundle.iterdir())))
     return policy
@@ -154,7 +155,7 @@ def main():
     assert folder.stat().st_mode & 0o777 == 0o775
     assert all(path.stat().st_mode & 0o777 == 0o664 for path in second)
     assert "게시 확인" in app("add", answers=(PICK, YES))
-    assert not any(path.exists() for path in second) and folder.stat().st_mode & 0o777 == 0o755
+    assert not folder.exists()
     assert "되돌리기" in app("promote", answers=(LINUX, PICK, YES))
     assert APP + "/prod/stable/2.0.0" in app("status")
     assert APP + "/prod/stable/1.0.0" in app("rollback", answers=(LINUX, PICK, YES))
@@ -297,7 +298,7 @@ def resumes():
 
 
 def interrupt(boundary):
-    module = runpy.run_path(str(REPO / "scripts/rollout-app.py"))
+    module = runpy.run_path(str(PRODUCT / "scripts/rollout-app.py"))
     operator = module["Operator"]
 
     def stop():
@@ -346,10 +347,153 @@ def prepare_foreign():
         path.chmod(0o1777 if path == folder else 0o644)
 
 
+def review_retry():
+    archive, sidecar = package("1.0.0")
+    metadata = json.loads(sidecar.read_text())
+    sidecar.write_text(json.dumps(dict(metadata, entryPoint="absent.sh")))
+    assert "접수 실패" in app("add", answers=(PICK, YES), ok=False)
+    sidecar.write_text(json.dumps(metadata))
+    assert "✅ app add 완료" in app("add", answers=(PICK, YES))
+    rows = json.loads(run("operator-app", "status"))["releases"]
+    assert len(rows) == 1 and not archive.exists() and not sidecar.exists()
+
+
+def review_copy():
+    work = BASE / "store/.uedt-app-work"
+    archive, sidecar = package("1.0.0")
+    metadata = json.loads(sidecar.read_text())
+    sidecar.write_text(json.dumps(dict(metadata, packageSha256="a" * 64)))
+    for _ in range(2):
+        assert "전체 SHA-256" in app("add", answers=(PICK, YES), ok=False)
+    assert not list(work.iterdir()), "full failed copies accumulated"
+    sidecar.write_text(json.dumps(metadata))
+    out = terminal([sys.executable, __file__, "--interrupt", "copy"], (PICK, YES), ok=False)
+    assert "STOP copy" in out
+    scratch = next(work.glob("r14-add-*"))
+    replacement = scratch / "replacement"
+    replacement.write_bytes(b"unrelated data")
+    replacement.replace(scratch / archive.name)
+    out = app("add", answers=(PICK, YES), ok=False)
+    assert "사본 보존" in out and (scratch / archive.name).read_bytes() == b"unrelated data"
+
+
+def review_space():
+    pair = package("1.0.0")
+    result = terminal([sys.executable, __file__, "--limited-space"], (PICK, YES), ok=False)
+    assert "복사 공간 부족" in result and "필요" in result and "남음" in result
+    assert all(path.exists() for path in pair) and not list((BASE / "store/.uedt-app-work").iterdir())
+
+
+def limited_space():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    module = runpy.run_path(str(PRODUCT / "scripts/rollout-app.py"))
+    operator = module["Operator"](BASE, Path.home(), Path.home() / "limited-space.log")
+    with patch("os.fstatvfs", return_value=SimpleNamespace(f_bavail=1, f_frsize=1)):
+        try:
+            operator.add()
+        except module["DeliveryError"] as error:
+            print(error)
+            sys.exit(1)
+
+
+def review_grant(policy):
+    from datetime import datetime, timedelta, timezone
+
+    pair = package("1.0.0")
+    app("add", answers=(PICK, YES))
+    assert not any(path.exists() for path in pair)
+    policy.write_text(json.dumps({"clients": [{"id": "pc-a", "addresses": ["127.0.0.1/32"],
+        "grants": [{"projectId": "other", "environment": "prod", "channel": "stable"}]}]}))
+    key = CONFIG.with_name("client-key.pem")
+    registration = CONFIG.with_name("registration.json")
+    subprocess.check_call(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key)])
+    public = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout"]).decode()
+    registration.write_text(json.dumps({"schemaVersion": 1, "keyId": "pc-a-key", "publicKeyPem": public}))
+    expiry = (datetime.now(timezone.utc) + timedelta(seconds=3)).isoformat()
+    run("client-key", "add", "--client", "pc-a", "--public-key", str(registration), "--expires-at", expiry)
+    before = policy.read_bytes()
+    updated = json.loads(before)
+    updated["clients"][0]["grants"].append({"projectId": APP, "environment": "prod", "channel": "stable"})
+    after = json.dumps(updated).encode()
+    journal = INBOX.parent / ".client-policy-change.json"
+    track = APP + ":prod:stable"
+    bytes_hash = lambda data: hashlib.sha256(data).hexdigest()
+
+    def stage_policy(operation, applied):
+        policy.write_bytes(after if applied else before)
+        journal.write_text(json.dumps({"id": operation, "clientId": "pc-a", "action": "add-app-track",
+                                       "policyPathHash": bytes_hash(str(policy).encode()), "before": bytes_hash(before),
+                                       "after": bytes_hash(after), "track": track, "batchClients": ["pc-a"]}))
+
+    recovery = (("기존 작업을 먼저 완료할까요?", "y"),)
+    for attempt in range(50):
+        keys = json.loads(run("client", "list", "--json"))
+        if keys and keys[0]["expired"]:
+            break
+        assert attempt < 49, keys
+        time.sleep(0.1)
+    # Interrupted before replacing policy: an expired PC must not gain a new grant.
+    stage_policy("11111111-1111-1111-1111-111111111111", False)
+    app("grants", "--track", track, answers=recovery, ok=False)
+    assert not journal.exists() and policy.read_bytes() == before
+    plan = Path.home() / "archive-grant.json"
+    run("release", "delete", "--project-id", APP, "--environment", "prod", "--channel", "stable",
+        "--platform", "linux-x64", "--version", "1.0.0", "--plan", str(plan))
+    run("release", "delete", "--apply", "--plan", str(plan), "--confirm")
+    # The expired PC and archived last release must not prevent completion of an already applied grant.
+    stage_policy("22222222-2222-2222-2222-222222222222", True)
+    out = app("grants", "--track", track, answers=recovery)
+    assert "PC 권한 작업 재개 완료" in out and not journal.exists() and policy.read_bytes() == after
+    assert json.loads(run("operator-app", "grant-recovery", "preview")) == {"pending": False}
+    audit = (INBOX.parent / "authority/audit.jsonl").read_text()
+    assert audit.count("22222222222222222222222222222222") == 1
+    assert "11111111111111111111111111111111" not in audit
+
+
+def review_payload_and_folder():
+    pair = package("1.0.0", "approved-folder")
+    terminal([sys.executable, __file__, "--interrupt", "approve"], (PICK, YES), ok=False)
+    payload = INBOX.parent / "releases" / APP / "prod/stable/1.0.0/linux-x64/files/Demo.sh"
+    original = payload.read_bytes()
+    payload.unlink()
+    out = app("add", answers=(PICK, YES), ok=False)
+    assert "게시 파일이 없습니다" in out and all(path.exists() for path in pair), out
+    payload.write_bytes(b"short")
+    out = app("add", answers=(PICK, YES), ok=False)
+    assert "게시 파일 크기가 다릅니다" in out and all(path.exists() for path in pair), out
+    payload.write_bytes(original)
+    assert "✅ app add 완료" in app("add", answers=(PICK, YES))
+    assert not pair[0].parent.exists() and not list(INBOX.iterdir())
+    backup = BASE / "verified-backup"
+    run("backup", "create", "--output", str(backup))
+    run("backup", "verify", "--backup", str(backup))
+    later = package("2.0.0", "folder-with-later-file")
+    terminal([sys.executable, __file__, "--interrupt", "approve"], (PICK, YES), ok=False)
+    unrelated = later[0].parent / "keep.txt"
+    unrelated.write_text("keep")
+    out = app("add", answers=(PICK, YES))
+    assert "백업·반영 사전 점검" in out and str(unrelated.parent) in out
+    assert unrelated.read_text() == "keep" and not any(path.exists() for path in later)
+
+
+def review(case):
+    policy = setup()
+    policy.write_text('{"clients":[]}')
+    operations = {"retry": review_retry, "copy": review_copy, "space": review_space,
+                  "grant": lambda: review_grant(policy), "payload": review_payload_and_folder}
+    operations[case]()
+    print("PASS review " + case, flush=True)
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--prepare-foreign"]:
         prepare_foreign()
     elif sys.argv[1:2] == ["--interrupt"]:
         interrupt(sys.argv[2])
+    elif sys.argv[1:2] == ["--review"]:
+        review(sys.argv[2])
+    elif sys.argv[1:2] == ["--limited-space"]:
+        limited_space()
     else:
         main()

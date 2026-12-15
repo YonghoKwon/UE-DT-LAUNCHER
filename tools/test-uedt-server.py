@@ -43,6 +43,36 @@ def write_file(path, data):
 
 class TestR13ServerContracts(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
+    def test_legacy_session_choice_only_for_an_active_intake_or_publication_job(self):
+        namespace = runpy.run_path(str(REPO / "packaging/linux/dt-setup/tools/uedt-server"))["main"].__globals__
+        pending = namespace["pending_legacy_app"]
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            current = home / ".uedt-package/current.json"
+            work = home / ".uedt-package.fixture"
+            state_file = work / "state.json"
+            session = {"run": str(work), "folder": "demo-folder"}
+            write_file(current, json.dumps(session))
+            log = home / "result.log"
+            upload = sha256_bytes(b"ftp-accept:demo-folder")[:32]
+            source = str(namespace["BASE"] / "store/incoming" / ("ftp-" + upload))
+            job = {"id": "a" * 24, "source": source, "state": "pending"}
+            receipt = {"jobId": job["id"]}
+            for state, jobs, expected in (
+                ({"intakeStarted": False}, [job], None),
+                ({"intakeStarted": True, "receipt": receipt, "promotion": ["release", 1]}, [job], None),
+                ({"intakeStarted": True, "receipt": receipt}, [], None),
+                ({"intakeStarted": True, "receipt": receipt}, [job], (session, "approve")),
+                ({"intakeStarted": True}, [dict(job, state="validating")], (session, "status")),
+                ({"intakeStarted": True, "receipt": {"jobId": "b" * 24}}, [job], None),
+            ):
+                with self.subTest(state=state, jobs=jobs):
+                    write_file(state_file, json.dumps(state))
+                    result = SimpleNamespace(returncode=0, stdout=json.dumps({"jobs": jobs}).encode())
+                    with patch("subprocess.run", return_value=result):
+                        self.assertEqual(pending(home, current, log), expected)
+
+    @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
     def test_r14_delivery_commands_and_short_approval_help(self):
         main = runpy.run_path(str(REPO / "packaging/linux/dt-setup/tools/uedt-server"))["main"]
         for action, expected in (("add", ("FTP", "0755", "y")),

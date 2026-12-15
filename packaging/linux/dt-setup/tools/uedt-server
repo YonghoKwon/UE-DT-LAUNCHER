@@ -580,15 +580,56 @@ def cmd_app(args):
                            else getattr(error, "rc", 1), log_path=log_path)
 
 
+def pending_legacy_app(home, session_file, log_path):
+    try:
+        session = json.loads(session_file.read_text(encoding="utf-8"))
+        run = Path(session["run"])
+        if run.parent != home or not run.name.startswith(".uedt-package."):
+            return None
+        state = json.loads((run / "state.json").read_text(encoding="utf-8"))
+        folder = session["folder"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(state, dict) or not isinstance(folder, str) or not state.get("intakeStarted") or "promotion" in state:
+        return None
+    upload = hashlib.sha256(("ftp-accept:" + folder).encode("utf-8")).hexdigest()[:32]
+    source = BASE / "store/incoming" / ("ftp-" + upload)
+    receipt = state.get("receipt") or {}
+    with log_path.open("ab") as log:
+        result = subprocess.run([str(SERVER_BIN), "operator-app", "status", "--config", str(SERVER_CONFIG)],
+                                stdout=subprocess.PIPE, stderr=log)
+    if result.returncode != 0:
+        raise CliError("기존 작업을 확인할 수 없습니다. 새 목록은 --select로 열 수 있습니다.")
+    jobs = json.loads(result.stdout)["jobs"]
+    job = next((row for row in jobs if row["source"] == str(source) and
+                (not receipt or row["id"] == receipt.get("jobId"))), None)
+    if job is None:
+        journal = BASE / "store/.ftp-intake" / (upload + ".json")
+        return (session, "status") if journal.is_file() else None
+    next_action = "approve" if receipt and job["state"] in ("pending", "publishing") else "status"
+    return session, next_action
+
+
 def run_app(args, user, home, session_file, action, log_path):
     pkg_dir = session_file.parent
     legacy_session = getattr(args, "session", False)
     select = getattr(args, "select", False)
     if legacy_session and select:
         raise CliError("--session과 --select 중 하나를 고르세요.", rc=2)
+    resumed_session = None
+    if action in ("promote", "rollback") and not legacy_session and not select and session_file.is_file():
+        pending = pending_legacy_app(home, session_file, log_path)
+        if pending:
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                raise CliError("SSH 대화형 터미널에서 작업을 선택하세요.")
+            choice = prompt_tty("이전 방식의 작업이 진행 중입니다. 1 기존 작업 / 2 새 목록 [Enter 취소]: ")
+            if choice == "1":
+                resumed_session, action = pending
+                legacy_session = True
+            elif choice != "2":
+                raise CliError("작업을 취소했습니다. 이어서 하려면 1, 새 목록은 2를 입력하세요.")
     guided = (action in ("add", "grants") or action == "status" and not legacy_session or
-              action in ("promote", "rollback") and not legacy_session and
-              (select or not session_file.is_file()))
+              action in ("promote", "rollback") and not legacy_session)
     if guided:
         script = find_rollout_package_script(home).with_name("rollout-app.py")
         if script.is_file() and not script.is_symlink():
@@ -648,6 +689,8 @@ def run_app(args, user, home, session_file, action, log_path):
     if not session_file.is_file():
         raise CliError("진행 중인 3D 앱 등록 세션이 없습니다. 먼저 'uedt-server app start' 를 실행하세요.")
     session = json.loads(session_file.read_text(encoding="utf-8"))
+    if resumed_session is not None and session != resumed_session:
+        raise CliError("기존 작업이 바뀌었습니다. 명령을 다시 실행하세요.")
     common = [session["run"], session["shell"], session["account"], session["root"],
               session["project"], session["env"], session["channel"], session["version"],
               session["platform"], session["folder"], session["inbox"]]
