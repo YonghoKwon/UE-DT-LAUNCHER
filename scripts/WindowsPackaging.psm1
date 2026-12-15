@@ -113,12 +113,19 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     $uninstallName = 'uninstall-launcher.cmd'
     $uninstallSource = (Get-Content -LiteralPath (Join-Path $PSScriptRoot $uninstallName) -Raw -Encoding ASCII) -replace "`r?`n", "`r`n"
     $uninstallBytes = [Text.Encoding]::ASCII.GetBytes($uninstallSource)
+    # Construct the name from code points so Windows PowerShell 5.1 can read this module without a BOM.
+    $packName = (-join ([char[]](0xD328,0xD0A4,0xC9C0,0x20,0xB9CC,0xB4E4,0xAE30))) + '.cmd'
+    $packSource = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'pack-launcher.cmd') -Raw -Encoding ASCII) -replace "`r?`n", "`r`n"
+    $packBytes = [Text.Encoding]::ASCII.GetBytes($packSource)
     $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
     try {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $Executable, $entryName)
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $scriptAsset, $scriptName)
         $stream = $zip.CreateEntry($uninstallName).Open()
         try { $stream.Write($uninstallBytes, 0, $uninstallBytes.Length) }
+        finally { $stream.Dispose() }
+        $stream = $zip.CreateEntry($packName).Open()
+        try { $stream.Write($packBytes, 0, $packBytes.Length) }
         finally { $stream.Dispose() }
         if ($verifyBytes) {
             $stream = $zip.CreateEntry($verifyName).Open()
@@ -129,8 +136,8 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     finally { $zip.Dispose() }
     $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
     try {
-        $expectedCount = if ($verifyBytes) { 4 } else { 3 }
-        if ($zip.Entries.Count -ne $expectedCount -or !$zip.GetEntry($entryName) -or !$zip.GetEntry($scriptName) -or !$zip.GetEntry($uninstallName)) { throw "Wrong $Edition ZIP inventory." }
+        $expectedCount = if ($verifyBytes) { 5 } else { 4 }
+        if ($zip.Entries.Count -ne $expectedCount -or !$zip.GetEntry($entryName) -or !$zip.GetEntry($scriptName) -or !$zip.GetEntry($uninstallName) -or !$zip.GetEntry($packName)) { throw "Wrong $Edition ZIP inventory." }
         $stream = $zip.GetEntry($uninstallName).Open()
         $buffer = [IO.MemoryStream]::new()
         try {

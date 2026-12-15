@@ -101,6 +101,7 @@ public sealed partial class App : Application
                     return;
                 }
                 desktop.Exit += (_, _) => reserved!.Dispose();
+                if (OperatingSystem.IsWindows()) WindowsPackEntry.TryInstall(LauncherUpdateStartup.BaseDirectory);
                 window.BindActivationConfiguration = reserved!.BindConfigPath;
                 tray!.Activate();
                 window.IsEnabled = true;
@@ -115,6 +116,7 @@ public sealed partial class App : Application
         }
         else
         {
+            if (OperatingSystem.IsWindows()) WindowsPackEntry.TryInstall(LauncherUpdateStartup.BaseDirectory);
             if (GuiInstance is { } instance) BindActivation(instance, window);
             window.Opened += (_, _) => LauncherUpdateStartup.BeginStaging(announceStartupFailure: true);
         }

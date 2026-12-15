@@ -4,6 +4,40 @@ namespace UeDtLauncher;
 
 public static partial class Program
 {
+    private static string PackageInputPath(string[] args, string option, string? primary = null) =>
+        string.Join(" / ", new[] { primary ?? Get(args, option) ?? option, Get(args, "--project-profile") }
+            .OfType<string>().Distinct(StringComparer.Ordinal));
+
+    private static void WriteDuplicateSummary(PublishPackagePlan plan)
+    {
+        if (plan.DuplicateFiles.Count == 0) return;
+        Console.Error.WriteLine($"같은 내용의 중복 ZIP 경로 {plan.DuplicateFiles.Count}개를 하나씩 남겼습니다.");
+        foreach (var file in plan.DuplicateFiles)
+            Console.Error.WriteLine($"  {HumanText.Safe(file.Path)} · {file.Count}개 → 1개");
+    }
+
+    private sealed class PackProgress : IProgress<PackageWorkProgress>
+    {
+        private readonly ThrottledPackageProgress updates = new(Write);
+        private string? completed;
+
+        public void Report(PackageWorkProgress value)
+        {
+            if (value.ProcessedBytes == value.TotalBytes && value.TotalBytes != 0)
+            {
+                if (completed != value.Phase) Write(value);
+                completed = value.Phase;
+            }
+            else if (value.TotalBytes != 0) updates.Report(value);
+        }
+
+        private static void Write(PackageWorkProgress value)
+        {
+            var phase = value.Phase switch { "scan" => "스캔", "compress" => "압축", _ => "해시" };
+            Console.Error.WriteLine($"{phase} {value.ProcessedBytes * 100 / value.TotalBytes}%");
+        }
+    }
+
     private static async Task<int> GenerateSidecarAsync(string[] args)
     {
         var input = await ReleaseMetadataInput.ReadAsync(args, detectPackage: true);
@@ -35,12 +69,14 @@ public static partial class Program
         if (Has(args, "--dry-run"))
         {
             var plan = await PublishPackageArchive.PrepareAsync(zip, input.Metadata, null, input.Detection);
+            WriteDuplicateSummary(plan);
             MachineStdout().WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
             return 0;
         }
         RequirePackageConfirmation(args, input);
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Required(args, "--output-dir")));
         var result = await WriteDetectedPackageAsync(zip, destination, input);
+        WriteDuplicateSummary(result);
         MachineStdout().WriteLine(JsonSerializer.Serialize(new { OutputDirectory = destination, input.Metadata.ReleaseId, plan = result }, JsonFiles.Options));
         return 0;
     }
@@ -52,6 +88,7 @@ public static partial class Program
         var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Required(args, "--source")));
         var input = await ReleaseMetadataInput.ReadAsync(args, detectPackage: true, requireDetection: true);
         var plan = await PublishPackageArchive.PrepareAsync(source, input.Metadata, null, input.Detection);
+        WriteDuplicateSummary(plan);
         var release = input.Metadata;
         var folderName = $"upload-{release.ProjectId}-{release.Version}-{release.Environment}-{release.Channel}-{release.Platform}";
         if (folderName.Length > 128)
@@ -78,7 +115,8 @@ public static partial class Program
     }
 
     private static async Task<PublishPackagePlan> WriteDetectedPackageAsync(string source, string destination,
-        ReleaseMetadataInput input, PublishPackagePlan? confirmedPlan = null)
+        ReleaseMetadataInput input, PublishPackagePlan? confirmedPlan = null, string? stem = null,
+        IProgress<PackageWorkProgress>? progress = null, CancellationToken token = default)
     {
         var parent = Path.GetDirectoryName(destination);
         if (parent is null || !Directory.Exists(parent) || File.Exists(destination) || Directory.Exists(destination))
@@ -89,13 +127,27 @@ public static partial class Program
         var work = Directory.CreateDirectory(Path.Combine(parent, ".uedt-package-" + Guid.NewGuid().ToString("N"))).FullName;
         try
         {
-            var package = Path.Combine(work, "package.zip");
-            var plan = await PublishPackageArchive.PrepareAsync(source, input.Metadata, package, input.Detection);
-            if (confirmedPlan is not null && (confirmedPlan != plan with { ExecutablePaths = confirmedPlan.ExecutablePaths } ||
-                    !confirmedPlan.ExecutablePaths.SequenceEqual(plan.ExecutablePaths)))
+            var package = Path.Combine(work, stem is null ? "package.zip" : stem + ".zip");
+            var plan = await PublishPackageArchive.PrepareAsync(source, input.Metadata, package, input.Detection, token, progress);
+            if (confirmedPlan is not null && (confirmedPlan != plan with
+                    { ExecutablePaths = confirmedPlan.ExecutablePaths, DuplicateFiles = confirmedPlan.DuplicateFiles } ||
+                    !confirmedPlan.ExecutablePaths.SequenceEqual(plan.ExecutablePaths) ||
+                    !confirmedPlan.DuplicateFiles.SequenceEqual(plan.DuplicateFiles)))
                 throw new CliArgumentException("Package details changed after preview. Review the new preview before continuing.");
-            await SidecarPackageValidator.GenerateAsync(package, Path.Combine(work, "release.json"), input.Metadata);
-            Directory.Move(work, destination);
+            var sidecar = Path.Combine(work, "release.json");
+            await SidecarPackageValidator.GenerateAsync(package, sidecar, input.Metadata, token, progress);
+            if (stem is not null) File.Move(sidecar, Path.Combine(work, stem + ".release.json"), overwrite: false);
+            token.ThrowIfCancellationRequested();
+            if (stem is not null && OperatingSystem.IsLinux())
+            {
+                using var directory = LinuxFileAccess.OpenDirectory(parent);
+                try { LinuxFileAccess.MoveNoReplace(directory, Path.GetFileName(work), directory, Path.GetFileName(destination)); }
+                catch (IOException error)
+                {
+                    throw new IOException($"결과 폴더를 만들지 못했습니다. '{destination}' · 폴더 권한과 같은 이름의 결과를 확인하세요.", error);
+                }
+            }
+            else Directory.Move(work, destination);
             return plan;
         }
         finally

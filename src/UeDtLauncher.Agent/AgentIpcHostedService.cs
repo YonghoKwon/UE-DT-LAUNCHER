@@ -431,7 +431,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                         AddProgress(DistributionReadRetry.WaitProgress(seconds)))))
                     {
                         var catalog = await CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: cancellationToken);
-                        return new ManagedAgentResponse { CorrelationId = request.CorrelationId, Success = true, Catalog = catalog, AgentVersion = AgentVersion() };
+                        return new ManagedAgentResponse { CorrelationId = request.CorrelationId, Success = true, Catalog = catalog,
+                            CatalogAuthenticated = config.CatalogAuthenticated, AgentVersion = AgentVersion() };
                     }
                 case "check":
                         using (var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>

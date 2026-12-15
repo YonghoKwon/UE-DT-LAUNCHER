@@ -45,21 +45,7 @@ public static class CatalogSnapshotService
         }
 
         var managedAgent = config.IsManagedDeployment ? agent ?? new ManagedAgentClient() : null;
-        DistributionCatalog catalog;
-        if (managedAgent is not null)
-        {
-            var response = await managedAgent.SendStreamingAsync("catalog", null,
-                value => progress?.Invoke(value.ToLauncherProgress()), cancellationToken: cancellationToken);
-            response.ThrowIfFailed();
-            if (response.Catalog is null) throw new InvalidDataException("배포 목록을 가져오지 못했습니다.");
-            catalog = response.Catalog;
-        }
-        else
-        {
-            using var httpClient = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
-                progress?.Invoke(DistributionReadRetry.WaitProgress(seconds))));
-            catalog = await CatalogResolver.DownloadCatalogAsync(config, httpClient, cancellationToken: cancellationToken);
-        }
+        var catalog = await ReadCatalogAsync(config, cancellationToken, progress, managedAgent);
 
         var allowedProjects = new List<CatalogProjectOption>();
         var allowedReleases = new List<CatalogReleaseOption>();
@@ -69,8 +55,7 @@ public static class CatalogSnapshotService
             if (string.Equals(project.ProjectId, PortableLauncherUpdate.Project, StringComparison.OrdinalIgnoreCase)) continue;
             var releases = project.Releases
                 .Where(release => string.Equals(release.Platform, currentPlatform, StringComparison.OrdinalIgnoreCase))
-                .Where(release => release.AllowedClientProfiles.Any(profile => string.Equals(profile, config.ClientProfile, StringComparison.OrdinalIgnoreCase)))
-                .Where(release => config.ClientProfile == "developer" || (release.Environment == "prod" && release.Channel == "stable"))
+                .Where(release => IsAllowed(config, release))
                 .ToList();
 
             if (releases.Count == 0) continue;
@@ -110,6 +95,30 @@ public static class CatalogSnapshotService
                 .ThenByDescending(release => VersionSortKey.Parse(release.Version))
                 .ToList()
         };
+    }
+
+    internal static bool IsAllowed(LauncherConfig config, DistributionRelease release) =>
+        release.AllowedClientProfiles.Contains(config.ClientProfile, StringComparer.OrdinalIgnoreCase) &&
+        (config.ClientProfile == "developer" || (release.Environment == "prod" && release.Channel == "stable"));
+
+    internal static async Task<DistributionCatalog> ReadCatalogAsync(LauncherConfig config, CancellationToken token,
+        Action<LauncherProgress>? progress = null, ManagedAgentClient? managedAgent = null, bool requireSigned = false)
+    {
+        if (config.IsManagedDeployment)
+        {
+            var response = await (managedAgent ?? new ManagedAgentClient()).SendStreamingAsync("catalog", null,
+                value => progress?.Invoke(value.ToLauncherProgress()), cancellationToken: token);
+            response.ThrowIfFailed();
+            if (requireSigned && response.CatalogAuthenticated != true)
+                throw new System.Security.Cryptography.CryptographicException("The Agent did not confirm a signed Catalog.");
+            return response.Catalog ?? throw new InvalidDataException("배포 목록을 가져오지 못했습니다.");
+        }
+        using var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
+            progress?.Invoke(DistributionReadRetry.WaitProgress(seconds))));
+        var catalog = await CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: token);
+        if (requireSigned && !config.CatalogAuthenticated)
+            throw new System.Security.Cryptography.CryptographicException("A signed Catalog is required.");
+        return catalog;
     }
 
     private static async Task<string?> LoadImageAsync(string projectId, string kind, RemoteProjectAsset? asset,
