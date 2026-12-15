@@ -87,6 +87,7 @@ public sealed class PortableInstallReinstallationTests
     [InlineData(null, true, true, true, "profile", true)]
     [InlineData(null, true, true, true, "streaming", true)]
     [InlineData("short-install", true, false, true, "profile", true)]
+    [InlineData("short-install-default-root", true, false, true, "profile", true)]
     [InlineData("short-install-simple", true, false, true, "profile", true)]
     [InlineData("short-install-runtime", true, false, true, "profile", true)]
     [InlineData("short-install-occupied", true, false, true, "profile", true)]
@@ -97,7 +98,7 @@ public sealed class PortableInstallReinstallationTests
         bool update, bool simpleSelection, string? windowsLayout = null, bool verifyLongRelocation = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
-        var shortInstall = interruptAt is "short-install" or "short-install-simple" or "short-install-runtime" or
+        var shortInstall = interruptAt is "short-install" or "short-install-default-root" or "short-install-simple" or "short-install-runtime" or
             "short-install-occupied" or "short-install-unplaced-conflict" or "short-install-replaced-conflict" or "recommendation-changed";
         var launchShortInstall = interruptAt == "short-install-runtime";
         if (shortInstall && !OperatingSystem.IsWindows()) return;
@@ -287,6 +288,14 @@ public sealed class PortableInstallReinstallationTests
                     var suffix = useSimple ? $"demo/{platform}" : new ReleaseSelection("demo", "prod", "stable", platform, "1.0.0").ReleaseId;
                     var baseLength = Path.Combine(root, suffix, asset).Length;
                     historical[useSimple ? "portableShortInstallRoot" : "installDir"] = Path.Combine(root, new string('길', 260 - baseLength));
+                    if (interruptAt == "short-install-default-root")
+                    {
+                        historical["portableShortInstallRoot"] = Path.Combine(root, "v");
+                        historical["portableInstallLayouts"] = JsonSerializer.SerializeToNode(new Dictionary<string, string>
+                        {
+                            [PortableInstallLocations.ShortKey("demo", "prod", "stable", platform)] = historical["installDir"]!.GetValue<string>()
+                        });
+                    }
                 }
                 await JsonFiles.WriteAsync(storedConfig, historical);
             }

@@ -36,6 +36,7 @@ internal sealed partial class PortableInstallLocation
             throw new InvalidOperationException("이미 저장된 설치 위치가 있습니다. 설치 위치 설정을 확인해 주세요.");
         var location = new PortableInstallLocationOverride(directory, Guid.NewGuid().ToString("N")) { NewInstallOnly = true };
         var target = ReadConfiguration();
+        target.AuthenticatedCatalog = source.AuthenticatedCatalog;
         PortableInstallLocations.Set(target, key, location);
         if (source.SelectedRelease is { } release)
             VersionedReleasePaths.Bind(target, release);
@@ -149,7 +150,7 @@ internal sealed partial class PortableInstallLocation
         InstallPathLength.CheckBeforeDownload(proposal.Target, proposal.Manifest);
         var space = ValidateDestination(plan, DiskSpace.AvailableBytes, allowNewRoot: true);
         if (plan.ExistingConfiguration.SelectedRelease is { } release)
-            PortableInstallTopology.Check(plan.ExistingConfiguration, plan.InstallDirectory, InstallRootKind.Versioned,
+            PortableInstallTopology.Check(proposal.Target, plan.InstallDirectory, InstallRootKind.Versioned,
                 basePath: null, release, release.ReleaseId);
 
         if (!probe) return space;
