@@ -1,5 +1,6 @@
 @setlocal EnableExtensions EnableDelayedExpansion
 @set "CMDCMDLINE="
+@set "ERRORLEVEL="
 @set "UEDT_PACK_INVOCATION=!CMDCMDLINE!"
 @echo off
 setlocal DisableDelayedExpansion
