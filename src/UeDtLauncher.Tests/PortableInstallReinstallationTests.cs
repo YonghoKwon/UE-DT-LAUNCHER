@@ -90,13 +90,15 @@ public sealed class PortableInstallReinstallationTests
     [InlineData("short-install-simple", true, false, true, "profile", true)]
     [InlineData("short-install-runtime", true, false, true, "profile", true)]
     [InlineData("short-install-occupied", true, false, true, "profile", true)]
+    [InlineData("short-install-unplaced-conflict", true, false, true, "profile", true)]
+    [InlineData("short-install-replaced-conflict", true, false, true, "profile", true)]
     [InlineData("recommendation-changed", true, false, true, "profile", true)]
     public async Task SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget(string? interruptAt, bool catalog,
         bool update, bool simpleSelection, string? windowsLayout = null, bool verifyLongRelocation = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         var shortInstall = interruptAt is "short-install" or "short-install-simple" or "short-install-runtime" or
-            "short-install-occupied" or "recommendation-changed";
+            "short-install-occupied" or "short-install-unplaced-conflict" or "short-install-replaced-conflict" or "recommendation-changed";
         var launchShortInstall = interruptAt == "short-install-runtime";
         if (shortInstall && !OperatingSystem.IsWindows()) return;
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
@@ -349,7 +351,7 @@ public sealed class PortableInstallReinstallationTests
                 else
                 {
                     await AssertFixtureCliAsync(0, "install-location", "set", proposal.Destination.Root, "--new-install", "--config", configPath);
-                    if (interruptAt == "short-install-occupied")
+                    if (interruptAt is "short-install-occupied" or "short-install-unplaced-conflict" or "short-install-replaced-conflict")
                     {
                         var added = Path.Combine(Directory.CreateDirectory(proposal.Destination.InstallDirectory).FullName, "game.exe");
                         await File.WriteAllTextAsync(added, "user-owned file");
@@ -369,21 +371,42 @@ public sealed class PortableInstallReinstallationTests
                         File.Delete(added);
 
                         using (var http = SecureHttpClientFactory.Create(cancelled)) await CatalogResolver.ResolveAsync(cancelled, http);
+                        var placed = SafePath.ResolveInside(cancelled.InstallDir, asset);
+                        string[] transactionFiles = [asset, "game.exe"];
                         using (var lease = InstallationMutationLease.Acquire(cancelled))
                         {
                             var backup = BackupManager.CreateBackupRoot(cancelled.BackupDir);
-                            const string interruptedPath = "scratch/partial.bin";
-                            await BackupManager.WriteBackupMetadataAsync(backup, new BackupInfo { AddedPaths = [interruptedPath] },
+                            await BackupManager.WriteBackupMetadataAsync(backup, new BackupInfo { AddedPaths = [.. transactionFiles] },
                                 cancelled.InstalledManifestPath, cancelled.InstallStatePath);
                             var journal = await UpdateTransactionManager.BeginAsync(cancelled, backup, null, "1.0.0",
-                                [interruptedPath], CancellationToken.None, lease);
+                                transactionFiles, CancellationToken.None, lease,
+                                verified.Manifest.Files.Select(file => new FirstInstallFile(file.Path, file.Size, file.Sha256)).ToArray());
                             await journal.MarkApplyingAsync(CancellationToken.None);
-                            var partial = SafePath.ResolveInside(cancelled.InstallDir, interruptedPath);
-                            Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
-                            await File.WriteAllTextAsync(partial, "interrupted managed file");
+                            Directory.CreateDirectory(Path.GetDirectoryName(placed)!);
+                            await File.WriteAllBytesAsync(placed, offeredPayload);
+                        }
+                        if (interruptAt is "short-install-unplaced-conflict" or "short-install-replaced-conflict")
+                        {
+                            var replaced = interruptAt == "short-install-replaced-conflict";
+                            var userFile = replaced ? placed : added;
+                            var verifiedFile = replaced ? added : placed;
+                            if (replaced) await File.WriteAllBytesAsync(added, offeredPayload);
+                            await File.WriteAllTextAsync(userFile, "user file copied during interruption");
+                            var journalPath = UpdateTransactionManager.JournalPath(cancelled);
+                            var originalJournal = await File.ReadAllBytesAsync(journalPath);
+                            var failure = await AssertFixtureCliAsync(1, "run", "--no-launch", "--config", configPath);
+                            Assert.Contains(Path.GetFileName(userFile), failure);
+                            Assert.Contains(cancelled.InstallDir, failure);
+                            Assert.Contains("다른 폴더로 옮긴 뒤 다시 설치", failure);
+                            Assert.Equal(0, Volatile.Read(ref payloadRequests));
+                            Assert.Equal("user file copied during interruption", await File.ReadAllTextAsync(userFile));
+                            Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(verifiedFile));
+                            Assert.Equal(originalJournal, await File.ReadAllBytesAsync(journalPath));
+                            File.Move(userFile, Path.Combine(root, "user-file-kept"));
                         }
                         await AssertFixtureCliAsync(0, "run", "--no-launch", "--config", configPath);
-                        Assert.False(File.Exists(Path.Combine(cancelled.InstallDir, "scratch", "partial.bin")));
+                        Assert.False(File.Exists(UpdateTransactionManager.JournalPath(cancelled)));
+                        Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(placed));
                         Assert.Equal(2, Volatile.Read(ref payloadRequests));
                         Publish("1.0.0", 2, "revised signed payload"u8.ToArray());
                         await AssertFixtureCliAsync(0, "run", "--no-launch", "--config", configPath);
@@ -795,7 +818,7 @@ public sealed class PortableInstallReinstallationTests
         }
     }
 
-    private static async Task AssertFixtureCliAsync(int expected, params string[] args)
+    private static async Task<string> AssertFixtureCliAsync(int expected, params string[] args)
     {
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "UeDtLauncher.exe"))
         {
@@ -810,6 +833,7 @@ public sealed class PortableInstallReinstallationTests
         await launcher.WaitForExitAsync(timeout.Token);
         var details = await output + await error;
         Assert.True(expected == launcher.ExitCode, $"Expected exit {expected}, got {launcher.ExitCode}\n{details}");
+        return details;
     }
 
     private static async Task AssertRuntimeChildAsync(LauncherConfig installed, string root)

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using UeDtLauncher.Gui;
 using Xunit;
@@ -73,8 +74,11 @@ public sealed class ShortInstallPreflightTests
         if (!OperatingSystem.IsWindows()) return;
         var root = Directory.CreateTempSubdirectory("uedt-short-scratch-");
         var app = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")[..7]);
+        var ownsApp = false;
         try
         {
+            ownsApp = CreateDirectory(app, IntPtr.Zero);
+            Assert.True(ownsApp, $"Could not reserve a short test directory ({Marshal.GetLastPInvokeError()}).");
             var config = new LauncherConfig
             {
                 ProjectId = "demo", TargetPlatform = "windows-x64", InstallDir = app,
@@ -112,10 +116,13 @@ public sealed class ShortInstallPreflightTests
         }
         finally
         {
-            if (Directory.Exists(app)) Directory.Delete(app, recursive: true);
+            if (ownsApp) Directory.Delete(app, recursive: true);
             root.Delete(recursive: true);
         }
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateDirectory(string path, IntPtr security);
 
     private sealed class ManifestTransport(string manifest, string signature, byte[] payload) : HttpMessageHandler
     {

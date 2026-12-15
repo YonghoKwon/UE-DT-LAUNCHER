@@ -2,6 +2,43 @@ namespace UeDtLauncher;
 
 internal static class SavedNewInstall
 {
+    internal static async Task<IReadOnlyList<string>> ReadVerifiedRemovalsAsync(string directory,
+        UpdateTransactionJournal journal, CancellationToken token)
+    {
+        var expected = (journal.FirstInstallFiles ?? []).ToDictionary(item => SafePath.ResolveInside(directory, item.Path),
+            SafePath.FileSystemComparer);
+        var removals = new List<string>();
+        var conflicts = new List<string>();
+        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory);
+        foreach (var relative in journal.AddedPaths)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var path = SafePath.ResolveInsideChecked(directory, relative);
+                var attributes = File.GetAttributes(path);
+                if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) == 0 &&
+                    expected.TryGetValue(path, out var file) && new FileInfo(path).Length == file.Size &&
+                    string.Equals(await Hashing.Sha256FileAsync(path, token), file.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    removals.Add(relative);
+                    continue;
+                }
+            }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { continue; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+            conflicts.Add(Path.GetFileName(relative));
+        }
+
+        if (conflicts.Count > 0)
+        {
+            var names = string.Join(", ", conflicts.Take(4)) + (conflicts.Count > 4 ? $" 외 {conflicts.Count - 4}개" : "");
+            throw new InstallPathConflictException($"복구할 파일 ({names})", directory, directory, previous: false,
+                "표시된 파일을 다른 폴더로 옮긴 뒤 다시 설치해 주세요.", displayPath: directory);
+        }
+        return removals;
+    }
+
     internal static void CheckPath(LauncherConfig config, PortableInstallLocationOverride location)
     {
         var directory = location.InstallDirectory;
