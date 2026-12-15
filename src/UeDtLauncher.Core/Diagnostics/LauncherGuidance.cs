@@ -20,6 +20,13 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
             }
         }
         var guidance = For(code);
+        if (error is PackageInputException package)
+            return guidance with
+            {
+                Message = includeLocalPath
+                    ? $"{HumanText.Safe(package.Path)} · {HumanText.Safe(package.Message)}"
+                    : guidance.Message
+            };
         if (error is CatalogTimeoutException catalog)
             return guidance with { Message = catalog.Message, NextAction = "연결 상태를 확인하고 잠시 뒤 다시 시도해 주세요.", Owner = "user" };
         if (DeviceAuthenticationDiagnostics.IdentityFrom(error) is { } identity)
@@ -36,6 +43,8 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
 
     public static LauncherGuidance For(string code) => code switch
     {
+        PackageInputException.Code => new("패키지 파일을 처리하지 못했습니다.",
+            "표시된 경로와 원인을 확인한 뒤 원본 ZIP 또는 UE 패키징 폴더로 다시 시도하세요.", "user"),
         "no-promoted-release" => new("관리자가 실행 버전을 지정하지 않았습니다.", "관리자에게 해당 프로젝트의 추천 버전 승격을 요청해 주세요.", "admin"),
         "no-authorized-release" => new("현재 PC와 선택 조건에서 받을 수 있는 배포가 없습니다.", "관리자에게 배포 승인 여부와 PC별 허용 목록을 확인해 달라고 요청해 주세요.", "admin"),
         "service-unavailable" => new("업데이트 서비스에 연결할 수 없습니다.", "관리자에게 업데이트 서비스 실행 상태를 확인해 달라고 요청한 뒤 다시 확인해 주세요.", "admin"),

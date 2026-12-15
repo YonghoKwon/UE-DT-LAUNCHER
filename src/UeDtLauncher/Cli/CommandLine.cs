@@ -107,6 +107,11 @@ public static partial class Program
     {
         switch (command)
         {
+            case "pack":
+                output.WriteLine("사용법: UeDtLauncher pack <ZIP|폴더> [--project-profile project.json] [--config <설정>]");
+                output.WriteLine("프로젝트와 버전을 확인하고 원본 옆에 FTP용 파일 두 개를 만듭니다.");
+                if (OperatingSystem.IsWindows()) output.WriteLine("PowerShell에서 직접 실행: .\\UeDtLauncher.exe pack \"UE 빌드.zip\" | Out-Host");
+                return true;
             case "run":
                 output.WriteLine("사용법: UeDtLauncher " + RunUsage);
                 output.WriteLine("선택한 프로그램을 설치하거나 업데이트하고 실행합니다.");
@@ -210,6 +215,7 @@ public static partial class Program
         output.WriteLine("    성공 시 이번 실행의 작업 사본을 정리합니다. --keep-work로 보존할 수 있으며 실패 시에는 항상 보존합니다.");
         output.WriteLine("  prepare-package --project-profile project.json --version version --source folder-or-zip [--output-dir <new-folder>] [--build shipping|development] [--include-debug-symbols] [--dry-run]");
         output.WriteLine("    이 PC 에 파일만 만듭니다(업로드하지 않음). --dry-run은 미리보기만 출력합니다. 기존 --confirm도 사용할 수 있습니다.");
+        output.WriteLine("  pack <ZIP|폴더> [--project-profile project.json] · FTP용 패키지 만들기");
         output.WriteLine("  release-metadata --zip <zip> --project-id <id> --version <version> --platform <platform> --entry-point <path> [--payload-root <path>] [--output <release.json>]");
         output.WriteLine("  release-metadata --project-profile demo.project.json --zip Windows.zip --version 1.4.0 [--notes-file notes.md] [--output release.json]");
         output.WriteLine("  release-metadata --project-profile project.json --zip package.zip --version version [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm --output-dir <new-folder>");

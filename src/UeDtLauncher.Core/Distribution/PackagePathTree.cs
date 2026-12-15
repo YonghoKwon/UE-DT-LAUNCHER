@@ -43,7 +43,7 @@ internal sealed class PackagePathTree
         }
     }
 
-    internal Entry Add(string relative, bool directory)
+    internal Entry Add(string relative, bool directory, bool showCollisionPaths = false)
     {
         var parts = ReleaseSidecar.Relative(relative).Split('/');
         var current = "";
@@ -57,8 +57,13 @@ internal sealed class PackagePathTree
             {
                 if (rejectDirectoryAliases && name != existing.Path)
                     throw new InvalidDataException("Package paths use conflicting casing.");
-                if (!existing.Directory || !isDirectory) throw new InvalidDataException(
-                    existing.Directory == isDirectory ? "Duplicate ZIP path." : "ZIP file/directory collision.");
+                if (!existing.Directory || !isDirectory)
+                {
+                    var reason = existing.Directory == isDirectory ? "Duplicate ZIP path." : "ZIP file/directory collision.";
+                    throw new InvalidDataException(showCollisionPaths
+                        ? $"ZIP 경로가 겹칩니다. '{existing.Path}' / '{relative}'"
+                        : reason);
+                }
                 result = existing;
             }
             else

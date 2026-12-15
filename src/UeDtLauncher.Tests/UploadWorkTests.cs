@@ -79,7 +79,7 @@ public sealed class UploadWorkTests : IDisposable
             });
         Assert.True(changed);
         Assert.False(result.Success);
-        Assert.Equal("integrity-failed", result.FailureKind);
+        Assert.Equal("package-input-invalid", result.FailureKind);
         Assert.True(result.WorkPreserved);
         Assert.Equal(0, runner.Calls);
     }

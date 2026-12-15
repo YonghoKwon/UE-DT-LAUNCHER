@@ -1,1 +1,2 @@
 scripts/uedt-linux text eol=lf
+scripts/pack-launcher.cmd text eol=crlf

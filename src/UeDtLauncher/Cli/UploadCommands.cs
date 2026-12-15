@@ -51,7 +51,9 @@ public static partial class Program
             return check.Success ? 0 : 1;
         }
         var input = await ReleaseMetadataInput.ReadAsync(args);
-        var zip = ReleaseMetadataInput.RequireZip(Get(args, "--zip"));
+        var zip = Get(args, "--zip");
+        if (zip is null || !File.Exists(zip))
+            throw new PackageInputException(zip ?? "--zip", new CliArgumentException("--zip에 기존 ZIP 파일을 지정하세요."));
         var dryRun = Has(args, "--dry-run");
         var planWithoutDestination = dryRun && Get(args, "--project-profile") is not null &&
                                      serverProfilePath is null && serverOptions == new UploadProfile();
@@ -63,20 +65,18 @@ public static partial class Program
             try { ReleaseSidecar.Segment(uploadId); }
             catch (InvalidDataException) { throw new CliArgumentException("--upload-id의 식별자 형식을 확인하세요."); }
         }
+        var root = workRoot is null ? LauncherSlotPaths.Default("upload-work") : LauncherSlotPaths.Writable(workRoot);
         UploadResult result;
         try
         {
             result = await new ReleaseUploader(runner ?? new OpenSshProcessRunner()).ExecuteAsync(zip, input.Metadata,
-                profile, uploadId, workRoot is null ? LauncherSlotPaths.Default("upload-work") : LauncherSlotPaths.Writable(workRoot), dryRun,
-                progress: value => UploadPresentation.Progress(errors, value), keepWork: Has(args, "--keep-work"));
+                profile, uploadId, root, dryRun, progress: value => UploadPresentation.Progress(errors, value),
+                keepWork: Has(args, "--keep-work"));
         }
-        catch (ReleaseDocumentSizeException)
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException &&
+                                      error is not LauncherSlotWriteException)
         {
-            throw new CliArgumentException("release.json exceeds 1 MiB.");
-        }
-        catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
-        {
-            throw new CliArgumentException("--zip의 형식과 프로젝트 프로필에 지정한 ZIP 내부 경로를 확인하세요.");
+            throw new PackageInputException(zip, error, exitCode: 2);
         }
         var statusCommand = result.Success && !result.DryRun
             ? "upload status --upload-id " + HumanText.Safe(result.UploadId) + " --wait"

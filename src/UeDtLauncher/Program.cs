@@ -23,7 +23,7 @@ public static partial class Program
 
     private static readonly string[] KnownSubcommands =
     {
-        "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
+        "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "pack", "generate-manifest", "update-catalog", "release-metadata", "import-install",
         "list", "status", "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release",
         "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location", "installed-apps", "uninstall", "update-check", "log", "install-cli"
     };
@@ -397,7 +397,7 @@ public static partial class Program
             var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "run";
             if (Has(args, "--help") || Has(args, "-h"))
             {
-                if (!(OperatingSystem.IsLinux() || command is "list" or "status" or "install-location" or "installed-apps") ||
+                if (!(OperatingSystem.IsLinux() || command is "list" or "status" or "install-location" or "installed-apps" or "pack") ||
                     !PrintCommandHelp(command, Console.Out)) PrintHelp();
                 return 0;
             }
@@ -407,8 +407,11 @@ public static partial class Program
             {
                 "upload" => await UploadAsync(args.Skip(1).ToArray()),
                 "publish-package" => await PublishPackageAsync(args.Skip(1).ToArray()),
-                "prepare-package" => await PreparePackageAsync(args.Skip(1).ToArray()),
-                "release-metadata" => await GenerateSidecarAsync(args.Skip(1).ToArray()),
+                "prepare-package" => await PackageInputException.RunAsync(PackageInputPath(args, "--source"),
+                    () => PreparePackageAsync(args[1..])),
+                "pack" => await PackAsync(args[1..]),
+                "release-metadata" => await PackageInputException.RunAsync(PackageInputPath(args, "--zip"),
+                    () => GenerateSidecarAsync(args[1..])),
                 "import-install" => await ImportInstallAsync(args.Skip(1).ToArray()),
                 "run" => await RunLauncherAsync(args.Skip(1).ToArray()),
                 "operation" => await RunOperationAsync(args.Skip(1).ToArray()),
@@ -451,7 +454,7 @@ public static partial class Program
         {
             var supportId = CliErrors.Write(Console.Error, ex, Has(args, "--error-details"), multiline: OperatingSystem.IsLinux());
             CrashReporter.Report(ex, "cli-command:" + supportId);
-            return 1;
+            return ex is PackageInputException package ? package.ExitCode : 1;
         }
     }
 

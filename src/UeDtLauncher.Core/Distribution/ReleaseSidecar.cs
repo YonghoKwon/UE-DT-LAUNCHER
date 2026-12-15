@@ -108,11 +108,15 @@ public static class SidecarPackageValidator
     }
 
     public static async Task GenerateAsync(string zipPath, string output, ReleaseSidecar metadata,
-        CancellationToken token = default)
+        CancellationToken token = default) => await GenerateAsync(zipPath, output, metadata, token, null);
+
+    internal static async Task GenerateAsync(string zipPath, string output, ReleaseSidecar metadata,
+        CancellationToken token, IProgress<PackageWorkProgress>? progress)
     {
         metadata.PackageFile = Path.GetFileName(zipPath);
         metadata.PackageSize = new FileInfo(zipPath).Length;
-        metadata.PackageSha256 = await Hashing.Sha256FileAsync(zipPath, token);
+        metadata.PackageSha256 = progress is null ? await Hashing.Sha256FileAsync(zipPath, token)
+            : await Hashing.Sha256FileAsync(zipPath, metadata.PackageSize, progress, token);
         metadata.Validate();
         SerializeForGeneration(metadata);
         if (File.Exists(output)) throw new IOException("Sidecar already exists; choose a new output path.");

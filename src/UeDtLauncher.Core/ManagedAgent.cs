@@ -119,6 +119,8 @@ public sealed class ManagedAgentResponse
     public ManagedProjectStatus? ProjectStatus { get; set; }
     public ReleaseSelection? SelectedRelease { get; set; }
     public DistributionCatalog? Catalog { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CatalogAuthenticated { get; set; }
     public ManagedAssetChunk? AssetChunk { get; set; }
     public DoctorReport? DoctorReport { get; set; }
     public List<string> AgentCapabilities { get; set; } = [];

@@ -89,8 +89,9 @@ public sealed class UploadProjectProfileTests : IDisposable
         var before = Directory.GetFileSystemEntries(root).Order().ToArray();
         using var output = new StringWriter();
         using var errors = new StringWriter();
-        var error = await Assert.ThrowsAsync<CliArgumentException>(() =>
-            Program.UploadAsync([..args, ..Connection], output, errors, runner, work));
+        var upload = () => Program.UploadAsync([..args, ..Connection], output, errors, runner, work);
+        Exception error = scenario == "missing-zip" ? await Assert.ThrowsAsync<PackageInputException>(upload)
+            : await Assert.ThrowsAsync<CliArgumentException>(upload);
         Assert.Contains(expectedGuidance, error.Message);
         foreach (var marker in new[] { root, Notes, "invalidFieldMarker", "sensitive-value-marker", "private-path-marker", notes })
             Assert.DoesNotContain(marker, error.Message);
@@ -137,10 +138,11 @@ public sealed class UploadProjectProfileTests : IDisposable
         var runner = new RecordingRunner();
         var work = Path.Combine(root, "work");
         var before = Directory.GetFileSystemEntries(root).Order().ToArray();
-        var error = await Assert.ThrowsAsync<CliArgumentException>(() =>
-            Program.UploadAsync(args, TextWriter.Null, TextWriter.Null, runner, work));
+        var upload = () => Program.UploadAsync(args, TextWriter.Null, TextWriter.Null, runner, work);
+        Exception error = scenario == "missing-zip-member" ? await Assert.ThrowsAsync<PackageInputException>(upload)
+            : await Assert.ThrowsAsync<CliArgumentException>(upload);
         Assert.Contains(expectedGuidance, error.Message);
-        Assert.DoesNotContain(marker, error.ToString());
+        Assert.DoesNotContain(marker, error.Message);
         Assert.Equal(2, await Program.MainAsync(["upload", ..args]));
         Assert.Equal(0, runner.AvailabilityChecks);
         Assert.Empty(runner.Calls);
@@ -259,7 +261,7 @@ public sealed class UploadProjectProfileTests : IDisposable
         string[] args = ["--zip", zip, "--version", "1.0.0", "--project-profile", profile, "--notes-file", notes];
         var work = Path.Combine(root, "work");
         var runner = new RecordingRunner();
-        var error = await Assert.ThrowsAsync<CliArgumentException>(() =>
+        var error = await Assert.ThrowsAsync<PackageInputException>(() =>
             Program.UploadAsync([..args, ..Connection], TextWriter.Null, TextWriter.Null, runner, work));
         Assert.Contains("1 MiB", error.Message);
         var sidecar = Path.Combine(root, "release.json");
