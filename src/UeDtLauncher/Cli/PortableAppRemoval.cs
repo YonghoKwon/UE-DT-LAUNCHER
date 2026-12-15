@@ -40,7 +40,7 @@ internal sealed partial class PortableUninstall
 
     private UninstallFile ReadRemovalConfiguration()
     {
-        try { return LogFileCleanup.ReadUninstallFile(configuration, currentOwnerOnly: true); }
+        try { return LogFileCleanup.ReadUninstallFile(configuration); }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
         { throw new Refused("현재 Windows 계정의 보호된 등록 설정을 확인할 수 없습니다. 앱을 설치한 등록으로 다시 열어 주세요."); }
     }
@@ -133,11 +133,6 @@ internal sealed partial class PortableUninstall
 
             Dictionary<string, AppRemovalItem> items = new(Paths);
             var recordPaths = AppRecordPaths(app).ToHashSet(Paths);
-            if (app.Previous && !app.Simple)
-            {
-                recordPaths.Add(Path.Combine(app.Metadata, "backup-info.json"));
-                recordPaths.Add(Path.Combine(app.Metadata, BackupManager.InventoryDigestFileName));
-            }
             if (prior?.Records is { } retiring)
             {
                 _ = RequireAppStopped(app, app.Metadata, app.SwapJournal is null ? app.Metadata : Path.GetDirectoryName(app.SwapJournal)!,
@@ -155,15 +150,9 @@ internal sealed partial class PortableUninstall
             {
                 if (app.Simple && Directory.EnumerateFileSystemEntries(app.Metadata).Any(path => !recordPaths.Contains(path)))
                     throw new Refused("단순 폴더의 설치 기록에 예상하지 않은 파일이 있습니다.");
-                ReadApplication(app, ownsJournal: !app.Previous, projectRemoval: true);
+                ReadApplication(app, ownsJournal: !app.Previous, token, projectRemoval: true);
                 if (blocks.Count != 0) throw new Refused(blocks.First());
                 if (entries.TryGetValue(app.Path, out var kept)) throw new Refused(kept.Reason);
-                if (app.Previous && !app.Simple)
-                {
-                    _ = BackupManager.ReadReleaseBackupInfoAsync(app.Path, token).GetAwaiter().GetResult();
-                    foreach (var path in recordPaths.Where(path => !entries.ContainsKey(path)))
-                        FileEntry(path, "이전 버전의 설치 기록", order: 40, launcherFiles: false, appDataRoot: AppRemovalRoot(app, path));
-                }
                 var manifest = projectRemovalManifest ?? throw ChangedRemoval();
                 foreach (var entry in entries.Values)
                 {

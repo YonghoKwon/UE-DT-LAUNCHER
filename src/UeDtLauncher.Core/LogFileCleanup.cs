@@ -315,7 +315,7 @@ internal static partial class LogFileCleanup
         using var identity = user is null ? WindowsIdentity.GetCurrent() : null;
         var descriptor = WindowsPathLease.ReadOwnerAndAcl(handle);
         var current = user ?? identity!.User;
-        if (current is null || descriptor.Owner is null || !descriptor.Owner.Equals(current))
+        if (current is null || !WindowsPortableStorage.IsAppRemovalOwner(descriptor.Owner, current))
             throw new AppRemovalOwnerException();
         return descriptor;
     }
@@ -327,7 +327,7 @@ internal static partial class LogFileCleanup
         !acl.OfType<QualifiedAce>().Any(ace => !ace.IsInherited && ace.AceQualifier == AceQualifier.AccessDenied);
 
     internal sealed class AppRemovalOwnerException() : UnauthorizedAccessException(
-        "현재 Windows 사용자 소유의 앱 파일 또는 폴더만 삭제할 수 있습니다. 소유자를 확인해 주세요.");
+        "다른 Windows 계정이 소유한 앱 파일 또는 폴더입니다. 소유자를 확인해 주세요.");
 
     [SupportedOSPlatform("linux")]
     private sealed class LinuxDirectory : DirectoryBinding

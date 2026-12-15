@@ -3,11 +3,12 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace UeDtLauncher.Tests;
 
 [Collection(ProcessAndStorageCollection.Name)]
-public sealed class AppRemovalAclTests
+public sealed class AppRemovalAclTests(ITestOutputHelper output)
 {
     [Theory]
     [InlineData(false)]
@@ -35,6 +36,84 @@ public sealed class AppRemovalAclTests
         Assert.Equal(0, fixture.Execute(plan));
         Assert.False(File.Exists(payload));
         Assert.Equal("keep user data", File.ReadAllText(saved));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WindowsUninstallKeepsOnlyTheAppWithAMismatchedInventory(bool previous)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        string app, metadata, payload;
+        if (previous)
+        {
+            (app, metadata, payload) = await PlaceSharedInstallation(fixture, simple: false);
+            await RewriteRecords(fixture, metadata, simple: false, _ => { });
+        }
+        else
+        {
+            await fixture.Register();
+            payload = await fixture.AddApp();
+            app = Path.GetDirectoryName(payload)!;
+            metadata = fixture.Metadata;
+        }
+        var notes = Path.Combine(app, "notes.txt");
+        await File.WriteAllTextAsync(notes, "ordinary user file");
+        var manifestPath = Path.Combine(metadata, "installed-manifest.json");
+        var manifest = await JsonFiles.ReadAsync<LauncherManifest>(manifestPath);
+        manifest.Files.Add(new() { Path = "notes.txt", Sha256 = await Hashing.Sha256FileAsync(notes), Size = new FileInfo(notes).Length });
+        await JsonFiles.WriteAsync(manifestPath, manifest);
+
+        foreach (var scope in new[] { app, null })
+        {
+            var plan = Reader(fixture).ReadAppRemoval("fixture", scope, default);
+            Assert.Contains("일치하지 않", Assert.Single(plan.Targets, target => target.App.Path == app).Block);
+        }
+        Assert.Empty(fixture.Plan().Blocks);
+        var uninstall = fixture.Plan(apps: true);
+        Assert.Empty(uninstall.Blocks);
+        Assert.Contains(uninstall.Entries, entry => entry.Path == app && !entry.Remove && entry.Reason.Contains("일치하지 않"));
+        Assert.DoesNotContain(uninstall.Entries, entry => entry.Remove && SafePath.IsInside(app, entry.Path, SafePath.FileSystemComparison));
+        Assert.Equal(0, fixture.Execute(uninstall));
+        Assert.False(File.Exists(fixture.Executable));
+        Assert.True(File.Exists(payload));
+        Assert.Equal("ordinary user file", await File.ReadAllTextAsync(notes));
+        Assert.Equal(!previous, File.Exists(Path.Combine(fixture.Settings().InstallDir, "fixture", "prod", "stable", "1.0.0",
+            "windows-x64", Path.GetFileName(payload))));
+    }
+
+    [Fact]
+    public async Task PartialRemovalRecordFrom4553c493CanFinish()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var payload = await fixture.AddApp();
+        var app = Path.GetDirectoryName(payload)!;
+        var manifestPath = Path.Combine(fixture.Metadata, "installed-manifest.json");
+        var statePath = Path.Combine(fixture.Metadata, "install-state.json");
+        var recorded = new[] { statePath, manifestPath }.Select(path => LogFileCleanup.ReadUninstallFile(path)).Select(file => new
+        {
+            file.Path, file.Bytes, file.Identity, file.Sha256, file.VerifiedSlot, file.MountRoot, file.CurrentOwnerOnly, file.FileId
+        }).ToArray();
+        var notes = Path.Combine(app, "notes.txt");
+        await File.WriteAllTextAsync(notes, "leave me");
+        var marker = InstalledAppRemovalState.Marker(app, fixture.Metadata, null, false);
+        RuntimeStatePersistence.WriteSnapshot(marker, new
+        {
+            Path = app, Release = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", "1.0.0"),
+            DirectoryIdentity = PortableUninstallFiles.DirectoryIdentity(app), Records = recorded, Complete = false
+        });
+        // The previous launcher removed the payload and one metadata file before it stopped.
+        File.Delete(payload);
+        File.Delete(statePath);
+        var plan = Reader(fixture).ReadAppRemoval("fixture", app, default);
+        Assert.Null(Assert.Single(plan.Targets).Block);
+        Assert.False(Reader(fixture).ApplyAppRemoval(plan, includeData: false).Incomplete);
+        Assert.False(File.Exists(manifestPath));
+        Assert.True(InstalledAppRemovalState.Read(marker, app)?.Complete);
+        Assert.Equal("leave me", await File.ReadAllTextAsync(notes));
     }
 
     [Theory]
@@ -120,22 +199,127 @@ public sealed class AppRemovalAclTests
         Assert.Equal("outside app", File.ReadAllText(outside));
     }
 
-    [Fact]
-    public void ElevatedAdministratorsOwnerDoesNotStandInForTheUserSid()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdministratorsOwnedAppAndRegistrationAreAccepted(bool uninstallLauncher)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new PortableUninstallTests.Fixture();
-        var path = ModifiableParent(fixture.Path);
-        using var lease = new WindowsPathLease();
-        var handle = lease.PinDirectoryForOwnerCheck(path);
-        var actual = WindowsPathLease.ReadOwnerAndAcl(handle).Owner!;
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc", installPath: Path.Combine(ModifiableParent(fixture.Path), "simple-app"));
+        var payload = fixture.InstallSimpleApp(layout, "1.0.0");
         var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         using var current = WindowsIdentity.GetCurrent();
-        var expected = actual.Equals(administrators) ? current.User : administrators;
-        Assert.Throws<LogFileCleanup.AppRemovalOwnerException>(() =>
+        Assert.True(WindowsPortableStorage.IsAppRemovalOwner(current.User, current.User!));
+        Assert.True(WindowsPortableStorage.IsAppRemovalOwner(administrators, current.User!));
+        Assert.True(WindowsPortableStorage.IsAppRemovalOwner(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), current.User!));
+        Assert.True(WindowsPortableStorage.IsUninstallOwner(administrators, current.User!));
+        Assert.True(WindowsPortableStorage.IsUninstallOwner(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), current.User!));
+        Assert.False(WindowsPortableStorage.IsAppRemovalOwner(OtherAccount(), current.User!));
+
+        if (!TrySetOwner(layout.Root, directory: true, administrators)) return;
+        if (!TrySetOwner(payload, directory: false, administrators)) return;
+        if (!TrySetOwner(fixture.Configuration, directory: false, administrators)) return;
+
+        if (uninstallLauncher)
         {
-            if (OperatingSystem.IsWindows()) _ = LogFileCleanup.RequireAppOwner(handle, expected);
-        });
+            var plan = fixture.Plan(apps: true);
+            Assert.Empty(plan.Blocks);
+            Assert.Contains(plan.Entries, entry => entry.Path == payload && entry.Remove);
+            Assert.Equal(0, fixture.Execute(plan));
+        }
+        else
+        {
+            var plan = Reader(fixture).ReadAppRemoval("fixture", layout.Root, default);
+            Assert.Null(Assert.Single(plan.Targets).Block);
+            Assert.False(Reader(fixture).ApplyAppRemoval(plan, includeData: false).Incomplete);
+        }
+        Assert.False(File.Exists(payload));
+    }
+
+    [Fact]
+    public async Task AnAddedFileThatCannotBeDeletedDoesNotBlockSimpleAppRemoval()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc", installPath: Path.Combine(ModifiableParent(fixture.Path), "simple-app"));
+        var payload = fixture.InstallSimpleApp(layout, "1.0.0");
+        var log = Path.Combine(Directory.CreateDirectory(Path.Combine(layout.Root, "Saved")).FullName, "other-user.log");
+        await File.WriteAllTextAsync(log, "keep this file");
+        using var current = WindowsIdentity.GetCurrent();
+        var other = OtherAccount();
+        Assert.False(WindowsPortableStorage.IsAppRemovalOwner(other, current.User!));
+
+        var foreignOwner = TrySetOwner(log, directory: false, other);
+        var info = new FileInfo(log);
+        var originalAcl = info.GetAccessControl(AccessControlSections.Access);
+        if (!foreignOwner)
+        {
+            // An unprivileged test account cannot assign a foreign owner. Exercise the
+            // same per-file retention path with an unreadable file in that case.
+            var restricted = info.GetAccessControl(AccessControlSections.Access);
+            restricted.AddAccessRule(new FileSystemAccessRule(current.User!, FileSystemRights.ReadData, AccessControlType.Deny));
+            info.SetAccessControl(restricted);
+        }
+        try
+        {
+            var plan = Reader(fixture).ReadAppRemoval("fixture", layout.Root, default);
+            var target = Assert.Single(plan.Targets);
+            Assert.Null(target.Block);
+            var item = Assert.Single(target.Items, entry => entry.Path == log);
+            Assert.False(item.Selected(true));
+            if (foreignOwner) Assert.Contains("다른 Windows 계정", item.Reason);
+            var result = Reader(fixture).ApplyAppRemoval(plan, includeData: true);
+            Assert.False(result.Incomplete);
+            Assert.Contains(result.Remaining, entry => entry.Path == log);
+            Assert.False(File.Exists(payload));
+        }
+        finally
+        {
+            if (!foreignOwner)
+            {
+                var restored = info.GetAccessControl(AccessControlSections.Access);
+                restored.SetSecurityDescriptorBinaryForm(originalAcl.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
+                info.SetAccessControl(restored);
+            }
+        }
+        Assert.Equal("keep this file", await File.ReadAllTextAsync(log));
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static SecurityIdentifier OtherAccount() => new("S-1-5-21-100-200-300-1001");
+
+    [SupportedOSPlatform("windows")]
+    private bool TrySetOwner(string path, bool directory, SecurityIdentifier owner)
+    {
+        var item = directory ? (FileSystemInfo)new DirectoryInfo(path) : new FileInfo(path);
+        try
+        {
+            if (item is DirectoryInfo folder)
+            {
+                var acl = folder.GetAccessControl(AccessControlSections.Owner);
+                acl.SetOwner(owner);
+                folder.SetAccessControl(acl);
+                Assert.Equal(owner, folder.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)));
+            }
+            else
+            {
+                var file = (FileInfo)item;
+                var acl = file.GetAccessControl(AccessControlSections.Owner);
+                acl.SetOwner(owner);
+                file.SetAccessControl(acl);
+                Assert.Equal(owner, file.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)));
+            }
+            return true;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or InvalidOperationException or
+            System.ComponentModel.Win32Exception { NativeErrorCode: 1307 or 1314 })
+        {
+            output.WriteLine($"SetOwner unavailable for {owner.Value}: {error.GetType().Name}: {error.Message}");
+            return false;
+        }
     }
 
     [SupportedOSPlatform("windows")]

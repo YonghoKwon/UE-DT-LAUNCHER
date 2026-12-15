@@ -114,6 +114,14 @@ public class SignedDownloadTests
         var trust = await JsonFiles.ReadAsync<CatalogTrustState>(Path.Combine(temp.Path, "catalog-trust.json"));
         Assert.Equal(11, trust.HighestSequenceByCatalog[Config().CatalogUrl!]);
 
+        var beforeVerification = await File.ReadAllBytesAsync(Path.Combine(temp.Path, "catalog-trust.json"));
+        var newer = Encode(12);
+        using var verification = HttpReturning(newer.Json, newer.Signature);
+        Assert.Equal(12, (await CatalogResolver.DownloadCatalogAsync(Config(), verification, recordTrust: false)).Sequence);
+        Assert.Equal(beforeVerification, await File.ReadAllBytesAsync(Path.Combine(temp.Path, "catalog-trust.json")));
+        using var older = HttpReturning(firstCatalog.Json, firstCatalog.Signature);
+        await Assert.ThrowsAsync<InvalidDataException>(() => CatalogResolver.DownloadCatalogAsync(Config(), older, recordTrust: false));
+
         LauncherConfig Config() => new()
         {
             SchemaVersion = 2, RequireSignedManifests = true, CatalogPublicKeyPath = keyPath,
