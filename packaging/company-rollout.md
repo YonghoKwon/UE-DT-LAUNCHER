@@ -22,8 +22,7 @@
 그 폴더에서 Windows PowerShell을 열고 실행합니다.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout.ps1 `
-  -Guide .\UPDATE-GUIDE-{{VERSION}}.md
+powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GUIDE-{{VERSION}}.md
 ```
 
 같은 버전의 회사용 가이드가 이미 있거나, 새로 적은 값과 이전 저장값을 섞어 쓰면 확인을 요청합니다. 사용될 값을 확인하고 저장하려면 `y`를 입력합니다.
@@ -36,11 +35,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout
 
 ## 시작 버전과 바뀐 점
 
-| 지금 쓰는 버전 | 이번에 함께 바뀌는 점 |
+| 지금 쓰는 버전 | 적용 경로 |
 |---|---|
-| 1.2.0 | 1.2.1의 Windows 첫 설정 안내, 1.2.2의 3D 앱 위치·용량 조회와 런처 제거, 이번 버전의 아래 변경이 들어옵니다. |
-| 1.2.1 | 1.2.2의 3D 앱 위치·용량 조회와 런처 제거, 이번 버전의 아래 변경이 들어옵니다. |
-| 1.2.2 | 서버 파일을 한 곳에 올리고 서버·Linux의 짧은 명령을 사용합니다. Windows 최초 설치는 화면에서 완료합니다. |
+| 1.2.3 | 1장과 3장의 짧은 명령, 5장의 Windows 화면을 사용합니다. |
+| 1.2.0~1.2.2 | 1장과 3장의 [선택] 절차를 사용합니다. Windows는 5장을 사용합니다. |
 
 1.2.0 이상에서 {{VERSION}}으로 바로 올립니다. 1.2.0 미만이면 지원 버전까지 올리는 경로를 운영 담당자에게 확인하세요. 이미 {{VERSION}} 이상이면 업데이트 장을 건너뜁니다.
 
@@ -61,7 +59,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout
 
 ## 목차
 
-기존 장비는 **1 → 3 → 5장**입니다. 새 서버는 **2장**, 새 Linux는 **4장**, 새 Windows는 **6장**입니다. 7장은 주의사항, 8장은 새 3D 앱 등록, 9장은 짧은 명령 모음, 10장은 제거와 복구입니다. 장 안의 번호만 순서대로 실행합니다.
+기존 장비는 **1 → 3 → 5장**입니다. 새 서버는 **2장**, 새 Linux는 **4장**, 새 Windows는 **6장**입니다. 7장은 주의사항, 8장은 새 3D 앱 등록, 9장은 짧은 명령 모음, 10장은 제거와 복구입니다. 장 안의 번호만 순서대로 실행합니다. [부록](#package-fields)에 3D 앱 패키지 필드가 있습니다.
 정상 화면의 `...`에는 실제 경로 등이 들어갑니다. 출력이 다르면 멈추고 오류와 로그 경로를 전달하세요.
 
 <!-- contents:begin -->
@@ -71,8 +69,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout
 ## 1. 패키징 서버 업데이트
 
 > **🟦 패키징 서버** · 기존 서버와 런처 권장판 갱신
-
-Rocky 격리 시험에서 반영·확인 진행 표시의 경과 시간은 약 14~27초였습니다. 파일 전송 시간은 이 수치에 포함되지 않습니다.
 
 [장비 · 계정] 패키징 서버 · `demo-server-user`
 
@@ -84,28 +80,31 @@ Rocky 격리 시험에서 반영·확인 진행 표시의 경과 시간은 약 1
 
 정상 화면 · 6개 파일 전송 완료
 
-### 2/2 처음 한 번만 서버 준비와 반영
+### 2/2 서버와 런처 권장판 반영
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-다른 계정이면 `su - demo-server-user`로 바꿉니다. 아래 블록을 한 번에 붙여넣습니다.
-승인 화면이 나오면 현재 → 새 버전과 정리할 폴더를 확인한 뒤 진행하려면 `y`를 입력합니다. 키 백업 암호는 묻는 화면에서 입력합니다.
-중단되면 같은 블록으로 이어갑니다. 암호화한 키 백업은 승인된 별도 저장소에 보관합니다.
+`su - demo-server-user`로 바꾼 뒤 실행합니다. 현재판과 새 버전, 정리 계획을 확인한 뒤 `y`를 입력합니다. 키 백업 암호는 묻는 화면에서 입력합니다.
 
 ```bash
-{{SERVER_BOOT}}
+uedt-server update --code {{CODE}}
 ```
 
 정상 화면 · `✅ update 완료 · 로그 ...`
 
+암호화한 키 백업은 승인된 별도 저장소에 보관합니다. 중단되면 같은 명령을 다시 실행합니다. 명령이 PATH에 없으면 `~/bin/uedt-server`로 실행합니다.
+
 여기까지 하면 이 장은 끝입니다.
 
-### [선택] 다음 버전부터
+### [선택] 1.2.2 이하에서 짧은 서버 명령 준비와 반영
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-다음 가이드의 코드로 `uedt-server update --code <코드>` 한 줄을 실행합니다. 이번 코드는 `{{CODE}}`입니다.
-명령을 찾지 못하면 `~/bin/uedt-server`로 실행합니다. 승인 화면이 나오면 반영 계획을 확인하고 `y`로 승인합니다. 키 백업 암호는 묻는 화면에서 입력합니다.
+1/2에서 파일을 올린 뒤 `su - demo-server-user`로 바꿉니다. 짧은 명령이 설치되지 않은 서버에서는 아래 블록으로 2/2를 대신합니다. 화면에 나온 계획을 보고 `y`로 승인합니다. 키 백업 암호는 묻는 화면에서 입력합니다.
+
+```bash
+{{SERVER_BOOT}}
+```
 
 정상 화면 · `✅ update 완료 · 로그 ...`
 
@@ -186,9 +185,9 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
 완전히 새 서버에는 PC를 등록하기 전에 사용자에게 제공할 앱과 런처 권장판이 있어야 합니다.
-[8장](#8-3d-앱-패키지-올리기와-등록) 순서로 배포할 3D 앱을 등록합니다. 두 OS의 런처 ZIP과 각 `.release.json`도 같은 순서로 등록합니다. 런처 프로젝트 ID는 `ue-dt-launcher`입니다.
+[8장](#8-3d-앱-패키지-올리기와-등록) 순서로 배포할 3D 앱을 등록합니다. 런처는 위 파일 표의 OS별 업데이트 ZIP과 `.release.json`을 FTP inbox에 올립니다. `su - demo-server-user`에서 `uedt-server app add`로 각 쌍을 게시하고, 승인된 후보를 확인한 뒤 `uedt-server app promote --select`로 각 OS의 `ue-dt-launcher/prod/stable` 권장판을 지정합니다. `uedt-server app status`로 결과를 확인합니다.
 
-정상 화면 · `✅ app verify 완료 · 로그 ...`
+정상 화면 · `✅ app status 완료 · 로그 ...`
 
 #### 이 장에서 쓰는 명령
 
@@ -208,9 +207,23 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 [장비 · 계정] Linux PC Bash · `demo-linux-user`
 
-1장이 끝난 뒤 시작합니다. 다른 계정이면 `su - demo-linux-user`로 바꿉니다. 아래 줄을 함께 붙여넣으세요.
-한 계정에 여러 등록이 있어도 표에 적은 런처와 설정으로 반영합니다. 반영한 등록이 다음 실행의 기본 선택으로 저장될 수 있습니다.
-첫 실행에서 **런처 업데이트 준비됨 — 완전 종료 후 다시 열면 적용**이 나오면, 두 번째 실행에서 준비된 런처의 적용을 확인합니다.
+1장이 끝난 뒤 `su - demo-linux-user`로 바꿉니다. 등록이 여러 개면 먼저 `uedt-linux setup`에서 대상 등록을 확인합니다.
+
+```bash
+uedt-linux update
+```
+
+정상 화면 · `OK active={{VERSION}} doctor=ok log=...`
+
+**다른 런처 업데이트가 진행 중입니다**가 나오면 작업이 끝난 뒤 같은 명령을 실행합니다. 명령이 PATH에 없으면 `~/bin/uedt-linux update`를 씁니다.
+
+여기까지 하면 이 장은 끝입니다.
+
+### [선택] 1.2.2 이하에서 짧은 Linux 명령 준비와 반영
+
+[장비 · 계정] Linux PC Bash · `demo-linux-user`
+
+1장이 끝난 뒤 `su - demo-linux-user`로 바꿉니다. 짧은 명령이 없는 PC에서는 아래 블록으로 1/1을 대신합니다. 회사 값에 적은 등록을 사용합니다.
 
 ```bash
 (cd '/home/demo-linux-user/uedt-launcher' &&
@@ -221,13 +234,11 @@ c='/home/demo-linux-user/config/pc.json' &&
 
 정상 화면 · `OK active={{VERSION}} doctor=ok log=...`
 
-**다른 런처 업데이트가 진행 중입니다**가 나오면 진행 중인 작업이 끝난 뒤 같은 블록을 다시 실행합니다.
-
-여기까지 하면 이 장은 끝입니다.
-
 ### [선택] 권한 오류가 나왔을 때만
 
 [장비 · 계정] Linux PC Bash · `demo-linux-user`
+
+1.2.2 이하의 최초 반영용입니다. 이미 설치한 짧은 명령에서도 오류가 나오면 표시된 원인과 로그 경로를 전달합니다.
 
 **런처 업데이트 확인 실패 · 업데이트 폴더의 위치 또는 권한 문제**가 나오면 아래 선택 블록을 실행합니다.
 이때 마지막 줄이 `/bin/bash: line 2: /home/demo-linux-user/bin/uedt-linux: No such file or directory`일 수 있습니다. 같은 경고나 이 마지막 줄을 보면 이 블록을 실행합니다.
@@ -241,13 +252,7 @@ c='/home/demo-linux-user/config/pc.json' &&
 
 정상 화면 · `OK active={{VERSION}} doctor=ok log=...`
 
-### [선택] 다음 버전부터
 
-[장비 · 계정] Linux PC Bash · `demo-linux-user`
-
-등록이 하나면 `uedt-linux update`를 실행합니다. 명령을 찾지 못하면 `~/bin/uedt-linux update`를 씁니다. 등록이 여러 개면 `uedt-linux setup`으로 대상 등록을 확인하거나 위의 `--launcher`와 `--config` 두 옵션을 함께 지정합니다.
-
-정상 화면 · `OK active=... doctor=ok` (활성 슬롯을 확인하면 ` log=...`가 붙습니다.)
 
 #### 이 장에서 쓰는 명령
 
@@ -374,8 +379,8 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" \
 
 [장비 · 계정] Windows PC · 기존 런처를 사용한 계정
 
-1장이 끝나면 기존 런처를 엽니다. 알림 영역에서 **새 버전 확인**을 누릅니다. **런처 업데이트 준비됨**이 표시되면 **완전 종료**를 선택하고 같은 바로가기로 다시 엽니다.
-알림 영역의 **업데이트 확인**을 누릅니다. **런처 버전**과 **커밋**을 각각 `{{VERSION}}`, `{{COMMIT}}`과 대조합니다. 처음 설정 안내가 나오면 그 화면을 먼저 마칩니다. 오류가 나오면 지원 ID를 전달합니다.
+1장이 끝나면 기존 런처를 엽니다. 알림 영역에서 **새 버전 확인**을 누릅니다. **런처 업데이트 준비됨**이 표시되면 진행 중인 작업을 마친 뒤 알림 영역에서 **완전 종료**를 누르고 같은 바로가기로 다시 엽니다.
+알림 영역의 **업데이트 확인**을 누릅니다. **런처 버전**과 **커밋**을 각각 `{{VERSION}}`, `{{COMMIT}}`과 대조합니다. 처음 설정 안내가 나오면 그 화면을 먼저 마칩니다. 오류가 나오면 지원 ID를 기록하고 [7장 지원 절차](#7-주의사항)를 확인합니다.
 
 정상 화면 · **활성 슬롯 · 검증 통과 ({{VERSION}})** / **온라인 연결 · 성공**
 
@@ -414,7 +419,10 @@ if ((Get-FileHash -LiteralPath .\launcher-win-x64.zip -ErrorAction Stop -Algorit
 정상 화면 · `OK`. `다름`이면 멈추고 승인 ZIP을 다시 받습니다.
 
 ZIP을 오른쪽 클릭해 **모두 압축 풀기**를 선택합니다. 대상 칸에 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 넣습니다.
-승인된 D:·E:의 로컬 NTFS 사용자 폴더도 쓸 수 있습니다. 경로 오류가 나오면 화면의 경로와 지원 ID를 전달합니다.
+1.1.x가 남은 PC도 승인 ZIP을 현재 사용자의 **새 빈 폴더**에 풉니다. 기본 경로가 이미 쓰이면 `%LOCALAPPDATA%\UE-DT-Launcher\Windows-124`처럼 빈 폴더를 선택합니다. 기존 런처와 앱 파일을 보존하고 2/4부터 새 등록을 확인합니다.
+승인된 D:·E:의 로컬 NTFS 사용자 폴더도 쓸 수 있습니다. 예를 들어 `C:\Demo Launcher`에 다른 계정의 쓰기 권한이 있으면 업데이트 파일의 바꿔치기를 막기 위해 거부됩니다. 현재 사용자 전용 LocalAppData 폴더를 사용하거나 운영자에게 전용 폴더를 확인합니다. 경로 오류가 나오면 표시된 경로와 지원 ID를 전달합니다.
+
+런처 폴더에는 EXE와 업데이트 슬롯이 있습니다. 3D 앱은 프로젝트별 설치 위치에 따로 설치됩니다. 내려받기 전에 **짧은 설치 폴더 선택**이 나오면 추천 폴더와 남은 공간을 확인해 **이 폴더로 설치**를 누릅니다. **다른 폴더 고르기**로 로컬의 짧고 쓸 수 있는 빈 폴더를 지정할 수 있습니다. 같은 프로젝트와 트랙에서 다시 긴 경로가 발견되면 승인한 위치 아래 새 버전 폴더를 검사해 사용합니다. 기존 설치는 현재 위치에 남습니다.
 풀린 폴더에 프로필을 넣고 `UeDtLauncher.exe`를 실행합니다.
 
 정상 화면 · **등록 계속**
@@ -433,7 +441,7 @@ ZIP을 오른쪽 클릭해 **모두 압축 풀기**를 선택합니다. 대상 �
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-`su - demo-server-user`로 바꿉니다. 받은 요청을 서버의 `~/uedt-enroll`에 올립니다. **14 신규 PC 등록**에서 PC 이름·키 지문을 대조합니다. 확인한 IP/CIDR와 3D 앱 트랙을 입력하고 **1 다운로드·실행**을 선택합니다. 요약을 확인한 뒤 `y`를 입력하고 **신규 PC 등록 완료**를 본 뒤 `0`으로 나옵니다.
+`su - demo-server-user`로 바꿉니다. 받은 요청을 서버의 `~/uedt-enroll`에 올립니다. **14 신규 PC 등록**에서 PC 이름·키 지문을 대조합니다. 운영자가 PC 화면의 주소와 서버 관측 주소를 대조한 뒤 IP/CIDR과 3D 앱 트랙을 입력합니다. 단일 IPv4 `192.0.2.24`를 승인할 때는 `192.0.2.24/32`를 씁니다. NAT나 여러 어댑터로 주소가 다르면 서버가 허용할 주소를 담당자에게 확인합니다. 이어서 **1 다운로드·실행**을 선택합니다. 요약을 확인한 뒤 `y`를 입력하고 **신규 PC 등록 완료**를 본 뒤 `0`으로 나옵니다.
 
 ```bash
 ~/bin/uedt-server enroll
@@ -537,7 +545,7 @@ if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 
 - 서버와 Linux는 장에 적힌 계정을 사용합니다. 계정을 바꿀 때 `su - demo-server-user` 또는 `su - demo-linux-user`를 실행합니다.
 - 서버나 Linux PC에서 반영이 중단되면 같은 계정에서 같은 반영 명령을 다시 실행합니다. Windows에서는 [5장](#5-windows-런처-업데이트)의 업데이트 확인을 사용합니다. 확인이 끝날 때까지 기존 파일을 옮기지 마세요.
 - 서버 키 백업은 암호화 상태로 서버 밖 승인 저장소에 보관합니다.
-- 제거와 복구는 [10장](#10-제거와-복구)에만 있습니다. 일반 반영이 끝나면 해당 장의 끝 표시에서 멈춥니다.
+- 제거와 서버·앱 권장판 복구는 [10장](#10-제거와-복구)을 사용합니다. 일반 반영이 끝나면 해당 장의 끝 표시에서 멈춥니다.
 - 회사용 가이드와 저장된 회사 값은 사내 승인 경로에만 둡니다.
 
 정상 화면 · 실행할 장에서 지정한 정상 결과
@@ -554,10 +562,35 @@ if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 
 | `다른 작업에서 사용 중인 제거 대상입니다.` | 제거 대상의 사용이 끝나지 않았습니다. | 앱과 런처를 닫고 제거 계획부터 다시 확인합니다. |
 | `승인 대기 중입니다. 서버에서 승인한 뒤 'uedt-linux enroll-finish'를 다시 실행하세요.` | 서버 승인이 아직 반영되지 않았습니다. | 운영자에게 공개 요청 파일을 전달했는지 확인하고 승인 통보 뒤 등록을 마칩니다. |
 | `[failed] server-unavailable: 배포 서버에 연결할 수 없습니다.` | 등록 PC가 배포 서버에 연결하지 못했습니다. | 주소·네트워크·서버 서비스를 확인한 뒤 같은 등록에서 온라인 확인을 다시 실행합니다. |
-| `--output-dir must name a new folder under an existing directory.` | Windows에서 개발자 패키지의 출력 폴더가 이미 있거나 상위 폴더가 없습니다. | 8장의 개발자 명령에서 기존 폴더 아래 새 출력 폴더 이름을 지정합니다. |
 
 정상 화면 · 원인을 해결한 뒤 해당 장의 정상 결과를 확인합니다.
 
+### [선택] Windows 업데이트에 실패한 경우
+
+[장비 · 계정] Windows PC · 기존 런처를 사용한 계정
+
+**업데이트 확인** 또는 **설정 → 일반**에서 **업데이트 전으로 되돌리기**가 보이면 누릅니다. **다시 적용**이 표시되면 진행 중인 작업을 마치고 누릅니다. 런처가 다시 열리면 **업데이트 확인**에서 활성 버전과 온라인 상태를 확인합니다. 파일·서명 문제 또는 재시도 실패로 버튼이 보이지 않으면 표시된 이유와 지원 ID를 관리자에게 전달합니다.
+
+정상 화면 · **업데이트 되돌림 · 다시 적용 가능** / 다시 적용 후 **온라인 연결 · 성공**
+
+<!-- first-start-1.2.4:begin -->
+### [선택] 1.2.3에서 1.2.4 첫 시작에 실패한 경우
+
+[장비 · 계정] Windows PC · 기존 런처를 사용한 계정
+
+1.2.4를 받은 뒤 처음 시작에 실패해 1.2.3으로 열리는 경우에만 사용합니다. 알림 영역에서 **완전 종료**를 누릅니다. 기존 기본 EXE가 있는 폴더에서 Windows PowerShell 5.1을 열고 세 줄을 붙여넣습니다.
+
+```powershell
+$h='@GENERAL_EXE_SHA256@';$a='launcher-update'
+$s=@(ls .\launcher-versions -Dir -Filter '1.2.4-*' -EA 0);$p="$($s[0].FullName)\UeDtLauncher.exe"
+if($s.Count-eq 1-and(Get-FileHash -L $p -EA:0).Hash-eq$h){&$p --powershell $a undo|oh}else{'관리자 문의'}
+```
+
+정상 화면 · `1.2.4 시작 실패 해제 완료`와 백업 이름
+
+기존 등록 바로가기를 엽니다. 준비 안내 뒤 **완전 종료**하고 같은 바로가기를 다시 열어 **업데이트 확인**에서 활성 버전 1.2.4와 온라인 연결을 확인합니다. `관리자 문의`가 나오면 운영자에게 승인 파일과 다운로드 완료 여부 확인을 요청합니다. 상태만 보려면 마지막 줄의 `undo`를 `status`로 바꿉니다.
+
+<!-- first-start-1.2.4:end -->
 ### [선택] 로그와 Windows 지원 확인
 
 [장비 · 계정] 문제가 생긴 장비에서 런처를 쓰던 계정
@@ -573,7 +606,7 @@ Windows에서 **업데이트 확인**의 버전·활성 슬롯·온라인 상태
 
 Windows 알림 영역의 **로그 파일 정리**는 목록과 용량을 확인한 뒤 **로그 파일 삭제**로 진행합니다. 서버와 Linux의 정리 방법은 [9장](#9-짧은-명령-모음)을 사용합니다.
 서버는 `~/uedt-update-logs`와 결과에 나온 로그 경로를 확인합니다. Linux·Windows는 확인 화면과 명령 결과의 로그 경로를 사용합니다. Windows portable 런처의 충돌 로그는 기본 실행 파일 옆 `logs`에 있습니다. 실행 파일과 `launcher-base-approval.json`은 직접 교체하지 마세요.
-Windows에서 **설정 → 일반 → 설치된 3D 앱**을 열면 버전·위치·용량을 볼 수 있습니다. **폴더 열기**로 경로를 확인합니다. 런처 자동 적용은 **설정 → 일반 → 런처 업데이트 자동 적용**에서 관리하며 기본값은 꺼짐입니다.
+Windows **내 프로그램**에서 프로젝트별 총 용량과 설치 위치를 확인합니다. **프로젝트 상세**에서는 이전 버전 보관 용량도 확인하고 **폴더 열기**로 위치를 엽니다. **설치 용량 계산 중**이면 기다리고 **설치 정보 읽기 실패**가 계속되면 **상태 확인** 후 지원 정보를 전달합니다. 런처 자동 적용은 **설정 → 일반 → 런처 업데이트 자동 적용**에서 관리하며 기본값은 꺼짐입니다.
 
 여기까지 하면 이 장은 끝입니다.
 
@@ -583,94 +616,113 @@ Windows에서 **설정 → 일반 → 설치된 3D 앱**을 열면 버전·위�
 
 [장비 · 계정] 패키징 서버 · `demo-server-user`
 
-### [선택] 개발자 PC에서 반입 파일 만들기
+### 1/7 패키지 만들기
 
-[장비 · 계정] Windows 또는 Linux 개발 PC · Developer 런처를 쓰는 개발자
+[장비 · 계정] Windows 개발 PC · UE 패키지를 만든 계정
 
-승인된 `project.json`과 UE 패키징을 마친 폴더 또는 ZIP을 준비합니다. 아래 예시에서 앱 경로와 버전을 실제 값으로 바꾸고 해당 OS의 블록 하나만 실행합니다. `ftp-ready`는 아직 없는 출력 폴더여야 합니다. 큰 ZIP은 검사하거나 만드는 동안 몇 분 동안 화면 출력이 조용할 수 있습니다.
+승인된 portable ZIP을 푼 폴더에서 UE ZIP이나 결과 폴더 하나를 **패키지 만들기.cmd**에 끌어다 놓습니다. 프로젝트 번호와 버전을 입력합니다. 신규 프로젝트는 **새 프로젝트**를 골라 영문·숫자·하이픈으로 된 ID와 표시 이름을 입력합니다. 등록 목록을 읽을 수 없는 PC는 직접 입력합니다. 요약에서 Shipping의 `prod/stable` 또는 Development의 `dev/beta`를 확인하고 **파일 2개 만들기 · Enter로 확인**에서 Enter를 누릅니다.
 
-```powershell
-$source = '.\DemoCity\Windows'
-.\UeDtLauncher.Developer.exe prepare-package --project-profile .\project.json `
-  --source $source --version 2.4.0 --output-dir .\ftp-ready | Out-Host
-```
+정상 화면 · **FTP로 올릴 파일 2개**와 SHA-256의 앞뒤 8자리
 
-정상 화면 · `전송 완료 후 운영자가 실행할 명령: ...`
+### 2/7 결과 파일 두 개 확인
 
-```bash
-./UeDtLauncher.Developer prepare-package --project-profile ./project.json \
-  --source ./DemoCity/Linux --version 2.4.0 --output-dir ./ftp-ready
-```
+[장비 · 계정] Windows 개발 PC · UE 패키지를 만든 계정
 
-정상 화면 · `전송 완료 후 운영자가 실행할 명령: ...`
+UE ZIP이나 폴더 옆의 새 결과 폴더를 엽니다. 예시 파일명은 `demo-city-2.4.0-windows-x64.zip`과 `demo-city-2.4.0-windows-x64.release.json`입니다. ZIP의 이름·크기·SHA-256이 JSON의 `packageFile`, `packageSize`, `packageSha256`과 일치하는지 확인하고 독립 사본을 보관합니다.
 
-`ftp-ready`에 생긴 **`package.zip`과 외부 `release.json`**을 사용합니다. SHA-256은 `release.json`의 `packageSha256`에서 봅니다. 두 파일을 원래 이름으로 바이너리 전송합니다. 완료 폴더의 예는 `/dt/store/ftp-inbox/upload-demo-city-2.4.0-prod-stable-linux-x64`입니다. 실제 전송 위치는 화면의 **FTP로 package.zip과 release.json을 옮길 위치**에서 확인합니다. 다음 절부터 운영 절차를 진행합니다.
-마지막 줄에 `uedt-intake.sh`가 표시되어도 접수는 아래 2/5의 `uedt-server app intake`로 진행합니다. 완료 폴더와 두 파일은 운영 계정 소유이고 다른 계정에 쓰기 권한이 없어야 합니다.
+정상 화면 · 같은 이름으로 시작하는 ZIP과 .release.json 한 쌍
 
-### 1/5 파일 올리고 준비
+### 3/7 FTP로 전송
 
-[장비 · 계정] 패키징 서버 FTP와 Bash · `demo-server-user`
+[장비 · 계정] FTP에서 패키징 서버 · `demo-server-user`
 
-`/dt/store/ftp-inbox` 아래 앱 전용 완료 폴더에 `package.zip`과 `release.json`을 올립니다. `su - demo-server-user`로 바꾼 뒤 아래 두 명령 중 하나만 실행합니다. 프로젝트 ID, 앱 버전, 플랫폼과 FTP 완료 폴더 이름을 입력합니다.
+서버 운영자가 알려 준 `ftp-inbox` 바로 아래에 두 파일을 바이너리 모드로 직접 올립니다. 전송이 끝나면 두 파일의 이름과 크기를 확인합니다.
 
-운영용 Shipping 빌드의 기본 환경과 채널은 `prod/stable`입니다.
+정상 화면 · 두 파일의 FTP 전송 완료
 
-```bash
-~/bin/uedt-server app start
-```
-
-정상 화면 · `✅ app start 완료 · 로그 ...`
-
-Development 빌드는 `~/bin/uedt-server app start --env dev --channel beta`로 시작합니다. 명령의 환경·채널은 `release.json`의 값과 같아야 접수됩니다. `dev/beta`에 등록하거나 권장판으로 지정해도 `prod/stable`에 자동 배포되지 않습니다.
-
-### 2/5 접수
+### 4/7 서버에서 게시
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-폴더와 승인된 ZIP의 SHA-256을 대조하고 `접수 <완료 폴더 이름> <ZIP SHA-256 64자리>`를 입력합니다. 형식 예시는 `접수 upload-demo-city-2.4.0-prod-stable-linux-x64 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`입니다. 마지막 값은 실제 `packageSha256`을 넣습니다.
-접수에 성공하면 FTP 완료 폴더의 원본이 지워질 수 있습니다. 실행하기 전에 개발 PC에 ZIP과 `release.json` 사본이 있는지 확인합니다.
+`su - demo-server-user`로 들어갑니다. 전송한 패키지 번호를 고르고 프로젝트·트랙·플랫폼·버전과 SHA-256의 앞뒤 8자리를 대조한 뒤 `y`를 입력합니다. 서버는 ZIP 전체 해시를 대조하고 게시 결과를 확인한 뒤 일치하는 FTP 원본을 정리합니다. 보존된 원본이 있으면 로그를 확인합니다.
 
 ```bash
-~/bin/uedt-server app intake
+uedt-server app add
 ```
 
-정상 화면 · `✅ app intake 완료 · 로그 ...`
+정상 화면 · **게시 확인**과 `✅ app add 완료 · 로그 ...`
 
-### 3/5 승인
+신규 프로젝트가 표시되면 게시 뒤 승인된 검증 PC를 선택합니다. PC와 `프로젝트:환경:채널`을 대조해 다운로드·실행을 허용합니다. 등록된 PC에 나중에 권한을 주려면 이 장 끝의 트랙 권한 추가 절차를 씁니다. 새 PC는 4장 또는 6장에서 해당 트랙으로 승인합니다.
+
+### 5/7 검증 PC에서 설치하고 실행
+
+[장비 · 계정] 대상 OS의 검증 PC · 해당 트랙으로 등록한 개발자 계정
+
+Windows Developer 런처에서 프로젝트·환경·채널을 고릅니다. **특정 버전**에서 방금 게시한 버전을 선택하고 버전이 표시된 **업데이트**와 **실행**을 사용합니다. 짧은 설치 폴더를 요구하면 6장의 위치 안내를 확인합니다. Linux PC는 이 장 끝의 Linux 검증 절차를 사용합니다. 실행한 릴리스 ID와 앱의 시작·대표 동작·정상 종료 결과를 운영자에게 전달합니다.
+
+정상 화면 · **선택한 배포**의 버전이 게시 버전과 같고 앱이 시작됨
+
+### 6/7 권장판 지정
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-2/5 접수 결과의 작업 ID를 기록합니다. 아래 명령이 표시하는 **접수 작업 ID**와 일치하면 같은 ID를 그대로 입력합니다.
+`su - demo-server-user`로 들어갑니다. 플랫폼은 Linux `l` 또는 Windows `w`, 트랙과 버전은 화면의 번호로 선택합니다. PC에서 확인한 릴리스와 화면의 **변경할 권장판**을 대조한 뒤 `y`를 입력합니다.
 
 ```bash
-~/bin/uedt-server app approve
+uedt-server app promote --select
 ```
 
-정상 화면 · `✅ app approve 완료 · 로그 ...`
+정상 화면 · **권장판**과 `✅ app promote 완료 · 로그 ...`
 
-### 4/5 권장판 지정
+### 7/7 권장판 확인
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-승인 다음에 Developer 런처에서 프로젝트와 **대상 버전**을 선택해 설치·실행을 확인합니다. 현재 권장판을 기록하고 프로젝트, OS, 앱 버전을 다시 확인한 뒤 화면에 표시된 `승격 <릴리스ID>`를 입력합니다.
+`su - demo-server-user`로 들어갑니다. 트랙별 **권장** 및 **최근 게시**에 나온 릴리스 ID를 확인합니다. `dev/beta`와 `prod/stable`은 각각 권장판을 가집니다.
 
 ```bash
-~/bin/uedt-server app promote
+uedt-server app status
 ```
 
-정상 화면 · `✅ app promote 완료 · 로그 ...`
-
-### 5/5 확인
-
-[장비 · 계정] 패키징 서버 Bash · `demo-server-user`
-
-```bash
-~/bin/uedt-server app verify
-```
-
-정상 화면 · `✅ app verify 완료 · 로그 ...`
+정상 화면 · 확인한 릴리스 ID가 해당 트랙의 **권장**에 표시되고 `✅ app status 완료 · 로그 ...`
 
 여기까지 하면 이 장은 끝입니다.
+
+### [선택] PowerShell에서 패키지 만들기
+
+[장비 · 계정] Windows 개발 PC PowerShell 5.1 · UE 패키지를 만든 계정
+
+승인된 EXE 폴더에서 경로를 실제 UE ZIP 또는 폴더로 바꿔 실행합니다. 1/7과 같은 입력을 사용하고 2/7로 이어갑니다.
+
+```powershell
+.\UeDtLauncher.exe pack 'D:\Builds\Demo Windows.zip' | Out-Host
+```
+
+정상 화면 · **FTP로 올릴 파일 2개**와 SHA-256의 앞뒤 8자리
+
+### [선택] Linux PC에서 특정 버전 검증
+
+[장비 · 계정] Linux 검증 PC Bash · `demo-linux-user`
+
+`su - demo-linux-user`로 들어갑니다. 해당 트랙의 검증용 등록에서 `versionPolicy`가 `exact`이고 `requestedVersion`이 방금 게시한 버전인지 확인합니다. 등록이 여러 개면 `uedt-linux setup`에서 이 등록을 선택합니다.
+
+```bash
+uedt-linux run
+```
+
+정상 화면 · `OK ... 프로그램 시작 확인을 마쳤습니다. log=...`와 실제 앱 시작
+
+### [선택] 등록된 PC에 트랙 권한 추가
+
+[장비 · 계정] 패키징 서버 Bash · `demo-server-user`
+
+`su - demo-server-user`로 들어갑니다. 예시의 트랙을 승인된 값으로 바꾸고 기존 PC를 선택합니다. 대상과 권한을 확인한 뒤 `y`를 입력합니다. PC에서 목록을 다시 열어 표시를 확인합니다.
+
+```bash
+uedt-server app grants --track demo-city:prod:stable
+```
+
+정상 화면 · **PC 트랙 권한 추가 완료**와 `✅ app grants 완료 · 로그 ...`
 
 #### 이 장에서 쓰는 명령
 
@@ -734,14 +786,6 @@ Development 빌드는 `~/bin/uedt-server app start --env dev --channel beta`로 
 | `help` | 사용할 명령을 조회합니다. | `uedt-server help` | `명령별 설명: uedt-server help <명령>` |
 | `rollback` | 서버를 직전판으로 복구합니다. OS별 런처 권장판은 복구 계획에 따라 변경하거나 유지합니다. | [10장](#10-제거와-복구) | `✅ rollback 완료 · 로그 ...` |
 
-`--code`에는 승인된 서버 번들의 16자리 또는 64자리 확인 값을 넣습니다.
-`--version`은 확인 또는 복구할 반영 기록의 버전입니다. 생략하면 명령이 기록에서 대상을 찾습니다.
-`init`의 단계는 `extract`(기본), `apply`, `verify`입니다. `app`의 단계는 `start`, `intake`, `approve`,
-`promote`, `verify`, `status`, `rollback`입니다. 앱 복구는 [10장](#10-제거와-복구)에 있습니다.
-`--keep`은 로그 종류별 보관 개수이며 기본은 20개입니다. 복구 기록, 감사와 키 백업은 보존합니다.
-서비스·nginx·디스크 자체를 확인해야 하면 각각 `systemctl --user status ue-dt-distribution.service`,
-`nginx -t`(nginx 관리자), `df -h /dt`를 사용합니다.
-
 정상 화면 · 각 명령의 마지막 출력은 표에서 확인합니다.
 
 ### [선택] Linux 런처 명령
@@ -767,6 +811,18 @@ Development 빌드는 `~/bin/uedt-server app start --env dev --channel beta`로 
 짧은 명령을 다시 설치하려면 현재 버전의 승인된 런처에서 `UeDtLauncher install-cli --launcher <기본 런처> --config <설정>`을 실행합니다. 실행할 때와 같은 일반 계정에서 설치합니다.
 
 정상 화면 · 각 명령의 마지막 출력은 표에서 확인합니다.
+
+### [선택] 이전 배포 명령 호환
+
+[장비 · 계정] 패키징 서버 Bash · `demo-server-user` / Windows 개발 PC · UE 패키지를 만든 계정
+
+| 호환 명령 | 이전 자동화에서 사용 |
+|---|---|
+| `prepare-package` | 프로필과 옵션으로 `package.zip` 및 `release.json`을 준비합니다. |
+| `app start` → `app intake` → `app approve` | 완료 폴더와 기존 세션의 확인 문구로 접수하고 게시합니다. `app intake` 승인 전에 독립 사본을 보관합니다. |
+| `app promote` · `app rollback` · `app status`의 `--session` | 기존 세션을 지정합니다. `app verify`는 그 세션의 게시 상태를 확인합니다. |
+
+정상 화면 · 이전 작업의 결과는 아래 명령별 옵션 표에서 확인합니다.
 
 ### [선택] 명령별 옵션
 
@@ -833,10 +889,10 @@ c='/home/demo-linux-user/config/pc.json'
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-8장 등록 기록의 앱과 복구 대상을 대조하고 화면에 표시된 `복구 <릴리스ID>`를 입력합니다.
+`su - demo-server-user`로 들어갑니다. 플랫폼은 Linux `l` 또는 Windows `w`를 입력합니다. 8장 등록 기록과 현재·대상 권장판을 대조해 번호를 고르고 `y`로 승인합니다.
 
 ```bash
-~/bin/uedt-server app rollback
+uedt-server app rollback --select
 ```
 
 정상 화면 · `✅ app rollback 완료 · 로그 ...`
@@ -844,6 +900,22 @@ c='/home/demo-linux-user/config/pc.json'
 여기까지 하면 이 장은 끝입니다.
 
 [저장소 README](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{{COMMIT}}/README.md)에서 운영·개발 문서로 이동합니다.
+
+<a id="package-fields"></a>
+
+## 부록 · 3D 앱 패키지 정보
+
+| 필드 | 의미 |
+|---|---|
+| `schemaVersion` | `.release.json`과 선택형 `project.json` 각각의 파일 형식 번호입니다. 두 파일의 현재 형식 번호는 `1`입니다. |
+| `projectId` | 서버가 프로젝트를 찾는 고정 ID입니다. 예시는 `demo-city`입니다. |
+| `displayName` | 사용자 화면에 보이는 프로젝트 이름입니다. |
+| `environment` (환경) | 배포 환경입니다. 예시는 운영 `prod`와 개발 `dev`입니다. |
+| `channel` (채널) | 환경 안의 배포 트랙을 구분합니다. 예시는 `stable`과 `beta`입니다. |
+
+`pack`은 로컬 반입 파일 두 개를 만듭니다. `app add`는 FTP 파일을 검증·게시하고 `app grants`는 선택한 등록 PC에 트랙을 허용합니다. `app promote --select`와 `app rollback --select`는 권장판을 바꾸고 `app status`는 적용 상태를 조회합니다.
+
+[목차로](#목차)
 
 <!-- assets:begin -->
 | 파일 | 바이트 | SHA-256 |

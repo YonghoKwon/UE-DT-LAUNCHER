@@ -1518,7 +1518,7 @@ def short_guide_tests(base):
     fixture(root, "1.2.3", short_update=True)
     records = guide.inventory(root, "1.2.3", COMMIT)
     command = [sys.executable, "-B", str(guide.REPO / "tools/render-company-rollout.py"),
-               str(root), "1.2.3", COMMIT, "--tag", "v1.2.3", "--public-output", str(root)]
+               str(root), "1.2.3", COMMIT, "--tag", "fixture-short-guide-123", "--public-output", str(root)]
     subprocess.run(command, check=True)
     public_path = root / guide.guide_name("1.2.3")
     public = public_path.read_text(encoding="utf-8")
@@ -1664,7 +1664,8 @@ def short_guide_tests(base):
     example = base / "documented-site-values.json"
     example.write_text(document_json, encoding="utf-8")
     documented_values = short.read_saved_values(example, guide.unique_object)
-    documented_company = short.render(guide.REPO, "1.2.3", "v1.2.3", COMMIT, records, documented_values, details)
+    documented_company = short.render(guide.REPO, "1.2.3", "fixture-short-guide-123", COMMIT,
+                                      records, documented_values, details)
     guide.check_guide(documented_company, records, details)
     assert "회사 내부용, 외부에 올리지 마세요" in documented_company
     assert "su - " + documented_values["서버 계정"] in documented_company
@@ -1914,7 +1915,78 @@ def check_windows_converter(base, public, values, expected):
     print("PASS: Windows PowerShell 5.1 converter, version/name rejection, long paths, reuse and save failure")
 
 
+def guide_124_tests(base):
+    short = guide.short_rollout_guide
+    version = "1.2.4"
+    tag = "fixture-short-guide-124"
+    root = base / "guide-124-assets"
+    root.mkdir()
+    fixture(root, version, short_update=True)
+    records = guide.inventory(root, version, COMMIT)
+    command = [sys.executable, "-B", guide.__file__, str(root), version, COMMIT,
+               "--tag", tag, "--public-output", str(root)]
+    subprocess.run(command, check=True)
+    public = (root / guide.guide_name(version)).read_text(encoding="utf-8")
+    sha = hashlib.sha256(b"synthetic exe").hexdigest()
+    assert f"$h='{sha}'" in public and short.GENERAL_EXE_TOKEN not in public
+    assert guide.general_update_exe_sha256(root, version, records) == sha
+    assert sha not in {digest for _, digest in records.values()}
+    details = {}
+    guide.server_tool_hashes(root / guide.SERVER, short=True, help_details=details)
+    details["uedt-linux"] = short.check_cli_help("uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(),
+                                                "cmd_help")
+    for invalid in (None, "x" * 64, sha[:63]):
+        try:
+            short.render(guide.REPO, version, tag, COMMIT, records, help_details=details,
+                         general_exe_sha256=invalid)
+        except ValueError as error:
+            assert "승인 General EXE SHA-256" in str(error)
+        else:
+            raise AssertionError("Invalid General EXE hash was accepted.")
+    chapters = {number: chapter for number, chapter in
+                re.findall(r'^<a id="chapter-(\d+)"></a>\n(.*?)(?=^<a id="chapter-|\Z)', public, re.M | re.S)}
+    app_steps = [label for label, _ in short.split_steps(chapters["8"]) if re.match(r"\d+/7 ", label)]
+    assert app_steps == ["1/7 패키지 만들기", "2/7 결과 파일 두 개 확인", "3/7 FTP로 전송",
+                         "4/7 서버에서 게시", "5/7 검증 PC에서 설치하고 실행",
+                         "6/7 권장판 지정", "7/7 권장판 확인"]
+    recovery, = [block[3] for block in short.FENCE.finditer(chapters["7"]) if "launcher-update" in block[3]]
+    assert [len(line) for line in recovery.splitlines()] == [90, 97, 100]
+    mutations = (
+        (sha, short.GENERAL_EXE_TOKEN, "자리표시"),
+        ("uedt-server update --code ", "uedt-server check --code ", "1장 기본 서버 업데이트 한 줄"),
+        ("uedt-linux update\n```", "uedt-linux status\n```", "3장 기본 Linux 업데이트 한 줄"),
+        ("uedt-server app add\n```", "uedt-server app intake\n```", "8장 게시·승격·확인 명령 순서"),
+        ("uedt-server app promote --select\n```", "uedt-server app add\n```", "8장 게시·승격·확인 명령 순서"),
+    )
+    for old, new, message in mutations:
+        assert old in public
+        try:
+            guide.check_guide(public.replace(old, new, 1), records)
+        except ValueError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError(f"Invalid 1.2.4 guide passed: {old}")
+    zip_path = root / "ue-dt-launcher-1.2.4-windows-x64.zip"
+    with zipfile.ZipFile(zip_path, "w") as package:
+        package.writestr("UeDtLauncher.Developer.exe", b"synthetic developer exe")
+    try:
+        guide.general_update_exe_sha256(root, version, records)
+    except ValueError as error:
+        assert "ZIP SHA-256" in str(error)
+    else:
+        raise AssertionError("A modified approved Windows ZIP was accepted.")
+    records[zip_path.name] = (zip_path.stat().st_size, checksums.digest(zip_path))
+    try:
+        guide.general_update_exe_sha256(root, version, records)
+    except ValueError as error:
+        assert "General EXE" in str(error)
+    else:
+        raise AssertionError("A Developer-only Windows ZIP was accepted.")
+    print("PASS: 1.2.4 default commands, FTP app workflow, approved General EXE hash and rejected mutations")
+
+
 if __name__ == "__main__":
     main()
     with tempfile.TemporaryDirectory() as temporary:
         short_guide_tests(Path(temporary))
+        guide_124_tests(Path(temporary))

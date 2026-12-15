@@ -8,11 +8,10 @@ Windows 개발자 PC에서 `Get-Location`과 `Get-Item -LiteralPath <경로>`, L
 
 ## 기본 배포 순서
 
-1. [패키지 준비](#패키지-준비)에서 ZIP과 `release.json`을 만들고 SHA-256을 대조합니다.
-2. [기본 FTP 반입과 게시](#기본-ftp-반입과-게시)에서 두 파일을 완료 폴더에 올리고 폴더 이름을 운영자에게 전달합니다.
-3. [접수와 게시 확인](#접수와-게시-확인)에서 운영자가 알려 준 작업 ID와 게시 버전을 확인합니다.
-4. [정확한 버전 검증](#정확한-버전-검증)에서 지정된 개발 트랙과 버전으로 설치·실행하고 결과를 전달합니다.
-5. [검증 후 승격](#검증-후-승격)에서 운영자가 권장판을 지정하면 대상 PC에서 확인합니다.
+1. [패키지 준비](#패키지-준비)에서 이름이 같은 ZIP과 `.release.json`을 만듭니다.
+2. [기본 FTP 반입과 게시](#기본-ftp-반입과-게시)에서 두 파일을 FTP로 올립니다. 운영자가 `uedt-server app add`로 게시합니다.
+3. [정확한 버전 검증](#정확한-버전-검증)에서 게시한 버전으로 설치·실행합니다.
+4. [검증 후 승격](#검증-후-승격)에서 운영자가 권장판을 지정하고 `app status`로 확인합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="../diagrams/deploy-phone-dark.png">
@@ -23,71 +22,33 @@ Windows 개발자 PC에서 `Get-Location`과 `Get-Item -LiteralPath <경로>`, L
 
 ## 패키지 준비
 
-**배포 개발자 / UE 빌드 PC**에서 완성 패키지 폴더 또는 ZIP, 버전 번호와 프로젝트 프로필을 준비합니다. `project.json` 최소 예시는 다음과 같습니다. 실제 등록 프로젝트와 같은 ID를 사용하세요.
-
-```json
-{"schemaVersion":1,"projectId":"demo","displayName":"DT Simulator"}
-```
-
-**Windows PowerShell**
+**배포 개발자 / Windows 개발 PC**에서 승인된 1.2.4 portable ZIP을 풉니다. UE 패키징 ZIP 또는 폴더를 **패키지 만들기.cmd**에 끌어다 놓습니다. PowerShell 5.1에서는 새 ZIP에서 푼 EXE 폴더에서 실행합니다.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$source = 'D:\builds\Demo Windows.zip'
-$version = '1.2.3'
-# 현재 폴더와 입력 위치 확인
-Get-Location
-Get-Item -LiteralPath $source, .\project.json
-.\UeDtLauncher.exe prepare-package --project-profile .\project.json --source $source --version $version --dry-run | Out-Host
-.\UeDtLauncher.exe prepare-package --project-profile .\project.json --source $source --version $version | Out-Host
+.\UeDtLauncher.exe pack 'D:\Builds\Demo Windows.zip' | Out-Host
 ```
 
-**Linux 개발 PC 터미널**
+**배포 개발자 / Linux 개발 PC**의 승인된 1.2.4 CLI에서도 입력 ZIP 또는 폴더를 지정할 수 있습니다.
 
 ```bash
-# 이 PC에 맞게 바꿀 값
-source='./Demo Linux.zip'
-version=1.2.3
-# 현재 폴더와 입력 위치 확인
-pwd
-ls -ld -- "$source" ./project.json
-./UeDtLauncher prepare-package --project-profile ./project.json --source "$source" --version "$version" --dry-run
-./UeDtLauncher prepare-package --project-profile ./project.json --source "$source" --version "$version"
+./UeDtLauncher pack './Demo Linux.zip'
 ```
 
-`--dry-run`에서 플랫폼·빌드·트랙·진입점·파일 요약을 대조한 뒤 실제 준비 명령을 실행합니다. Shipping은 기본적으로 `prod/stable`, Development는 `dev/beta`를 사용합니다. 프로젝트에 허용된 다른 트랙은 프로필의 `buildTracks`나 `--environment`·`--channel`로 선택합니다.
+프로젝트를 번호로 고르거나 새 ID와 표시 이름을 입력합니다. 버전을 입력하고 요약의 OS와 Shipping `prod/stable` 또는 Development `dev/beta`를 대조한 뒤 Enter로 승인합니다. 프로젝트를 직접 선택하면 `project.json`을 미리 만들 필요가 없습니다. 이전 도구의 옵션은 [CLI 참조](../reference/cli.md#등록과-패키징)에서 확인합니다.
 
-- **정상 결과** — 새 폴더에 `package.zip`과 외부 `release.json`이 생깁니다. 자동화에서 사용하는 기존 `--confirm`도 허용합니다. Development의 `.debug`와 `.sym`은 기본 제외이며 `--include-debug-symbols`로 포함할 수 있습니다.
-- **안 되면** — 빌드 탐지가 모호하면 빌드별로 폴더를 분리하거나 `--build shipping`, `--build development`, `--platform`을 지정합니다. ZIP 경로 충돌은 원본의 대소문자와 중복을 확인합니다. 대상 폴더가 이미 있으면 `--output-dir`로 기존 상위 폴더 아래의 새 경로를 지정합니다.
-
-### 기존 ZIP의 `release.json` 작성
-
-ZIP을 이미 만들었다면 UE의 실제 시작 파일 경로를 ZIP 안에서 확인하세요. **Windows 개발 PC · PowerShell**에서 승인한 런처 CLI와 ZIP을 같은 작업 폴더에서 사용합니다. 아래 예시는 demo의 Windows Development 확인판입니다.
-
-```powershell
-.\UeDtLauncher.exe release-metadata --zip .\Demo.zip --project-id demo --environment dev --channel beta --version 2.4.0 --platform windows-x64 --entry-point Demo.exe --output .\release.json | Out-Host
-```
-
-- **정상 결과** — 생성된 `release.json`에서 프로젝트·트랙·버전·OS·진입점과 ZIP의 이름·크기·SHA-256을 대조합니다. ZIP이 바뀌면 같은 파일에 대한 메타데이터를 다시 생성합니다.
-- **안 되면** — 진입점이 없다는 오류가 나오면 ZIP 안의 상대 경로와 대소문자를 확인합니다. Linux에서는 `./UeDtLauncher`와 `linux-x64`, 실행할 `.sh` 또는 바이너리 경로를 사용합니다.
+- **정상 결과** — 원본 옆에 같은 이름의 `<프로젝트>-<버전>-<OS>.zip`과 `<프로젝트>-<버전>-<OS>.release.json`이 생깁니다. ZIP에서 같은 경로·내용의 중복을 하나로 합치면 요약에 표시합니다.
+- **안 되면** — 문제 파일이나 경로가 표시되면 원본 충돌을 확인합니다. 내용이 다른 중복은 UE 빌드를 수정해 재생성합니다. 기존 결과 폴더는 별도로 보관한 뒤 다시 실행합니다.
 
 ## 기본 FTP 반입과 게시
 
-**UE 패키지 개발자 / FTP 클라이언트**에서 등록된 프로젝트·트랙·OS와 승인된 반입 위치를 확인합니다. 번들 배치에서 서버의 완료 폴더 상위 경로는 `/dt/store/ftp-inbox`입니다. FTP 화면에는 서버 절대 경로가 다르게 보일 수 있으므로 운영자가 알려 준 접속 경로를 사용합니다.
-
-1. 상위 폴더 바로 아래에 `demo-dev-beta-2.4.0-windows-x64`처럼 버전·트랙·OS가 드러나는 새 완료 폴더를 만듭니다.
-2. Windows에서는 `Get-FileHash -Algorithm SHA256 -LiteralPath .\package.zip`, Linux에서는 `sha256sum ./package.zip`으로 ZIP의 SHA-256을 확인합니다. `release.json`의 `packageSha256`과 일치해야 합니다. 다른 ZIP 이름을 사용했다면 그 이름으로 명령을 실행합니다.
-3. ZIP과 외부 `release.json`을 새 폴더에 바이너리 모드로 올립니다. 서버는 접수 확정 시 두 FTP 원본을 게시 질문 전에 삭제합니다. 독립 원본을 개발 PC에 보관합니다.
-
-- **정상 결과** — 두 전송이 끝나고 FTP에 두 파일이 보입니다. 운영자에게 완료 폴더 이름과 검증한 ZIP SHA-256을 보냅니다.
-- **안 되면** — 두 파일이 도착할 때까지 접수를 요청하지 않습니다. 잘못 올렸다면 승인 전에 운영자에게 중지를 요청하고, 접수 중인 폴더는 그대로 둡니다.
+**UE 패키지 개발자 / FTP 클라이언트**에서 ZIP 이름·크기·SHA-256을 `.release.json`의 `packageFile`, `packageSize`, `packageSha256`과 대조합니다. 독립 사본을 남겨 두고 `ftp-inbox` 바로 아래에 두 파일을 바이너리 모드로 직접 올립니다. 번들 배치의 서버 절대 경로는 `/dt/store/ftp-inbox`이며 FTP 화면에서는 다르게 보일 수 있습니다.
 
 ## 접수와 게시 확인
 
-운영자에게 작업 ID와 게시 결과를 받습니다. 프로젝트·트랙·버전·OS를 대조하고, 검증을 위해 **게시만** 처리할 대상을 합의합니다. 운영 절차는 [서버 게시와 승격](server.md#3d-앱-게시와-승격)에서 확인합니다.
+**서버 운영자 / 운영 계정의 Bash**에서 `uedt-server app add`를 실행합니다. 패키지 번호를 골라 프로젝트·트랙·버전·OS와 화면의 SHA-256 앞뒤 8자리를 대조하고 `y`를 입력합니다. 서버가 전체 해시를 검증한 뒤 게시하고 일치하는 FTP 원본을 정리합니다. [서버 게시와 승격](server.md#3d-앱-게시와-승격)
 
-- **정상 결과** — 운영자가 게시된 릴리스 ID를 전달하고 개발자가 게시한 바로 그 트랙에서 특정 버전을 고를 수 있습니다. Development 예시는 `dev/beta`이며, 이 트랙의 승격으로 `prod/stable`은 바뀌지 않습니다.
-- **안 되면** — 접수 실패나 게시 결과가 불명확하면 운영자에게 완료 폴더와 기존 작업 ID를 전달합니다. 운영자가 접수 상태를 확인한 뒤 재전송 여부를 결정합니다.
+- **정상 결과** — **게시 확인**과 `✅ app add 완료 · 로그 ...`가 나옵니다. 운영자가 릴리스 ID를 검증 PC 담당자에게 전달합니다.
+- **안 되면** — 멈춘 단계와 로그를 확인합니다. 검증용 PC는 새 프로젝트의 트랙 권한이 필요하므로 운영자에게 PC 이름과 `프로젝트:환경:채널`을 전달합니다.
 
 ## 정확한 버전 검증
 

@@ -128,9 +128,7 @@ uedt-linux adopt "$destination" --layout simple --confirm-stopped
 
 ## 런처 업데이트
 
-1. 1.2.0 이상에서 1.2.3으로 바로 갱신할 수 있습니다. 아직 짧은 명령이 없으면 [회사 반영 가이드 3장](../operations/company-update-guide.md#linux와-windows-런처-확인)의 최초 갱신 절차를 사용합니다. 같은 런처와 설정으로 처음 실행하면 새 버전을 준비하고 두 번째 실행에서 적용합니다.
-2. 짧은 명령이 있으면 등록 계정에서 `uedt-linux update`를 실행합니다.
-**처음 런처 파일**과 **활성 슬롯 파일**을 구분하세요.
+1.2.0 이상에서 1.2.4로 바로 갱신할 수 있습니다. 1.2.3에서는 등록 계정에서 `uedt-linux update`를 실행합니다. 1.2.2 이하에서 짧은 명령을 준비할 때는 [회사 반영 가이드 3장](../operations/company-update-guide.md#linux와-windows-런처-확인)의 최초 갱신 절차를 사용합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="../diagrams/launcher-update-phone-dark.png">
