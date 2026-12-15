@@ -5,7 +5,7 @@ internal enum InstallRootKind { Simple, Short, Versioned }
 internal static class PortableInstallTopology
 {
     private sealed record Root(InstallRootKind Kind, string? Directory, string? Base, string? Key = null,
-        bool Calculated = false, bool DefaultBase = false);
+        bool Calculated = false, bool DefaultBase = false, bool NewInstallOnly = false);
 
     internal static void CheckBinding(LauncherConfig config, SimpleInstallLayout? simple) =>
         CheckBound(config, simple, [], binding: true);
@@ -115,6 +115,9 @@ internal static class PortableInstallTopology
             if (savedNewInstall && other.Kind == InstallRootKind.Short && (other.DefaultBase || other.Calculated) &&
                 Same(other.Base, config.PortableShortInstallRoot) && !Same(left, right) &&
                 SafePath.IsInside(right, left, SafePath.FileSystemComparison)) continue;
+            if (kind == InstallRootKind.Short && other.Kind == InstallRootKind.Versioned && other.NewInstallOnly &&
+                basePath is not null && Same(basePath, config.PortableShortInstallRoot) && !Same(left, right) &&
+                SafePath.IsInside(left, right, SafePath.FileSystemComparison)) continue;
             if (other.Kind == kind && (kind != InstallRootKind.Versioned || other.Base is null ||
                 other.Calculated || other.DefaultBase || Same(left, right))) continue;
             // The original layouts can share the configured default container. Their
@@ -215,7 +218,7 @@ internal static class PortableInstallTopology
             else if (parts is [var releaseProject, _, _, _, _])
             {
                 projects.Add(releaseProject);
-                yield return new(InstallRootKind.Versioned, location.InstallDirectory, null, key);
+                yield return new(InstallRootKind.Versioned, location.InstallDirectory, null, key, NewInstallOnly: location.NewInstallOnly);
             }
             else
             {
