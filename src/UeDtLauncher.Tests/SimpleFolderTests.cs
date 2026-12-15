@@ -890,6 +890,36 @@ public sealed class SimpleFolderTests
             Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
             Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(firstPath));
             Assert.Equal("my notes", await File.ReadAllTextAsync(Path.Combine(preserved, "operator-note.txt")));
+            if (OperatingSystem.IsWindows() && shortLayout && reselectDefault)
+            {
+                var update = await Current();
+                update.ConfirmSimpleFiles = (_, _) => Task.FromResult(true);
+                await Install(update);
+                var retiredLayout = update.SimpleLayout!;
+                var markerFile = Path.Combine(retiredLayout.Previous, "keep-after-removal.txt");
+                await File.WriteAllTextAsync(markerFile, "preserved through update and rollback");
+                var launcher = Path.Combine(root.CreateSubdirectory("removal-launcher").FullName, "UeDtLauncher.exe");
+                var account = new WindowsUninstallAccount(root.CreateSubdirectory("removal-account").FullName,
+                    Path.Combine(root.FullName, "removal-receipts"), "general", "", "", "");
+                PortableUninstall Removal() => new(configPath, launcher, new(true, false), account);
+                var plan = Removal().ReadAppRemoval("demo", retiredLayout.Previous, default);
+                Assert.Null(Assert.Single(plan.Targets).Block);
+                var removal = Removal().ApplyAppRemoval(plan, includeData: false);
+                Assert.False(removal.Incomplete);
+                var retained = Path.Combine(Assert.Single(removal.Folders), Path.GetFileName(markerFile));
+                Assert.False(Directory.Exists(retiredLayout.Previous));
+                Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
+                exact.RequestedVersion = "3.0.0";
+                await JsonFiles.WriteAsync(configPath, exact);
+                var third = await Current();
+                await Install(third);
+                var restore = Assert.IsType<RollbackPreview>(await BackupManager.ReadSelectionPreviewAsync(third));
+                Assert.Equal("2.0.0", restore.RestoreVersion);
+                Assert.True(await BackupManager.RestoreSelectionAsync(third, restore.BackupId,
+                    expectedFingerprint: restore.MetadataFingerprint));
+                Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
+                Assert.Equal("preserved through update and rollback", await File.ReadAllTextAsync(retained));
+            }
             if (OperatingSystem.IsWindows() && rejectedLength == 0 && !shortLayout)
             {
                 Recommend("2.0.0", 100);

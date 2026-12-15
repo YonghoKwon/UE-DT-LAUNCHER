@@ -124,6 +124,9 @@ public sealed partial class MainWindow : Window
         try
         {
             var statePath = SelectedStatePaths.InstallStatePath;
+            var app = LauncherPaths.ResolveConfigRelative(ConfigPath, _selectedProject.InstallPath ?? _config.InstallDir);
+            if (InstalledAppRemovalState.Read(InstalledAppRemovalState.Marker(app, Path.GetDirectoryName(statePath)!,
+                null, false), app) is { Complete: false }) return null;
             if (File.Exists(statePath))
             {
                 var state = JsonSerializer.Deserialize<InstallState>(File.ReadAllText(statePath), JsonFiles.Options);

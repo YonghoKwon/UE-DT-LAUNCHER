@@ -1,14 +1,18 @@
 using System.ComponentModel;
 using System.Net;
 using System.Reflection;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using UeDtLauncher.Gui;
 using Xunit;
 
@@ -16,6 +20,111 @@ namespace UeDtLauncher.Tests;
 
 public sealed class ProjectCardsTests
 {
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SimpleLocationShowsBackupRestoreOnlyWithACurrentInstallation(bool installed)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture { Allowed = ["a"] };
+        var config = fixture.Model.Config;
+        var simplePath = Path.Combine(Path.GetDirectoryName(config.InstallDir)!, "simple");
+        config.PortableInstallLocations = new()
+        {
+            [PortableInstallLocations.TrackSimpleKey("a", "prod", "stable", "windows-x64")] =
+                new(simplePath, Guid.NewGuid().ToString("N"))
+        };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, config);
+        fixture.Backend.RecommendationInstalled = installed;
+        fixture.Backend.HasBackup = true;
+        await fixture.Refresh();
+        var opened = fixture.Window.ShowInstallLocationAsync(fixture.Window);
+        await WaitFor(() => fixture.Window.OwnedWindows.Any());
+        var dialog = Assert.Single(fixture.Window.OwnedWindows);
+        Assert.Equal(installed, dialog.GetLogicalDescendants().OfType<Button>().Any(button => Id(button) == "install-location-rollback"));
+        dialog.Close();
+        await opened;
+    }
+
+    [AvaloniaFact]
+    public async Task RetainedAppFileConflictLeavesTheSameInstallActionAvailable()
+    {
+        using var fixture = new Fixture { Allowed = ["a"] };
+        await fixture.Refresh();
+        var install = fixture.Find<Button>("primary-action");
+        Assert.Equal("설치", AutomationProperties.GetName(install));
+        var path = Path.Combine(fixture.Model.Config.InstallDir, "version.txt");
+        fixture.Backend.NextInstallationError = new RetainedAppFilesConflict(Path.GetDirectoryName(path)!, [path], 1);
+        Click(install);
+        await WaitFor(() => fixture.Window.OwnedWindows.Any());
+        var conflict = Assert.Single(fixture.Window.OwnedWindows);
+        Assert.Contains(conflict.GetLogicalDescendants().OfType<TextBlock>(), text => text.Text == path);
+        Assert.Contains(conflict.GetLogicalDescendants().OfType<Button>(), button => (button.Content as TextBlock)?.Text == "폴더 열기");
+        conflict.Close();
+        await WaitFor(() => !fixture.Model.Running);
+        install = fixture.Find<Button>("primary-action");
+        Assert.True(install.IsEnabled);
+        Assert.Equal("설치", AutomationProperties.GetName(install));
+        Click(install);
+        await WaitFor(() => fixture.Backend.Executions == 2 && !fixture.Model.Running);
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("primary-action")));
+    }
+
+    [AvaloniaTheory]
+    [InlineData(1120, 740, 1.0)]
+    [InlineData(1120, 740, 1.25)]
+    [InlineData(1120, 740, 1.5)]
+    [InlineData(800, 490, 1.0)]
+    [InlineData(800, 490, 1.25)]
+    [InlineData(800, 490, 1.5)]
+    public async Task CardBottomPaddingAndButtonsFitWithLongNamesAndWrappedStatus(int width, int height, double scaling)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string longName = "디지털 트윈 통합 운영 시험 · 설비 상태와 원격 협업을 확인하는 긴 프로젝트 이름";
+        using var fixture = new Fixture { ProjectDisplayName = id => id == "a" ? longName : "프로그램 " + id.ToUpperInvariant() };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, fixture.Model.Config);
+        typeof(TopLevel).GetMethod("HandleScalingChanged", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(fixture.Window, [scaling]);
+        fixture.Window.Width = width;
+        fixture.Window.Height = height;
+        await fixture.Refresh();
+        await WaitFor(() => fixture.Find<TextBlock>("card-storage-a").Text == "설치 안 됨");
+        var open = fixture.Find<Button>("card-open-a");
+        var face = Assert.IsType<StackPanel>(open.Content);
+        var title = face.Children.OfType<TextBlock>().Single(text => text.Text == longName);
+        var status = face.Children.OfType<TextBlock>().Single(text => text.Text == "설치 필요");
+        status.Text = "설치 필요\n연결을 확인해 주세요.";
+        var storage = fixture.Find<TextBlock>("card-storage-a");
+        storage.Text = @"12.3 GB · D:\DemoApps\DigitalTwin\Windows\prod\stable\1.0.0\windows-x64";
+        fixture.Window.UpdateLayout();
+        Assert.Equal(2, status.TextLayout.TextLines.Count);
+        Assert.True(title.TextLayout.Height <= title.Bounds.Height + 1);
+        Assert.True(storage.TextLayout.Height <= storage.Bounds.Height + 1);
+        var gap = open.Bounds.Height - storage.TranslatePoint(default, open)!.Value.Y - storage.Bounds.Height - open.BorderThickness.Bottom;
+        Assert.InRange(gap, 7, 10);
+        foreach (var id in new[] { "a", "b", "c" })
+        {
+            var card = fixture.Find<Border>("program-card-" + id);
+            var detail = fixture.Find<Button>("card-open-" + id);
+            var action = fixture.Find<Button>("card-action-" + id);
+            var detailOrigin = detail.TranslatePoint(default, card)!.Value;
+            var actionOrigin = action.TranslatePoint(default, card)!.Value;
+            Assert.True(detailOrigin.Y + detail.Bounds.Height <= actionOrigin.Y);
+            Assert.True(actionOrigin.Y + action.Bounds.Height <= card.Bounds.Height);
+            Assert.True(actionOrigin.X >= 0 && actionOrigin.X + action.Bounds.Width <= card.Bounds.Width + 1);
+        }
+        if (Environment.GetEnvironmentVariable("UE_DT_APP_REMOVAL_CARD_EVIDENCE_DIR") is { } directory)
+        {
+            var dpi = 96 * scaling;
+            using var bitmap = new RenderTargetBitmap(new PixelSize((int)Math.Round(width * scaling), (int)Math.Round(height * scaling)),
+                new Vector(dpi, dpi));
+            bitmap.Render(fixture.Window);
+            bitmap.Save(Path.Combine(directory, $"card-{width}x{height}-{dpi:0}dpi.png"));
+            File.WriteAllText(Path.Combine(directory, $"card-{width}x{height}-{dpi:0}dpi.txt"), FormattableString.Invariant(
+                $"Effective bottom padding: {gap:F2} DIP\nStatus lines: {status.TextLayout.TextLines.Count}\n"));
+        }
+    }
+
     [AvaloniaFact]
     public async Task ADelayedProjectCheckCanOpenOnlyOneLocationDialog()
     {
@@ -919,6 +1028,7 @@ public sealed class ProjectCardsTests
             "RefreshSelectionStatusAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         private readonly string _root = Path.Combine(Path.GetTempPath(), "uedt-project-cards-" + Guid.NewGuid().ToString("N"));
         public string[] Allowed { get; set; } = ["a", "b", "c"];
+        public Func<string, string> ProjectDisplayName { get; set; } = id => "프로그램 " + id.ToUpperInvariant();
         public string RecommendedVersion { get; set; } = "1.0.0";
         public bool MarksRecommendedVersion { get; set; } = true;
         public Func<CancellationToken, Task>? BeforeCatalogLoad { get; set; }
@@ -947,7 +1057,7 @@ public sealed class ProjectCardsTests
                     return new CatalogSnapshot
                     {
                         Projects = Allowed.Select(id => new CatalogProjectOption { ProjectId = id,
-                            DisplayName = "프로그램 " + id.ToUpperInvariant(), ThumbnailPath = id == "a" ? _thumbnail : null }).ToList(),
+                            DisplayName = ProjectDisplayName(id), ThumbnailPath = id == "a" ? _thumbnail : null }).ToList(),
                         Releases = Allowed.Select(id => new CatalogReleaseOption
                         {
                             ProjectId = id, Version = RecommendedVersion, Environment = "prod", Channel = "stable", Platform = platform,
@@ -1008,12 +1118,14 @@ public sealed class ProjectCardsTests
         public TaskCompletionSource? FirstCheck { get; set; }
         public Dictionary<int, TaskCompletionSource> CheckBarriers { get; } = new();
         public TaskCompletionSource? CompleteExecution { get; set; }
+        public Exception? NextInstallationError { get; set; }
         public TaskCompletionSource? PreviousCatalog { get; set; }
         public RuntimeObservation? Runtime { get; set; } = new(RuntimeState.Quiescent, "fixture", "fixture");
         public RuntimeObservation? PreviousRuntime { get; set; } = new(RuntimeState.Quiescent, "fixture", "fixture");
         public string? PreviousVersion { get; set; }
         public string? LastActiveVersion { get; set; }
         public bool RecommendationInstalled { get; set; }
+        public bool HasBackup { get; set; }
         public bool RetainCancelledDownload { get; set; }
         public OperationStatus? ResumedOperation { get; private set; }
         private int _concurrentChecks;
@@ -1049,7 +1161,7 @@ public sealed class ProjectCardsTests
                 var damaged = DamagedReadback == selected;
                 var runtime = context.ProjectId == "b" ? new(RuntimeState.Quiescent, "fixture", "fixture") : Runtime;
                 var status = new ManagedProjectStatus(installed, installed ? selected.Version : null, selected.Version,
-                    !installed || damaged, 0, damaged ? 1 : 0, false, hint)
+                    !installed || damaged, 0, damaged ? 1 : 0, HasBackup, hint)
                 {
                     RecommendationHistory = LastActiveVersion is { } active
                         ? new(selected with { Version = active })
@@ -1085,6 +1197,11 @@ public sealed class ProjectCardsTests
             Assert.False(launch);
             Assert.Equal(DamagedReadback is not null && DamagedReadback == context.Selection, repair);
             ExecutedRepair = repair;
+            if (NextInstallationError is { } error)
+            {
+                NextInstallationError = null;
+                throw error;
+            }
             try
             {
                 if (CompleteExecution is { } barrier) await barrier.Task.WaitAsync(token);

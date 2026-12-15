@@ -28,7 +28,7 @@ public static class BackupManager
     private const string InfoFileName = "backup-info.json";
     private const string ManifestFileName = "installed-manifest.json";
     private const string StateFileName = "install-state.json";
-    private const string InventoryDigestFileName = "rollback-inventory.json";
+    internal const string InventoryDigestFileName = "rollback-inventory.json";
     internal const int MaxBackupMetadataBytes = 64 * 1024 * 1024;
 
     public static string CreateBackupRoot(string backupDir)
@@ -128,7 +128,7 @@ public static class BackupManager
         {
             var name = Path.GetFileName(directory);
             return (name.Length == 14 || name.Length == 17 && name[14] == '-' && name[15..].All(char.IsAsciiDigit))
-                && name[..14].All(char.IsAsciiDigit);
+                && name[..14].All(char.IsAsciiDigit) && !InstalledAppRemovalState.RetiredBackup(directory);
         }).OrderByDescending(Path.GetFileName, StringComparer.Ordinal);
     }
 
@@ -240,6 +240,7 @@ public static class BackupManager
             return await SimpleFolderRollback.RestoreAsync(config, simple, backupId, expectedFingerprint, log, cancellationToken);
         if (expectedFingerprint is null && !Directory.Exists(config.BackupDir)) return false;
         using var lease = InstallationMutationLease.AcquireMaintenance(config);
+        InstalledAppRemovalState.RequireFinished(config);
         if (expectedFingerprint is not null)
         {
             var preview = await ReadSelectionPreviewAsync(config, cancellationToken);
@@ -270,7 +271,7 @@ public static class BackupManager
     private sealed record ReleaseRestorePlan(IReadOnlyList<string> Deletes, IReadOnlyDictionary<string, string> Copies,
         string Manifest, string State);
 
-    private static async Task<BackupInfo> ReadReleaseBackupInfoAsync(string root, CancellationToken token)
+    internal static async Task<BackupInfo> ReadReleaseBackupInfoAsync(string root, CancellationToken token)
     {
         var path = SafePath.ResolveInsideChecked(root, $"{MetaDirName}/{InfoFileName}");
         var file = new FileInfo(path);
