@@ -1,10 +1,12 @@
 using System.Net;
+using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using Avalonia.Headless;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -86,12 +88,16 @@ public sealed class PortableInstallReinstallationTests
     [InlineData(null, true, true, true, "streaming", true)]
     [InlineData("short-install", true, false, true, "profile", true)]
     [InlineData("short-install-simple", true, false, true, "profile", true)]
+    [InlineData("short-install-runtime", true, false, true, "profile", true)]
+    [InlineData("short-install-occupied", true, false, true, "profile", true)]
     [InlineData("recommendation-changed", true, false, true, "profile", true)]
     public async Task SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget(string? interruptAt, bool catalog,
         bool update, bool simpleSelection, string? windowsLayout = null, bool verifyLongRelocation = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
-        var shortInstall = interruptAt is "short-install" or "short-install-simple" or "recommendation-changed";
+        var shortInstall = interruptAt is "short-install" or "short-install-simple" or "short-install-runtime" or
+            "short-install-occupied" or "recommendation-changed";
+        var launchShortInstall = interruptAt == "short-install-runtime";
         if (shortInstall && !OperatingSystem.IsWindows()) return;
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
         var directory = Directory.CreateTempSubdirectory("ulr-");
@@ -119,6 +125,17 @@ public sealed class PortableInstallReinstallationTests
             options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(pfx, "test-certificate")));
         await using var app = server.Build();
         var payload = "test payload"u8.ToArray();
+        var runtimePayload = new Dictionary<string, byte[]>();
+        if (launchShortInstall)
+        {
+            var buildDirectory = new DirectoryInfo(AppContext.BaseDirectory);
+            var configuration = buildDirectory.Parent!.Name;
+            var repo = buildDirectory.Parent.Parent!.Parent!.Parent!.Parent!.FullName;
+            var bin = Path.Combine(repo, "tools", "SyntheticGuiApp", "bin", configuration, "net8.0");
+            foreach (var name in new[] { "SyntheticGuiApp.exe", "SyntheticGuiApp.dll", "SyntheticGuiApp.runtimeconfig.json", "SyntheticGuiApp.deps.json" })
+                runtimePayload.Add(name, File.ReadAllBytes(Path.Combine(bin, name)));
+            runtimePayload.Add("version.txt", "1.0.0"u8.ToArray());
+        }
         var offeredPayload = payload;
         var corruptAsset = false;
         string manifest = "", signature = "";
@@ -164,6 +181,7 @@ public sealed class PortableInstallReinstallationTests
             Interlocked.Increment(ref payloadRequests);
             return Results.Bytes(corruptAsset ? new byte[offeredPayload.Length] : offeredPayload);
         }));
+        app.MapGet("/runtime-payload/{name}", (HttpContext http, string name) => Authorize(http, _ => Results.Bytes(runtimePayload[name])));
         app.MapGet("/api/v1/catalog", (HttpContext http) => Authorize(http, proof =>
         {
             CatalogRequestBinding? binding = null;
@@ -183,17 +201,22 @@ public sealed class PortableInstallReinstallationTests
             await app.StartAsync();
             var origin = Assert.Single(app.Urls);
             if (simpleSelection) authentication = new DeviceAuthenticationState(origin);
-            void Publish(string version, int sequence)
+            void Publish(string version, int sequence, byte[]? replacement = null)
             {
-                offeredPayload = simpleSelection && version != "1.0.0" ? "different payload for v1.1.0"u8.ToArray() : payload;
+                offeredPayload = replacement ?? (simpleSelection && version != "1.0.0" ? "different payload for v1.1.0"u8.ToArray() : payload);
                 var sha256 = Convert.ToHexString(SHA256.HashData(offeredPayload));
                 List<ManifestFile> files = [new() { Path = "game.exe", Url = origin + "/game.exe", Size = offeredPayload.Length,
                     Sha256 = sha256, Executable = true }];
                 if (longPathFixture)
                     files.Add(new() { Path = asset, Url = origin + "/asset", Size = offeredPayload.Length, Sha256 = sha256 });
+                files.AddRange(runtimePayload.Select(item => new ManifestFile
+                {
+                    Path = item.Key, Url = origin + "/runtime-payload/" + item.Key, Size = item.Value.Length,
+                    Sha256 = Convert.ToHexString(SHA256.HashData(item.Value)), Executable = item.Key.EndsWith(".exe", StringComparison.Ordinal)
+                }));
                 manifest = JsonSerializer.Serialize(new LauncherManifest
                 {
-                    AppId = "demo", Version = version, Platform = platform, EntryPoint = "game.exe",
+                    AppId = "demo", Version = version, Platform = platform, EntryPoint = launchShortInstall ? "SyntheticGuiApp.exe" : "game.exe",
                     Files = files
                 }, JsonFiles.Options);
                 var manifestBytes = Encoding.UTF8.GetBytes(manifest);
@@ -258,7 +281,7 @@ public sealed class PortableInstallReinstallationTests
                 }
                 if (shortInstall)
                 {
-                    var useSimple = interruptAt == "short-install-simple";
+                    var useSimple = interruptAt is "short-install-simple" or "short-install-runtime";
                     var suffix = useSimple ? $"demo/{platform}" : new ReleaseSelection("demo", "prod", "stable", platform, "1.0.0").ReleaseId;
                     var baseLength = Path.Combine(root, suffix, asset).Length;
                     historical[useSimple ? "portableShortInstallRoot" : "installDir"] = Path.Combine(root, new string('길', 260 - baseLength));
@@ -325,20 +348,124 @@ public sealed class PortableInstallReinstallationTests
                 }
                 else
                 {
-                    Assert.Equal(0, await Program.MainAsync(["install-location", "set", proposal.Destination.Root, "--new-install", "--config", configPath]));
+                    await AssertFixtureCliAsync(0, "install-location", "set", proposal.Destination.Root, "--new-install", "--config", configPath);
+                    if (interruptAt == "short-install-occupied")
+                    {
+                        var added = Path.Combine(Directory.CreateDirectory(proposal.Destination.InstallDirectory).FullName, "game.exe");
+                        await File.WriteAllTextAsync(added, "user-owned file");
+                        await AssertFixtureCliAsync(1, "run", "--no-launch", "--config", configPath);
+                        Assert.Equal("user-owned file", await File.ReadAllTextAsync(added));
+                        Assert.Equal(0, Volatile.Read(ref payloadRequests));
+                        File.Delete(added);
+                        var cancelled = await LauncherPaths.LoadResolvedAsync(configPath);
+                        using var cancel = new CancellationTokenSource();
+                        await Assert.ThrowsAsync<LauncherUiCancelledException>(() => new LauncherUiBackend().ExecuteAsync(shortContext,
+                            cancelled, false, false, value => { if (value.Stage == "Download") cancel.Cancel(); }, null, cancel.Token));
+                        Assert.Equal(0, Volatile.Read(ref payloadRequests));
+                        await File.WriteAllTextAsync(added, "user-owned file");
+                        await AssertFixtureCliAsync(1, "run", "--no-launch", "--config", configPath);
+                        Assert.Equal("user-owned file", await File.ReadAllTextAsync(added));
+                        Assert.Equal(0, Volatile.Read(ref payloadRequests));
+                        File.Delete(added);
+
+                        using (var http = SecureHttpClientFactory.Create(cancelled)) await CatalogResolver.ResolveAsync(cancelled, http);
+                        using (var lease = InstallationMutationLease.Acquire(cancelled))
+                        {
+                            var backup = BackupManager.CreateBackupRoot(cancelled.BackupDir);
+                            const string interruptedPath = "scratch/partial.bin";
+                            await BackupManager.WriteBackupMetadataAsync(backup, new BackupInfo { AddedPaths = [interruptedPath] },
+                                cancelled.InstalledManifestPath, cancelled.InstallStatePath);
+                            var journal = await UpdateTransactionManager.BeginAsync(cancelled, backup, null, "1.0.0",
+                                [interruptedPath], CancellationToken.None, lease);
+                            await journal.MarkApplyingAsync(CancellationToken.None);
+                            var partial = SafePath.ResolveInside(cancelled.InstallDir, interruptedPath);
+                            Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
+                            await File.WriteAllTextAsync(partial, "interrupted managed file");
+                        }
+                        await AssertFixtureCliAsync(0, "run", "--no-launch", "--config", configPath);
+                        Assert.False(File.Exists(Path.Combine(cancelled.InstallDir, "scratch", "partial.bin")));
+                        Assert.Equal(2, Volatile.Read(ref payloadRequests));
+                        Publish("1.0.0", 2, "revised signed payload"u8.ToArray());
+                        await AssertFixtureCliAsync(0, "run", "--no-launch", "--config", configPath);
+                        Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(added));
+                        Assert.Equal(4, Volatile.Read(ref payloadRequests));
+                        return;
+                    }
+                    await AssertFixtureCliAsync(0, "run", "--no-launch", "--config", configPath);
                     var target = await LauncherPaths.LoadResolvedAsync(configPath);
                     target.LaunchAfterUpdate = false;
                     using (var http = SecureHttpClientFactory.Create(target)) await CatalogResolver.ResolveAsync(target, http);
                     Assert.Equal(proposal.Destination.InstallDirectory, target.InstallDir);
-                    target.ExpectedResumeManifestSha256 = ResumeCache.Digest(verified.Json);
-                    target.ExpectedNewInstallDirectory = proposal.Destination.InstallDirectory;
-                    using var install = new LauncherEngine(target, echoToConsole: false);
-                    await install.RunAsync();
                     Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(Path.Combine(target.InstallDir, asset)));
                     Assert.Equal(2, Volatile.Read(ref payloadRequests));
-                    VersionedReleasePaths.Bind(target, selected with { Version = "2.0.0" });
-                    if (source.SimpleLayout is not null) Assert.Equal(source.InstallDir, target.InstallDir);
-                    else Assert.True(SafePath.IsInside(source.VersionedInstallRoot!, target.InstallDir, SafePath.FileSystemComparison));
+                    if (launchShortInstall)
+                    {
+                        var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                        exact.VersionPolicy = "exact";
+                        exact.RequestedVersion = "1.0.0";
+                        var exactConfig = Path.Combine(Path.GetDirectoryName(configPath)!, "exact-test.json");
+                        await JsonFiles.WriteAsync(exactConfig, exact);
+                        var show = Path.Combine(root, "location.txt");
+                        await AssertFixtureCliAsync(0, "install-location", "show", "--config", exactConfig, "--output", show);
+                        Assert.Contains(proposal.Destination.InstallDirectory, await File.ReadAllTextAsync(show));
+                        await AssertRuntimeChildAsync(target, root);
+                        return;
+                    }
+                    var otherTrack = selected with { Channel = "beta" };
+                    VersionedReleasePaths.Bind(target, otherTrack);
+                    var otherTrackPath = target.InstallDir;
+                    var otherFile = Path.Combine(Directory.CreateDirectory(otherTrackPath).FullName, "other-track.txt");
+                    await File.WriteAllTextAsync(otherFile, "other track stays here");
+
+                    // A new launcher window reads the saved first-release location after restart.
+                    var installedAsset = Path.Combine(proposal.Destination.InstallDirectory, asset);
+                    var originalPayload = await File.ReadAllBytesAsync(installedAsset);
+                    Publish("2.0.0", 2);
+                    var next = await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true);
+                    using (var http = SecureHttpClientFactory.Create(next)) await CatalogResolver.ResolveAsync(next, http);
+                    var nextSelection = Assert.IsType<ReleaseSelection>(next.SelectedRelease);
+                    Assert.Equal("2.0.0", nextSelection.Version);
+                    using var tooLong = new LauncherEngine(next, echoToConsole: false);
+                    var nextError = await Assert.ThrowsAsync<InstallPathLengthException>(() => tooLong.RunAsync());
+                    Assert.Equal(2, Volatile.Read(ref payloadRequests));
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    await HeadlessUnitTestSession.GetOrStartForAssembly(typeof(PortableInstallReinstallationTests).Assembly).Dispatch(async () =>
+                    {
+                        var settings = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                        settings.Projects = [new() { ProjectId = "demo", DisplayName = "합성 앱" }];
+                        var model = new LauncherDashboardViewModel(LauncherEdition.General)
+                        {
+                            Config = settings,
+                            Catalog = new() { Releases = [new() { ProjectId = "demo", Environment = "prod",
+                                Channel = "stable", Platform = platform, Version = "2.0.0", IsLatest = true }] }
+                        };
+                        var window = new MainWindow(new(configPath, LauncherConfigSource.Explicit, true), model,
+                            new(), startServices: false);
+                        window.Show();
+                        try
+                        {
+                            var remembered = await window.ChooseShortInstallAsync(shortContext with { Selection = nextSelection },
+                                next, nextError, deadline.Token);
+                            Assert.NotNull(remembered);
+                            Assert.Empty(window.OwnedWindows);
+                            Assert.Equal(proposal.Destination.Root, remembered.Destination.Root);
+                            Assert.NotEqual(proposal.Destination.InstallDirectory, remembered.Destination.InstallDirectory);
+                            return true;
+                        }
+                        finally { window.Close(); }
+                    }, deadline.Token);
+
+                    var nextTarget = await LauncherPaths.LoadResolvedAsync(configPath);
+                    nextTarget.LaunchAfterUpdate = false;
+                    using (var http = SecureHttpClientFactory.Create(nextTarget)) await CatalogResolver.ResolveAsync(nextTarget, http);
+                    using var nextInstall = new LauncherEngine(nextTarget, echoToConsole: false);
+                    await nextInstall.RunAsync();
+                    Assert.Equal(originalPayload, await File.ReadAllBytesAsync(installedAsset));
+                    Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(Path.Combine(nextTarget.InstallDir, asset)));
+                    Assert.Equal(4, Volatile.Read(ref payloadRequests));
+                    VersionedReleasePaths.Bind(nextTarget, otherTrack);
+                    Assert.Equal(otherTrackPath, nextTarget.InstallDir);
+                    Assert.Equal("other track stays here", await File.ReadAllTextAsync(otherFile));
                 }
                 Assert.Equal("previous launcher and app", await File.ReadAllTextAsync(sentinel));
                 return;
@@ -666,6 +793,56 @@ public sealed class PortableInstallReinstallationTests
             separateDestination?.Delete(recursive: true);
             directory.Delete(recursive: true);
         }
+    }
+
+    private static async Task AssertFixtureCliAsync(int expected, params string[] args)
+    {
+        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "UeDtLauncher.exe"))
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var argument in args) start.ArgumentList.Add(argument);
+        using var launcher = Process.Start(start)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var output = launcher.StandardOutput.ReadToEndAsync(timeout.Token);
+        var error = launcher.StandardError.ReadToEndAsync(timeout.Token);
+        await launcher.WaitForExitAsync(timeout.Token);
+        var details = await output + await error;
+        Assert.True(expected == launcher.ExitCode, $"Expected exit {expected}, got {launcher.ExitCode}\n{details}");
+    }
+
+    private static async Task AssertRuntimeChildAsync(LauncherConfig installed, string root)
+    {
+        var control = Directory.CreateDirectory(Path.Combine(root, "runtime-control")).FullName;
+        installed.LaunchArguments = ["--control-root", control, "--smoke", "--watchdog-ms", "8000"];
+        var executable = Path.Combine(AppContext.BaseDirectory, "UeDtLauncher.exe");
+        var ticket = RuntimeStore.Begin(installed, RuntimeIdentities.Current(), executable);
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+        };
+        start.ArgumentList.Add("runtime-host");
+        using var host = Process.Start(start)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var request = new RuntimeHostSession(installed, ticket, null, installed.SelectedRelease);
+        await host.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, JsonFiles.Options).ReplaceLineEndings(""));
+        host.StandardInput.Close();
+        var first = await host.StandardOutput.ReadLineAsync(timeout.Token);
+        Assert.Contains("\"state\":\"started\"", first);
+        string? marker;
+        while ((marker = Directory.EnumerateFiles(control, "*.started.json").SingleOrDefault()) is null)
+            await Task.Delay(20, timeout.Token);
+        var attempt = Path.GetFileName(marker).Split('.')[0];
+        Assert.True(Guid.TryParseExact(attempt, "N", out _));
+        await File.WriteAllTextAsync(Path.Combine(control, "release-" + attempt), "finish", timeout.Token);
+        var completed = await host.StandardOutput.ReadLineAsync(timeout.Token);
+        Assert.Contains("\"state\":\"completed\"", completed);
+        await host.WaitForExitAsync(timeout.Token);
+        Assert.Equal(0, host.ExitCode);
+        using var ended = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(control, attempt + ".ended.json"), timeout.Token));
+        Assert.Equal("requested", ended.RootElement.GetProperty("reason").GetString());
+        Assert.Equal(RuntimeState.Quiescent, RuntimeStore.Observe(installed).State);
     }
 
     private static X509Certificate2 TestCertificate()

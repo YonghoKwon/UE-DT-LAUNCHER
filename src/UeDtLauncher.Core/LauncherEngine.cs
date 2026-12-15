@@ -90,11 +90,11 @@ public sealed partial class LauncherEngine : IDisposable
         var instanceLock = InstallationMutationLease.Acquire(_config);
         try
         {
+            var saved = _ownedSimpleWork is null ? PortableInstallLocations.NewInstallOverride(_config) : null;
             if (_config.ExpectedNewInstallDirectory is { } intended &&
-                (!SafePath.FileSystemComparer.Equals(intended, _config.InstallDir) || File.Exists(_config.InstallDir) ||
-                 Directory.Exists(_config.InstallDir) && Directory.EnumerateFileSystemEntries(_config.InstallDir).Any() ||
-                 File.Exists(_config.InstallStatePath) || File.Exists(_config.InstalledManifestPath)))
-                throw new IOException("새 설치 위치가 바뀌었거나 폴더에 파일이 생겼습니다. 설치 위치를 다시 확인해 주세요.");
+                !SafePath.FileSystemComparer.Equals(intended, saved?.InstallDirectory))
+                throw new IOException("새 설치 위치가 바뀌었습니다. 설치 위치를 다시 확인해 주세요.");
+            if (saved is not null) SavedNewInstall.CheckPath(_config, saved);
             if (_ownedSimpleWork is null) PortableInstallTopology.CheckBound(_config, null);
             if (_ownedSimpleWork is { } ownedWork)
             {
@@ -123,6 +123,7 @@ public sealed partial class LauncherEngine : IDisposable
                 _config,
                 message => Log("Recovery", message),
                 cancellationToken, instanceLock);
+            if (saved is not null) await SavedNewInstall.RequireEmptyUntilCommittedAsync(_config, cancellationToken);
 
             Log("Manifest", "Downloading remote manifest...", 5);
             var manifestDocument = resumedDocument ?? await ManifestDownloader.DownloadAsync(
@@ -376,6 +377,11 @@ public sealed partial class LauncherEngine : IDisposable
     {
         prepared.ThrowIfDisposed();
         prepared.Lease.Validate(_config);
+        if (_ownedSimpleWork is null && PortableInstallLocations.NewInstallOverride(_config) is { } saved)
+        {
+            SavedNewInstall.CheckPath(_config, saved);
+            await SavedNewInstall.RequireEmptyUntilCommittedAsync(_config, cancellationToken);
+        }
         CreateInstallationDirectory(_config.InstallDir);
         if (!prepared.HasLiveChanges)
         {
@@ -680,7 +686,8 @@ public sealed partial class LauncherEngine : IDisposable
     internal Action<string>? BeforeStagingVerification { get; set; }
     private sealed class CacheScratchIOException(Exception inner) : IOException("Resume cache scratch I/O failed.", inner);
 
-    internal static string DownloadScratchPath(string targetPath, Guid id) => $"{targetPath}.download-{id:N}";
+    internal static string DownloadScratchPath(string stagingDirectory, Guid id) =>
+        Path.Combine(stagingDirectory, $".download-{id:N}");
 
     private void RememberSimpleWorkFile(ManifestFile file) =>
         _ownedSimpleWork?.TryAdd("staging/" + file.Path, file.Sha256);
@@ -724,9 +731,13 @@ public sealed partial class LauncherEngine : IDisposable
         {
             Log("Cache", "이어받기 캐시에 쓸 수 없어 준비 폴더에 파일을 다시 다운로드합니다.");
         }
-        var scratch = DownloadScratchPath(targetPath, Guid.NewGuid());
+        var scratch = DownloadScratchPath(_config.StagingDir, Guid.NewGuid());
         if (!_config.IsManagedDeployment)
             InstallPathLength.Check(scratch, preparation: true, fileName: file.Path);
+        var scratchOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (OperatingSystem.IsLinux() && !_config.IsManagedDeployment)
+            scratchOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using (new FileStream(scratch, scratchOptions)) { }
         try
         {
             await TransferWithRetryAsync(uri, file, scratch,
@@ -936,7 +947,7 @@ public sealed partial class LauncherEngine : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // A read-shared file may be readable but cannot be renamed on Windows.
-            var copyPath = DownloadScratchPath(targetPath, Guid.NewGuid());
+            var copyPath = DownloadScratchPath(_config.StagingDir, Guid.NewGuid());
             if (!_config.IsManagedDeployment)
                 InstallPathLength.Check(copyPath, preparation: true, fileName: file.Path);
             var ownsCopy = false;

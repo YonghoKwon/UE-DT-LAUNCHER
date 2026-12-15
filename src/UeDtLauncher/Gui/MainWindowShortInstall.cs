@@ -4,7 +4,7 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private async Task<PortableInstallLocation.ShortInstall?> ChooseShortInstallAsync(LauncherUiOperationContext context,
+    internal async Task<PortableInstallLocation.ShortInstall?> ChooseShortInstallAsync(LauncherUiOperationContext context,
         LauncherConfig source, InstallPathLengthException error, CancellationToken token)
     {
         if (!IsPresentationVisible) return null;
@@ -12,6 +12,9 @@ public sealed partial class MainWindow
         var configPath = ConfigPath;
         var manifest = error.VerifiedManifest!;
         var location = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
+        var remembered = await Task.Run(() => location.TryPrepareRememberedShortInstall(source, manifest), token);
+        if (remembered is not null) return await ConfirmAsync(remembered);
+
         var (selected, reason) = await Task.Run<(PortableInstallLocation.ShortInstall?, string)>(() =>
         {
             var failures = new List<string>();
@@ -31,6 +34,9 @@ public sealed partial class MainWindow
         {
             Text = selected?.Destination.InstallDirectory, TextWrapping = Avalonia.Media.TextWrapping.Wrap
         };
+        var label = Txt("추천 폴더", LauncherVisualTokens.FontBody, true);
+        var space = Muted("", LauncherVisualTokens.FontCaption);
+        UpdateFolder("추천 폴더");
         var owner = PresentationWindow;
         Window? dialog = null;
         PortableInstallLocation.ShortInstall? accepted = null;
@@ -50,14 +56,14 @@ public sealed partial class MainWindow
                 var root = await PickInstallDirectoryAsync(dialog!);
                 if (root is null || !dialog!.IsVisible) return;
                 selected = await Task.Run(() => location.PrepareShortInstall(source, manifest, root), token);
-                path.Text = selected.Destination.InstallDirectory;
+                UpdateFolder("선택한 폴더");
                 status.Text = "";
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception ex) when (PortableInstallLocation.IsShortInstallError(ex))
             {
                 selected = null;
-                path.Text = "";
+                UpdateFolder("선택한 폴더");
                 status.Text = PortableInstallLocation.ShortInstallError(ex);
             }
             finally
@@ -67,17 +73,34 @@ public sealed partial class MainWindow
         }, 40), "short-install-pick", "다른 폴더 고르기");
         if (!IsPresentationVisible || _windowClosed) return null;
         dialog = AccessibleDialog(owner, "짧은 설치 폴더 선택", SettingsPanel(
-            Txt(PortableInstallLocation.LongInstallMessage, LauncherVisualTokens.FontBody, true), path, status),
+            Txt(PortableInstallLocation.LongInstallMessage, LauncherVisualTokens.FontBody, true),
+            Muted(error.ShortCause, LauncherVisualTokens.FontCaption), label, path, space,
+            Muted("설치된 다른 앱은 옮기지 않습니다.", LauncherVisualTokens.FontCaption), status),
             cancel, pick, install);
         using (token.Register(() => Avalonia.Threading.Dispatcher.UIThread.Post(() => dialog.Close())))
             await dialog.ShowDialog(owner);
         token.ThrowIfCancellationRequested();
         if (accepted is null) return null;
-        if (_windowClosed || !ReferenceEquals(_config, display) || ConfigPath != configPath || CaptureUiOperation() != context)
-            throw new InvalidOperationException("프로젝트나 설정이 바뀌었습니다. 다시 확인해 주세요.");
-        await Task.Run(() => location.ConfirmShortInstallAsync(accepted, token), token);
-        PortableInstallLocations.Set(display, accepted.Key, accepted.Location);
-        InvalidateProjectStorage();
-        return accepted;
+        return await ConfirmAsync(accepted);
+
+        void UpdateFolder(string heading)
+        {
+            label.Text = heading;
+            label.IsVisible = path.IsVisible = space.IsVisible = selected is not null;
+            path.Text = selected?.Destination.InstallDirectory;
+            space.Text = selected is null ? "" : string.Join("\n", selected.Space.Select(volume =>
+                $"{volume.Label} · 남은 공간 {DiskSpace.FormatBytes(volume.AvailableBytes)} · 필요한 공간 {DiskSpace.FormatBytes(volume.RequiredBytes)}"));
+        }
+
+        async Task<PortableInstallLocation.ShortInstall> ConfirmAsync(PortableInstallLocation.ShortInstall choice)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_windowClosed || !ReferenceEquals(_config, display) || ConfigPath != configPath || CaptureUiOperation() != context)
+                throw new InvalidOperationException("프로젝트나 설정이 바뀌었습니다. 다시 확인해 주세요.");
+            await Task.Run(() => location.ConfirmShortInstallAsync(choice, token), token);
+            PortableInstallLocations.Set(display, choice.Key, choice.Location);
+            InvalidateProjectStorage();
+            return choice;
+        }
     }
 }

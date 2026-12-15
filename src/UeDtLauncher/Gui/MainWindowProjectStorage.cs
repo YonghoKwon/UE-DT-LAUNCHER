@@ -1,4 +1,5 @@
 using System.Globalization;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Threading;
 
@@ -12,6 +13,7 @@ public sealed partial class MainWindow
     private InstalledAppInventory? _projectStorage;
     private ILookup<string, InstalledAppFolder>? _projectStorageFolders;
     private bool _projectStorageFailed;
+    private ContentControl? _projectStorageContent;
 
     private void RefreshProjectStorage()
     {
@@ -43,21 +45,37 @@ public sealed partial class MainWindow
         {
             _projectStorage = inventory;
             _projectStorageFolders = inventory.Folders.ToLookup(folder => folder.Project, StringComparer.OrdinalIgnoreCase);
-            if (!ShowsProjectCards) Build();
+            UpdateProjectStorageView();
         }, () =>
         {
             _projectStorageFailed = true;
-            if (!ShowsProjectCards) Build();
+            UpdateProjectStorageView();
         });
     }
 
+    private void UpdateProjectStorageView()
+    {
+        if (ShowsProjectCards && _projectCardsView is { } cards) SyncProjectCards(cards);
+        else if (_projectStorageContent is { } content) content.Content = ProjectStorageCard();
+    }
+
+    private (string Status, InstalledAppFolder[] Locations, long? Bytes, bool Partial) ProjectStorageFor(string project) =>
+        ProjectStorageDisplay(_projectStorageFolders?[project] ?? [], _projectStorage is null && !_projectStorageFailed,
+            _projectStorageFailed, _projectStorage);
+
     private Control ProjectStorage()
     {
+        if (_projectStorageConfig is null) Dispatcher.UIThread.Post(EnsureProjectStorage, DispatcherPriority.Background);
+        return _projectStorageContent = new ContentControl
+        {
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Stretch, Content = ProjectStorageCard()
+        };
+    }
+
+    private Control ProjectStorageCard()
+    {
         var project = _selectedProject.ProjectId;
-        var pending = _projectStorage is null && !_projectStorageFailed;
-        if (pending) Dispatcher.UIThread.Post(EnsureProjectStorage, DispatcherPriority.Background);
-        var folders = _projectStorageFolders?[project] ?? [];
-        var (status, locations) = ProjectStorageDisplay(folders, pending, _projectStorageFailed, _projectStorage);
+        var (status, locations, _, _) = ProjectStorageFor(project);
         var panel = SettingsPanel(Identify(Txt(status, LauncherVisualTokens.FontBody, true), "project-storage-size", status));
         var feedback = CopyFeedback("project-storage-feedback");
         var snapshot = _projectStorage;
@@ -87,6 +105,7 @@ public sealed partial class MainWindow
             {
                 if (Current()) await CopySupportTextAsync(PresentationWindow.Clipboard, feedback, folder.Path, "경로를");
             }, tracked: false);
+            copy.Margin = new Thickness(LauncherVisualTokens.SpaceSm, 0, 0, 0);
             panel.Children.Add(Txt(folder.Previous ? "이전 버전 보관" : "설치 위치 · " + folder.Version,
                 LauncherVisualTokens.FontCaption, true));
             panel.Children.Add(path);
@@ -96,12 +115,12 @@ public sealed partial class MainWindow
         return Card(panel);
     }
 
-    internal static (string Status, InstalledAppFolder[] Locations) ProjectStorageDisplay(IEnumerable<InstalledAppFolder> folders,
+    internal static (string Status, InstalledAppFolder[] Locations, long? Bytes, bool Partial) ProjectStorageDisplay(IEnumerable<InstalledAppFolder> folders,
         bool pending, bool failed, InstalledAppInventory? inventory)
     {
-        if (pending) return ("설치 용량 계산 중", []);
-        if (failed || inventory is null) return ("설치 정보 읽기 실패", []);
-        if (!inventory.Supported) return (InstalledAppInventory.ManagedMessage, []);
+        if (pending) return ("설치 용량 계산 중", [], null, false);
+        if (failed || inventory is null) return ("설치 정보 읽기 실패", [], null, false);
+        if (!inventory.Supported) return (InstalledAppInventory.ManagedMessage, [], null, false);
         var entries = folders.ToArray();
         var locations = entries.Where(folder => folder.RecordConfirmed && folder.Status != InstalledAppStatus.FolderMissing)
             .DistinctBy(folder => folder.Path, SafePath.FileSystemComparer).ToArray();
@@ -109,12 +128,12 @@ public sealed partial class MainWindow
         var incomplete = inventory.BlockedPaths.Count != 0 || entries.Any(folder => folder.Status != InstalledAppStatus.Confirmed &&
             (folder.Status != InstalledAppStatus.FolderMissing || folder.RecordConfirmed || folder.BlockedPaths.Count != 0));
         if (measured.Length == 0)
-            return (incomplete || locations.Length != 0 ? "설치 정보 읽기 실패" : "설치 안 됨", locations);
+            return (incomplete || locations.Length != 0 ? "설치 정보 읽기 실패" : "설치 안 됨", locations, null, incomplete);
         var saved = measured.Where(folder => folder.Previous).ToArray();
         var backup = saved.Length > 0 ? "보관 " + DiskSpace.FormatBytes(saved.Sum(folder => folder.Bytes!.Value))
             : locations.Any(folder => folder.Previous) ? "보관 크기 읽기 실패" : "보관 없음";
-        var total = DiskSpace.FormatBytes(measured.Sum(folder => folder.Bytes!.Value));
-        return ($"총 용량 {total} · {backup}" + (incomplete ? " · 일부만 읽음" : ""), locations);
+        var total = measured.Sum(folder => folder.Bytes!.Value);
+        return ($"총 용량 {DiskSpace.FormatBytes(total)} · {backup}" + (incomplete ? " · 일부만 읽음" : ""), locations, total, incomplete);
     }
 
     internal static string MiddleTrimInstallPath(string path)

@@ -8,7 +8,10 @@ internal sealed partial class PortableInstallLocation
     internal const string LongInstallMessage = "설치 폴더 이름이 길어 이 위치에는 설치할 수 없습니다";
 
     internal sealed record ShortInstall(Destination Destination, string Key, PortableInstallLocationOverride Location,
-        LauncherConfig Target, ManifestDocument Manifest);
+        LauncherConfig Target, ManifestDocument Manifest)
+    {
+        internal IReadOnlyList<DestinationSpace> Space { get; init; } = [];
+    }
 
     internal static IEnumerable<string> ShortInstallRoots(string? defaultRoot, IEnumerable<string> fixedDriveRoots)
     {
@@ -46,8 +49,35 @@ internal sealed partial class PortableInstallLocation
                 new("런처 등록 폴더", defaultRoot ? null : Path.GetDirectoryName(_physicalConfigPath))],
             source);
         var proposal = new ShortInstall(plan, key, location, target, manifest);
-        ValidateShortInstall(proposal, probe: true);
-        return proposal;
+        return proposal with { Space = ValidateShortInstall(proposal, probe: true) };
+    }
+
+    internal ShortInstall? TryPrepareRememberedShortInstall(LauncherConfig source, ManifestDocument manifest)
+    {
+        try
+        {
+            var root = RememberedShortInstallRoot(source);
+            return root is null ? null : PrepareShortInstall(source, manifest, root);
+        }
+        catch (Exception error) when (IsShortInstallError(error))
+        { return null; }
+    }
+
+    private static string? RememberedShortInstallRoot(LauncherConfig source)
+    {
+        if (source.SelectedRelease is not { } release || source.PortableInstallLocations is not { } locations)
+            return null;
+        var prefix = $"{release.ProjectId}/{release.Environment}/{release.Channel}/";
+        foreach (var key in locations.Keys.Reverse())
+        {
+            if (!key.StartsWith(prefix, SafePath.FileSystemComparison) ||
+                !key.EndsWith("/" + release.Platform, SafePath.FileSystemComparison) ||
+                SafePath.FileSystemComparer.Equals(key, release.ReleaseId)) continue;
+            if (PortableInstallLocations.Find(source, key, release.Platform) is { NewInstallOnly: true } previous &&
+                PortableInstallLocations.VersionedRoot(key, previous.InstallDirectory) is { } root)
+                return root;
+        }
+        return null;
     }
 
     internal async Task ConfirmShortInstallAsync(ShortInstall proposal, CancellationToken token)
@@ -109,23 +139,24 @@ internal sealed partial class PortableInstallLocation
         _ => false
     };
 
-    private static void ValidateShortInstall(ShortInstall proposal, bool probe)
+    private static IReadOnlyList<DestinationSpace> ValidateShortInstall(ShortInstall proposal, bool probe)
     {
         var plan = proposal.Destination;
         if (!SafePath.FileSystemComparer.Equals(plan.Root, plan.ExistingConfiguration.PortableShortInstallRoot) &&
+            !SafePath.FileSystemComparer.Equals(plan.Root, RememberedShortInstallRoot(plan.ExistingConfiguration)) &&
             !IsEmptyOrAbsent(plan.Root))
             throw new IOException("선택한 폴더에 기존 파일이 있습니다. 빈 폴더를 선택해 주세요.");
         InstallPathLength.CheckBeforeDownload(proposal.Target, proposal.Manifest);
-        ValidateDestination(plan, DiskSpace.AvailableBytes, allowNewRoot: true);
+        var space = ValidateDestination(plan, DiskSpace.AvailableBytes, allowNewRoot: true);
         if (plan.ExistingConfiguration.SelectedRelease is { } release)
             PortableInstallTopology.Check(plan.ExistingConfiguration, plan.InstallDirectory, InstallRootKind.Versioned,
                 basePath: null, release, release.ReleaseId);
 
-        if (!probe) return;
+        if (!probe) return space;
         ProbeFromExistingAncestor(plan.InstallDirectory);
         ProbeFromExistingAncestor(plan.StagingDirectory);
         // The probe's temporary directories have been removed. Reject changes made during it.
-        ValidateDestination(plan, DiskSpace.AvailableBytes, allowNewRoot: true);
+        return ValidateDestination(plan, DiskSpace.AvailableBytes, allowNewRoot: true);
     }
 
     private static void ProbeFromExistingAncestor(string directory)

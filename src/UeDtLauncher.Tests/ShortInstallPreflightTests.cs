@@ -65,6 +65,58 @@ public sealed class ShortInstallPreflightTests
         finally { root.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LongFileNameInstallsWithOrWithoutCacheAndChecksLatestWithoutDownloading(bool useCache)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-short-scratch-");
+        var app = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")[..7]);
+        try
+        {
+            var config = new LauncherConfig
+            {
+                ProjectId = "demo", TargetPlatform = "windows-x64", InstallDir = app,
+                StateRootDir = Path.Combine(root.FullName, "state"),
+                ManifestUrl = "https://updates.example.com/manifest", ManifestSignatureUrl = "https://updates.example.com/signature",
+                ManifestPublicKeyPath = Path.Combine(root.FullName, "public.pem"), RequireSignedManifests = true, LaunchAfterUpdate = false,
+                SelectedRelease = new("demo", "prod", "stable", "windows-x64", "1.0.0")
+            };
+            config.Performance.ResumeCacheBytes = useCache ? 1024 : 0;
+            LauncherPaths.ResolveInPlace(config, Path.Combine(root.FullName, "launcher.json"));
+            using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            File.WriteAllText(config.ManifestPublicKeyPath, signer.ExportSubjectPublicKeyInfoPem());
+            var entry = new string('a', 210) + ".bin";
+            Assert.InRange(Path.Combine(config.InstallDir, entry).Length, 214, 259);
+            var payload = "scratch fixture"u8.ToArray();
+            var file = new ManifestFile { Path = entry, Url = "file", Size = payload.Length,
+                Sha256 = Convert.ToHexString(SHA256.HashData(payload)) };
+            var manifest = new LauncherManifest { AppId = "demo", Version = "1.0.0", Platform = config.TargetPlatform,
+                EntryPoint = entry, BaseUrl = "https://updates.example.com/", Files = [file] };
+            var json = JsonSerializer.Serialize(manifest, JsonFiles.Options);
+            if (useCache)
+            {
+                var seed = Path.Combine(root.FullName, "seed.bin");
+                await File.WriteAllBytesAsync(seed, payload);
+                await ResumeCache.Open(config, new(manifest, json, true))!.StoreAsync(file, seed, CancellationToken.None);
+            }
+            using var transport = new ManifestTransport(json, ManifestSignatureVerifier.Sign(json, signer.ExportPkcs8PrivateKeyPem()), payload);
+            using var http = new HttpClient(transport);
+            using var engine = new LauncherEngine(config, null, null, echoToConsole: false, httpClient: http);
+            await engine.RunAsync();
+            Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(app, entry)));
+            Assert.Equal(useCache ? 0 : 1, transport.PayloadRequests);
+            await engine.RunAsync();
+            Assert.Equal(useCache ? 0 : 1, transport.PayloadRequests);
+        }
+        finally
+        {
+            if (Directory.Exists(app)) Directory.Delete(app, recursive: true);
+            root.Delete(recursive: true);
+        }
+    }
+
     private sealed class ManifestTransport(string manifest, string signature, byte[] payload) : HttpMessageHandler
     {
         internal int PayloadRequests { get; private set; }

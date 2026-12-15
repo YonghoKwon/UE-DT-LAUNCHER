@@ -12,11 +12,14 @@ public static class RuntimeHost
             if (line is null || line.Length > 128 * 1024) throw new InvalidDataException("Invalid runtime input.");
             var session = JsonSerializer.Deserialize<RuntimeHostSession>(line, JsonFiles.Options) ?? throw new InvalidDataException("Missing runtime session.");
             session.Config.SelectedRelease = session.Selection;
-            if (session.AgentEndpoint is null && session.Selection is { } selected &&
-                SimpleInstallLayout.Find(session.Config, selected.ProjectId, selected.Platform, selected.Environment, selected.Channel) is { } simple)
+            if (session.AgentEndpoint is null && session.Selection is { } selected)
             {
-                if (!SafePath.FileSystemComparer.Equals(session.Config.InstallDir, simple.Root))
+                var simple = VersionedReleasePaths.SimpleLayoutFor(session.Config, selected);
+                if (simple is not null && !SafePath.FileSystemComparer.Equals(session.Config.InstallDir, simple.Root))
                     throw new InvalidDataException("Runtime simple folder does not match the launch request.");
+                if (PortableInstallLocations.NewInstallOverride(session.Config) is { } saved &&
+                    !SafePath.FileSystemComparer.Equals(session.Config.InstallDir, saved.InstallDirectory))
+                    throw new InvalidDataException("Runtime saved installation folder does not match the launch request.");
                 session.Config.SimpleLayout = simple;
             }
             NativeProcessFamily.PrepareHost();
