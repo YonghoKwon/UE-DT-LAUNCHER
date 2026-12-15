@@ -19,6 +19,28 @@ public class JsonFilesTests
         Assert.Empty(Directory.EnumerateFiles(temp.Path, "*.tmp"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WindowsReplacementHonorsTheReadersDeleteSharing(bool shareDelete)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "state.json");
+        await JsonFiles.WriteAsync(path, new InstallState { Version = "old" });
+        using (var reader = File.Open(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | (shareDelete ? FileShare.Delete : FileShare.None)))
+        {
+            if (shareDelete)
+                await JsonFiles.WriteAsync(path, new InstallState { Version = "new" });
+            else
+                await Assert.ThrowsAnyAsync<IOException>(() => JsonFiles.WriteAsync(path, new InstallState { Version = "new" }));
+            Assert.Equal("old", (await JsonSerializer.DeserializeAsync<InstallState>(reader, JsonFiles.Options))?.Version);
+        }
+        Assert.Equal(shareDelete ? "new" : "old", (await JsonFiles.ReadAsync<InstallState>(path)).Version);
+        Assert.Empty(Directory.EnumerateFiles(temp.Path, "*.tmp"));
+    }
+
     [Fact]
     public async Task WriteAsync_SerializationFailurePreservesExistingJson()
     {

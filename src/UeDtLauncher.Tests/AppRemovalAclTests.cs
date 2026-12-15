@@ -368,17 +368,17 @@ public sealed class AppRemovalAclTests(ITestOutputHelper output)
     }
 
     [SupportedOSPlatform("windows")]
-    internal static string ModifiableParent(string parent)
+    internal static string ModifiableParent(string parent, string name = "public-apps")
     {
-        var directory = Directory.CreateDirectory(Path.Combine(parent, "public-apps"));
+        var directory = Directory.CreateDirectory(Path.Combine(parent, name));
         AllowInheritedModify(directory);
         return directory.FullName;
     }
 
     [SupportedOSPlatform("windows")]
-    internal static string InstallParentWithInheritedModify(string localParent)
+    internal static string InstallParentWithInheritedModify(string localParent, string localName = "public-apps")
     {
-        if (Environment.GetEnvironmentVariable("UE_DT_R14_6B_TEST_DRIVE") != "1") return ModifiableParent(localParent);
+        if (Environment.GetEnvironmentVariable("UE_DT_R14_6B_TEST_DRIVE") != "1") return ModifiableParent(localParent, localName);
         var directory = Directory.CreateDirectory(Path.Combine(@"D:\", "uedt-r14-6b-" + Guid.NewGuid().ToString("N")));
         var inherited = false;
         foreach (FileSystemAccessRule rule in directory.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)))

@@ -80,11 +80,13 @@ internal static class RuntimeStatePersistence
     private const uint DeleteAccess = 0x00010000;
     private const uint OpenExisting = 3;
 
-    private static void ReplaceWindows(string source, string destination)
+    internal static void ReplaceWindows(string source, string destination)
     {
-        using var handle = CreateFile(SafePath.ToWindowsExtendedPath(source), DeleteAccess, FileShare.ReadWrite | FileShare.Delete,
-            IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        const uint readAttributes = 0x80, openReparsePoint = 0x00200000;
+        using var handle = CreateFile(SafePath.ToWindowsExtendedPath(source), DeleteAccess | readAttributes, FileShare.ReadWrite | FileShare.Delete,
+            IntPtr.Zero, OpenExisting, openReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid) throw RenameError(Marshal.GetLastPInvokeError());
+        _ = WindowsPathLease.ReadFileStamp(handle);
 
         // FILE_RENAME_INFO contains flags, an aligned null directory handle, then the byte count and UTF-16 name.
         var name = Encoding.Unicode.GetBytes(SafePath.ToWindowsExtendedPath(destination) + "\0");
@@ -97,12 +99,12 @@ internal static class RuntimeStatePersistence
         var error = WindowsRenameError.Value ?? (SetFileInformationByHandle(handle, FileRenameInfoEx, buffer, (uint)buffer.Length)
             ? 0 : Marshal.GetLastPInvokeError());
         if (error is 1 or 50 or 87 or 120)
-            throw new IOException("Atomic runtime snapshot replacement requires FileRenameInfoEx with POSIX semantics.", new Win32Exception(error));
+            throw new IOException("Atomic Windows snapshot replacement requires FileRenameInfoEx with POSIX semantics.", new Win32Exception(error));
         if (error != 0) throw RenameError(error);
     }
 
     private static IOException RenameError(int error) =>
-        new("Runtime snapshot could not be atomically replaced.", new Win32Exception(error));
+        new("Windows snapshot could not be atomically replaced.", new Win32Exception(error));
 
     internal static void FlushLinuxDirectory(string path)
     {

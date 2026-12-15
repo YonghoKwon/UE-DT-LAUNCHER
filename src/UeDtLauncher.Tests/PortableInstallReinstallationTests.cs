@@ -336,7 +336,7 @@ public sealed class PortableInstallReinstallationTests
                 var sentinel = Path.Combine(old, "keep.txt");
                 await File.WriteAllTextAsync(sentinel, "previous launcher and app");
                 Assert.Throws<IOException>(() => edit.PrepareShortInstall(source, verified, old));
-                var readOnly = Directory.CreateDirectory(Path.Combine(root, "denied"));
+                var readOnly = Directory.CreateDirectory(Path.Combine(root, "d"));
                 using (var identity = WindowsIdentity.GetCurrent())
                 {
                     var originalAcl = readOnly.GetAccessControl();
@@ -350,7 +350,8 @@ public sealed class PortableInstallReinstallationTests
                 var destination = Path.Combine(root, "v");
                 if (removalFixture)
                 {
-                    var parent = AppRemovalAclTests.InstallParentWithInheritedModify(root);
+                    // Keep the fixture as short as the neighboring relocation case, even with CI's deep TEMP.
+                    var parent = AppRemovalAclTests.InstallParentWithInheritedModify(root, "p");
                     destination = Assert.Single(PortableInstallLocation.ShortInstallRoots(null, [parent]));
                 }
                 var proposal = edit.PrepareShortInstall(source, verified, destination);

@@ -79,7 +79,18 @@ public static class JsonFiles
                         throw new IOException("Cannot atomically create configuration without replacing an existing file.",new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
                 }
             }
-            else File.Move(tempPath, fullPath, overwrite);
+            else
+            {
+                try { File.Move(tempPath, fullPath, overwrite); }
+                catch (Exception error) when (OperatingSystem.IsWindows() && overwrite &&
+                    (error is IOException or UnauthorizedAccessException) && (error.HResult & 0xffff) is 5 or 32 &&
+                    File.Exists(fullPath) && !SafePath.IsReparsePoint(fullPath))
+                {
+                    // Win32 MoveFileEx can refuse replacement even if every reader shares deletion.
+                    // An atomic POSIX rename preserves those readers' snapshots and still honors locks.
+                    RuntimeStatePersistence.ReplaceWindows(tempPath, fullPath);
+                }
+            }
         }
         finally
         {
