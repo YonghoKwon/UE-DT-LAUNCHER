@@ -17,6 +17,10 @@ internal sealed record UninstallFile(string Path, long Bytes, string Identity, s
     public bool SharedWrite { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ProtectedPermissions { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SharedWriterSids { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WriteDeleteSids { get; init; }
 }
 
 internal static partial class LogFileCleanup
@@ -174,7 +178,10 @@ internal static partial class LogFileCleanup
         var digest = Convert.ToHexString(hash.GetHashAndReset());
         if (proof(path, file) != before) throw new IOException("파일이 바뀌었습니다.");
         return new(path, before.Bytes, Identity(before), digest, verifiedSlot, mountRoot, currentOwnerOnly, before.FileId)
-        { SharedWrite = before.SharedWrite, ProtectedPermissions = !before.PlainInheritance };
+        {
+            SharedWrite = before.SharedWrite, ProtectedPermissions = !before.PlainInheritance,
+            SharedWriterSids = before.SharedWrite ? before.SharedWriterSids : null, WriteDeleteSids = before.WriteDeleteSids
+        };
     }
 
     private static string Identity(Item item) => $"{item.Directory}/{item.File}";

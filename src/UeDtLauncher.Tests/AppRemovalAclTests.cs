@@ -11,6 +11,51 @@ namespace UeDtLauncher.Tests;
 public sealed class AppRemovalAclTests(ITestOutputHelper output)
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SharedRecordWriterMustAlsoHaveWriteAndDeleteOnTheListedFile(bool simple, bool differentWriter)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        var (app, metadata, _) = await PlaceSharedInstallation(fixture, simple);
+        using var current = WindowsIdentity.GetCurrent();
+        const InheritanceFlags children = InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit;
+        var authenticated = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+        // The note inherits the root ACL, not the separate record directory ACL.
+        var rootAcl = new DirectoryInfo(app).GetAccessControl();
+        rootAcl.SetAccessRuleProtection(true, preserveInheritance: false);
+        rootAcl.AddAccessRule(new FileSystemAccessRule(current.User!, FileSystemRights.FullControl,
+            children, PropagationFlags.None, AccessControlType.Allow));
+        rootAcl.AddAccessRule(new FileSystemAccessRule(authenticated, FileSystemRights.ReadAndExecute,
+            children, PropagationFlags.None, AccessControlType.Allow));
+        if (differentWriter)
+            rootAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                FileSystemRights.Modify, children, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(app).SetAccessControl(rootAcl);
+        AllowInheritedModify(new DirectoryInfo(metadata));
+        var rootNotes = Path.Combine(app, "notes.txt");
+        await File.WriteAllTextAsync(rootNotes, "notes at the install root");
+        var records = await RewriteRecords(fixture, metadata, simple, manifest => manifest.Files.Add(new()
+        { Path = "notes.txt", Size = new FileInfo(rootNotes).Length, Sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(rootNotes))) }));
+        var file = LogFileCleanup.ReadUninstallFile(rootNotes, appDataRoot: app);
+        Assert.Contains(authenticated.Value, records.SharedWriterSids);
+        Assert.False(file.ProtectedPermissions);
+        Assert.DoesNotContain(authenticated.Value, file.WriteDeleteSids);
+        var reader = Reader(fixture);
+        var plan = reader.ReadAppRemoval("fixture", app, default);
+        var target = Assert.Single(plan.Targets);
+        Assert.Null(target.Block);
+        var note = Assert.Single(target.Items, item => item.Path == rootNotes);
+        Assert.False(note.Selected(includeData: false));
+        Assert.True(note.Selected(includeData: true));
+        var result = Reader(fixture).ApplyAppRemoval(plan, includeData: false);
+        Assert.False(result.Incomplete);
+        Assert.Equal("notes at the install root", File.ReadAllText(Path.Combine(Assert.Single(result.Folders), "notes.txt")));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task LauncherUninstallCanIncludeOwnedAppsWithInheritedModify(bool simple)

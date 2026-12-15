@@ -24,6 +24,7 @@ internal sealed partial class PortableUninstall
     internal AppRemovalPlan ReadAppRemoval(string project, string? selectedPath, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        using var verification = new CancellationTokenSource(LegacyVerificationBudget);
         var settings = ReadRemovalConfiguration();
         var inventory = ReadAppRemovalInventory(token);
         var targets = inventory.Folders.Where(app => Paths.Equals(app.Project, project) &&
@@ -31,7 +32,7 @@ internal sealed partial class PortableUninstall
             !app.RemovalComplete &&
             (app.Status != InstalledAppStatus.FolderMissing || app.RecordConfirmed)).ToArray();
         if (targets.Length == 0) throw new Refused("선택한 설치 폴더가 바뀌었습니다. 설치 정보를 다시 확인하세요.");
-        var plans = targets.Select(app => ReadRemovalTarget(app, inventory, token)).ToArray();
+        var plans = targets.Select(app => ReadRemovalTarget(app, inventory, token, verification.Token)).ToArray();
         if (selectedPath is null && inventory.BlockedPaths.Count != 0)
             throw new Refused("모든 설치 폴더를 확인할 수 없습니다. 설치 위치와 접근 권한을 확인하세요.");
         if (ReadRemovalConfiguration() != settings) throw ChangedRemoval();
@@ -62,7 +63,7 @@ internal sealed partial class PortableUninstall
     }
 
     private AppRemovalTarget ReadRemovalTarget(InstalledAppFolder app, InstalledAppInventory inventory, CancellationToken token,
-        bool lockHeld = false)
+        CancellationToken verification, bool lockHeld = false)
     {
         entries.Clear();
         blocks.Clear();
@@ -150,7 +151,7 @@ internal sealed partial class PortableUninstall
             {
                 if (app.Simple && Directory.EnumerateFileSystemEntries(app.Metadata).Any(path => !recordPaths.Contains(path)))
                     throw new Refused("단순 폴더의 설치 기록에 예상하지 않은 파일이 있습니다.");
-                ReadApplication(app, ownsJournal: !app.Previous, token, projectRemoval: true);
+                ReadApplication(app, ownsJournal: !app.Previous, token, verification, projectRemoval: true);
                 if (blocks.Count != 0) throw new Refused(blocks.First());
                 if (entries.TryGetValue(app.Path, out var kept)) throw new Refused(kept.Reason);
                 var manifest = projectRemovalManifest ?? throw ChangedRemoval();
@@ -307,6 +308,7 @@ internal sealed partial class PortableUninstall
 
     internal AppRemovalResult ApplyAppRemoval(AppRemovalPlan approved, bool includeData)
     {
+        using var verification = new CancellationTokenSource(LegacyVerificationBudget);
         using var settings = File.Open(configuration, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (ReadRemovalConfiguration() != approved.Configuration) throw ChangedRemoval();
         var inventory = ReadAppRemovalInventory(CancellationToken.None);
@@ -326,7 +328,7 @@ internal sealed partial class PortableUninstall
                 _ = PortableUninstallFiles.Attributes(path);
                 using var held = SingleInstanceLock.Acquire(path);
                 RefreshRemovalRegistrations();
-                var current = ReadRemovalTarget(app, inventory, CancellationToken.None, lockHeld: true);
+                var current = ReadRemovalTarget(app, inventory, CancellationToken.None, verification.Token, lockHeld: true);
                 if (current.Block is not null) throw new Refused(current.Block);
                 if (current.Identity != plan.Identity || !SameRemovalPhase(current.Prior, plan.Prior)) throw ChangedRemoval();
                 var result = ApplyRemovalTarget(plan, current, includeData);
