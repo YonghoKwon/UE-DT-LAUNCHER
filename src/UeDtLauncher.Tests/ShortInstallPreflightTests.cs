@@ -73,7 +73,14 @@ public sealed class ShortInstallPreflightTests
     {
         if (!OperatingSystem.IsWindows()) return;
         var root = Directory.CreateTempSubdirectory("uedt-short-scratch-");
-        var app = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")[..7]);
+        var entry = new string('a', 210) + ".bin";
+        var folder = Guid.NewGuid().ToString("N")[..7];
+        // The CI authority fixture deliberately places TEMP in a deep directory.
+        var app = new[] { Path.GetTempPath(),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) }
+            .Where(Path.IsPathFullyQualified).Select(parent => Path.Combine(parent, folder))
+            .First(candidate => Path.Combine(candidate, entry).Length <= 259);
         var ownsApp = false;
         try
         {
@@ -91,7 +98,6 @@ public sealed class ShortInstallPreflightTests
             LauncherPaths.ResolveInPlace(config, Path.Combine(root.FullName, "launcher.json"));
             using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             File.WriteAllText(config.ManifestPublicKeyPath, signer.ExportSubjectPublicKeyInfoPem());
-            var entry = new string('a', 210) + ".bin";
             Assert.InRange(Path.Combine(config.InstallDir, entry).Length, 214, 259);
             var payload = "scratch fixture"u8.ToArray();
             var file = new ManifestFile { Path = entry, Url = "file", Size = payload.Length,
