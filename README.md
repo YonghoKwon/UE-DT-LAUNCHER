@@ -86,11 +86,15 @@
 
 ### 프로젝트 설치 위치
 
-프로젝트 상세에서 설치 버전·위치·용량을 확인하고 **폴더 열기**를 누릅니다.
+프로젝트 상세에서 설치 버전·위치·용량을 확인하고 **폴더 열기**, 개별 **삭제**, **모두 삭제**를 선택할 수 있습니다.
 
-<img width="800" src="docs/images/windows-project-storage.png" alt="프로젝트 상세의 설치 위치, 용량, 폴더 열기 버튼">
+<img width="800" src="docs/images/windows-project-storage.png" alt="프로젝트 상세에 총 용량과 모두 삭제 버튼이 표시되고, 설치 위치마다 폴더 열기, 경로 복사, 삭제 버튼이 있는 화면">
 
-> 삭제 버튼이 포함된 최종 화면은 이 자리에 들어갑니다.
+<details>
+<summary>삭제 확인 화면</summary>
+<p>삭제할 용량과 남길 파일을 확인합니다. 앱이 만든 파일과 직접 추가한 파일도 지우려면 해당 옵션을 선택합니다.</p>
+<p><img width="800" src="docs/images/windows-app-removal.png" alt="삭제 확인 창에 비워질 용량, 남는 항목, 앱 파일도 삭제하는 선택란, 대상 설치 위치와 취소·삭제 버튼이 표시됩니다."></p>
+</details>
 
 ### 런처 업데이트 복구
 
@@ -116,7 +120,7 @@
 
 경로가 너무 길면 런처가 짧은 설치 폴더와 필요한 공간을 보여 줍니다.
 
-<img width="800" src="docs/images/windows-short-install.png" alt="짧은 설치 폴더 선택 창에 추천 폴더와 다른 폴더 고르기, 이 폴더로 설치 버튼이 표시됩니다.">
+<img width="640" src="docs/images/windows-short-install.png" alt="짧은 설치 폴더 선택 창에 추천 폴더와 다른 폴더 고르기, 이 폴더로 설치 버튼이 표시됩니다.">
 
 ## 바로 쓰는 명령
 
