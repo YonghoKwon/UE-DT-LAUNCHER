@@ -42,7 +42,7 @@ SUBSHELL_RUN = re.compile(
     r'(?:(?:2>&1|2>>"\$log") \| tee -a -- "\$log"|</dev/null >>"\$log" 2>&1)$'
 )
 GUARDED_LINUX_UPDATE = re.compile(
-    r"^\(cd '[^'\n]+' &&\nc='[^'\n]+' &&\n"
+    r"^\(cd '[^'\n]+' &&\n(?:umask 077 &&\n)?c='[^'\n]+' &&\n"
     r'\./UeDtLauncher run --no-launch --config "\$c" && '
     r'\./UeDtLauncher run --no-launch --config "\$c" &&\n'
     r'~/bin/uedt-linux update --launcher "\$PWD/UeDtLauncher" --config "\$c"\)$'

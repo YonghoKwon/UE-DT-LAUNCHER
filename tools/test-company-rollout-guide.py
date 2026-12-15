@@ -1978,6 +1978,11 @@ def guide_124_tests(base):
     assert extract_check[2] == "powershell"
     assert windows_extract.index("2. 반입 폴더") < extract_check.start() < windows_extract.index("3. ZIP")
     assert short.RESULT.search(windows_extract, extract_check.end(), windows_extract.index("3. ZIP"))
+    linux_steps = dict(short.split_steps(chapters["3"]))
+    first_linux, = short.FENCE.finditer(linux_steps["[선택] 1.2.2 이하에서 짧은 Linux 명령 준비와 반영"])
+    assert first_linux[3].splitlines()[1] == "umask 077 &&"
+    assert "1.2.3의 짧은 명령도 이 경고 뒤에 활성 런처 확인에 실패하면" in linux_steps[short.LINUX_REPAIR_STEP]
+    assert "`staging`이나 `launcher-update-state`" in linux_steps[short.LINUX_REPAIR_STEP]
     assert f"{version} 버전으로" in public and f"{version}으로" not in public
     pair_check = app["2/7 결과 파일 두 개 확인"]
     assert "확장자 앞 이름이 같은 파일 두 개" in pair_check
@@ -1995,6 +2000,7 @@ def guide_124_tests(base):
     server_rollback = dict(short.split_steps(chapters["10"]))["[복구] 서버와 런처 권장판"]
     assert [block[3].strip() for block in short.FENCE.finditer(server_rollback)] == ["uedt-server rollback"]
     assert "명령이 PATH에 없으면 `~/bin/uedt-server rollback`" in server_rollback
+    assert "3D 앱 권장판**을 먼저 실행" in server_rollback
     recovery, = [block[3] for block in short.FENCE.finditer(chapters["7"]) if "launcher-update" in block[3]]
     assert [len(line) for line in recovery.splitlines()] == [90, 97, 100]
     mutations = (
