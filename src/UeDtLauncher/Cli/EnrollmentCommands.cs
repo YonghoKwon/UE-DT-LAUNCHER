@@ -51,6 +51,7 @@ public static partial class Program
 
         string publicPem;
         try { publicPem = EnrollmentPublicKey(name, keyId, layout).PublicKeyPem; }
+        catch (CredentialPathAdvice) { throw; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or CryptographicException or JsonException or InvalidDataException)
         {
             // OS and JSON errors can contain the credential path. Keep this diagnostic local and fixed.
