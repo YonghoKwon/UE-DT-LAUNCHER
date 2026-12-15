@@ -20,6 +20,30 @@ namespace UeDtLauncher.Tests;
 
 public sealed class ProjectCardsTests
 {
+    [AvaloniaFact]
+    public async Task RetainedAppFileConflictLeavesTheSameInstallActionAvailable()
+    {
+        using var fixture = new Fixture { Allowed = ["a"] };
+        await fixture.Refresh();
+        var install = fixture.Find<Button>("primary-action");
+        Assert.Equal("설치", AutomationProperties.GetName(install));
+        var path = Path.Combine(fixture.Model.Config.InstallDir, "version.txt");
+        fixture.Backend.NextInstallationError = new RetainedAppFilesConflict(Path.GetDirectoryName(path)!, [path], 1);
+        Click(install);
+        await WaitFor(() => fixture.Window.OwnedWindows.Any());
+        var conflict = Assert.Single(fixture.Window.OwnedWindows);
+        Assert.Contains(conflict.GetLogicalDescendants().OfType<TextBlock>(), text => text.Text == path);
+        Assert.Contains(conflict.GetLogicalDescendants().OfType<Button>(), button => (button.Content as TextBlock)?.Text == "폴더 열기");
+        conflict.Close();
+        await WaitFor(() => !fixture.Model.Running);
+        install = fixture.Find<Button>("primary-action");
+        Assert.True(install.IsEnabled);
+        Assert.Equal("설치", AutomationProperties.GetName(install));
+        Click(install);
+        await WaitFor(() => fixture.Backend.Executions == 2 && !fixture.Model.Running);
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("primary-action")));
+    }
+
     [AvaloniaTheory]
     [InlineData(1120, 740, 1.0)]
     [InlineData(1120, 740, 1.25)]
@@ -1068,6 +1092,7 @@ public sealed class ProjectCardsTests
         public TaskCompletionSource? FirstCheck { get; set; }
         public Dictionary<int, TaskCompletionSource> CheckBarriers { get; } = new();
         public TaskCompletionSource? CompleteExecution { get; set; }
+        public Exception? NextInstallationError { get; set; }
         public TaskCompletionSource? PreviousCatalog { get; set; }
         public RuntimeObservation? Runtime { get; set; } = new(RuntimeState.Quiescent, "fixture", "fixture");
         public RuntimeObservation? PreviousRuntime { get; set; } = new(RuntimeState.Quiescent, "fixture", "fixture");
@@ -1145,6 +1170,11 @@ public sealed class ProjectCardsTests
             Assert.False(launch);
             Assert.Equal(DamagedReadback is not null && DamagedReadback == context.Selection, repair);
             ExecutedRepair = repair;
+            if (NextInstallationError is { } error)
+            {
+                NextInstallationError = null;
+                throw error;
+            }
             try
             {
                 if (CompleteExecution is { } barrier) await barrier.Task.WaitAsync(token);

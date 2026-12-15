@@ -194,6 +194,14 @@ public sealed class PortableAppRemovalTests
         var busy = Reader(fixture).ReadAppRemoval("fixture", Path.GetDirectoryName(first), default);
         Assert.NotNull(Assert.Single(busy.Targets).Block);
         File.Delete(busyRecord);
+        var registry = new OperationRegistry(Path.Combine(fixture.Settings().StateRootDir, "operations"));
+        var selection = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", "1.0.0");
+        using (var operation = registry.Begin(Guid.NewGuid().ToString("N"), RuntimeIdentities.Current(), selection))
+        {
+            var active = Reader(fixture).ReadAppRemoval("fixture", Path.GetDirectoryName(first), default);
+            Assert.Contains("진행 중", Assert.Single(active.Targets).Block);
+            operation.Finish(committed: false, failed: true);
+        }
         var all = Reader(fixture).ReadAppRemoval("fixture", null, default);
         Assert.Equal(3, all.Targets.Length);
         Assert.False(Reader(fixture).ApplyAppRemoval(all, includeData: false).Incomplete);

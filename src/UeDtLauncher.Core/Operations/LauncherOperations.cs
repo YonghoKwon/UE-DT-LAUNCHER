@@ -134,7 +134,7 @@ public sealed class OperationRegistry(string root)
         return (visible.OrderBy(status => status.Id, StringComparer.Ordinal).ToArray(), incomplete);
     }
 
-    internal void RequireRelocationIdle(ReleaseSelection? selection, RuntimeIdentity? peer = null)
+    internal void RequireRelocationIdle(ReleaseSelection? selection, RuntimeIdentity? peer = null, bool allowFailed = false)
     {
         if (!Directory.Exists(root)) return;
         var paths = Directory.EnumerateFiles(root, "*.json").Take(RecordLimit + 1).ToArray();
@@ -145,7 +145,7 @@ public sealed class OperationRegistry(string root)
             var record = ReadRecord(SafePath.ResolveInsideChecked(root, Path.GetFileName(path)));
             var active = IsOwned(path + ".active.lock");
             var matches = record.Selection == selection || (record.Selection is null && active);
-            if (!matches || (!active && record.Phase is ("Completed" or "Discarded"))) continue;
+            if (!matches || !active && (record.Phase is "Completed" or "Discarded" || allowFailed && record.Phase == "Failed")) continue;
             OperationStatus? visible = null;
             var id = Path.GetFileNameWithoutExtension(path);
             if (peer is not null)

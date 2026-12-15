@@ -90,9 +90,12 @@ internal sealed partial class PortableUninstall
             try
             {
                 var selection = new ReleaseSelection(app.Project, app.Environment!, app.Channel!, config.TargetPlatform, app.Version);
-                registry.RequireRelocationIdle(selection);
+                // The transaction boundary above protects unfinished filesystem work.
+                // A closed, failed preflight has no installation work left to finish.
+                registry.RequireRelocationIdle(selection, allowFailed: true);
                 if (host.Version is { } hostVersion && !Paths.Equals(app.Path, host.Path))
-                    registry.RequireRelocationIdle(new(host.Project, host.Environment!, host.Channel!, config.TargetPlatform, hostVersion));
+                    registry.RequireRelocationIdle(new(host.Project, host.Environment!, host.Channel!, config.TargetPlatform, hostVersion),
+                        allowFailed: true);
             }
             catch (RelocationBlockedException)
             { throw new Refused("설치·업데이트·복구 작업이 진행 중이거나 기록이 남아 있습니다. 해당 작업을 먼저 끝내 주세요."); }

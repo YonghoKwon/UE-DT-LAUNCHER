@@ -229,6 +229,7 @@ public sealed partial class MainWindow : Window
     {
         if (_running || _trayExitPending) return;
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }
+        var stateBeforeOperation = _viewModel.GeneralState;
         _running = true; SetBusy(true);
         var operation = launch ? LauncherUiOperation.Launch : repair ? LauncherUiOperation.Repair : LauncherUiOperation.Update;
         var history = BeginDeveloperHistory(launch ? "실행" : repair ? "복구" : "업데이트");
@@ -313,6 +314,7 @@ public sealed partial class MainWindow : Window
         {
             RecordTrayWorkResult(TrayWorkResult.Failed);
             history?.Finish(LauncherHistoryResult.Failed);
+            _viewModel.GeneralState = stateBeforeOperation;
             _presentation.Complete(conflict.Message, showCompletion: false);
             await ShowRetainedAppFilesConflictAsync(conflict);
         }
