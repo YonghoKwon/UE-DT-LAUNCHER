@@ -961,6 +961,11 @@ def check_next_release_version(base, commit):
     assert f"{version} 버전으로" in next_guide and f"{version}으로" not in next_guide
     start = next_guide.split("## 시작 버전과 바뀐 점\n", 1)[1].split("\n## ", 1)[0]
     assert "승인된 릴리스의 적용 범위를 확인" in start and "1.2.3" not in start
+    for path in (public / guide.guide_name(version), staging / name):
+        future = path.read_text(encoding="utf-8")
+        assert "인증키 권한 오류" not in future and "chmod -v go-w ~/.local ~/.local/share" not in future
+        assert "1.2.3의 첫 `uedt-linux update`" not in future
+        assert "[제거] Windows 3D 앱" in future
     shutil.copyfile(staging / name, private / name)
     write_json(root / "environment.json", {})
     checksums.write_manifest(public)
@@ -1542,6 +1547,8 @@ def short_guide_tests(base):
     subprocess.run(command, check=True)
     public_path = root / guide.guide_name("1.2.3")
     public = public_path.read_text(encoding="utf-8")
+    assert "[선택] 인증키 권한 오류" not in public
+    assert "[제거] Windows 3D 앱" not in public
     help_sources = {
         "uedt-server": (guide.REPO / "packaging/linux/dt-setup/tools/uedt-server", "print_help"),
         "uedt-linux": (guide.REPO / "scripts/uedt-linux", "cmd_help"),
@@ -1984,9 +1991,19 @@ def guide_124_tests(base):
     assert f"1.2.3보다 이전 버전에서 직접 올리는 경로는 {version} 최종 반영에서 확인하지 않았습니다." in public
     assert len(list(short.FENCE.finditer(chapters["1"]))) == 1
     linux_steps = dict(short.split_steps(chapters["3"]))
-    assert list(linux_steps) == ["1/1 런처 업데이트", short.LINUX_REPAIR_STEP]
+    assert list(linux_steps) == ["1/1 런처 업데이트", short.LINUX_REPAIR_STEP, "[선택] 인증키 권한 오류"]
     assert "짧은 명령에서 **런처 업데이트 확인 실패 · 업데이트 폴더의 위치 또는 권한 문제**" in linux_steps[short.LINUX_REPAIR_STEP]
     assert "`staging`이나 `launcher-update-state`" in linux_steps[short.LINUX_REPAIR_STEP]
+    credential_step = linux_steps["[선택] 인증키 권한 오류"]
+    inspect, repair, retry = [block[3].strip() for block in short.FENCE.finditer(credential_step)]
+    assert all("\n" not in command and len(command) <= 100 for command in (inspect, repair, retry))
+    assert inspect == "ls -ld ~/.local ~/.local/share ~/.local/share/'UE-DT Launcher'/credentials"
+    assert repair == "chmod -v go-w ~/.local ~/.local/share" and retry == "uedt-linux update"
+    assert "세 줄이 모두 `d`로 시작하고 소유자가 이 등록 계정이며 `credentials`가 보일 때만" in credential_step
+    assert "`XDG_DATA_HOME`을 지정해 등록했거나 경로에 링크·마운트·다른 소유자" in credential_step
+    assert all(result in credential_step for result in ("changed from 0775", "retained as 0700", "유지하였습니다"))
+    assert "오류가 나오면 멈추고 관리자에게 문의합니다." in credential_step
+    assert "credential-access-denied" in credential_step and "1.2.4부터" in credential_step
     assert f"{version} 버전으로" in public and f"{version}으로" not in public
     pair_check = app["2/7 결과 파일 두 개 확인"]
     assert "확장자 앞 이름이 같은 파일 두 개" in pair_check
@@ -2025,6 +2042,13 @@ def guide_124_tests(base):
     pilot = app["[선택] 일반 Windows PC 한 대에서 확인"]
     assert all(label in pilot for label in ("**설치**", "**업데이트**", "**실행**", "(#chapter-10)"))
     assert "이전 권장판이 있으면 운영자가" in pilot
+    app_removal = dict(short.split_steps(chapters["10"]))["[제거] Windows 3D 앱"]
+    removal_source = (guide.REPO / "src/UeDtLauncher/Gui/MainWindowAppRemoval.cs").read_text(encoding="utf-8")
+    for label in ("모두 삭제", "앱이 만든 설정·로그·저장 파일과 직접 넣은 파일도 삭제",
+                  "폴더 열기", "남긴 파일과 새 설치 경로가 겹칩니다", "3D 앱 삭제 완료", "3D 앱 삭제 · 일부 남음"):
+        assert f'"{label}"' in removal_source and f"**{label}**" in app_removal
+    assert "같은 드라이브의 보존 폴더" in app_removal and "**런처 제거...**" in app_removal
+    assert not list(short.FENCE.finditer(app_removal))
     server_rollback = dict(short.split_steps(chapters["10"]))["[복구] 서버와 런처 권장판"]
     assert [block[3].strip() for block in short.FENCE.finditer(server_rollback)] == ["uedt-server rollback"]
     assert "명령이 PATH에 없으면 `~/bin/uedt-server rollback`" in server_rollback

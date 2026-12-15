@@ -505,6 +505,9 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         else:
             recovery = ""
         template = before + recovery + after
+        before, credential_recovery, after = marked(
+            template, "<!-- credential-recovery-1.2.4:begin -->\n", "<!-- credential-recovery-1.2.4:end -->\n")
+        template = before + (credential_recovery if version == "1.2.4" else "") + after
     fields["CONTENTS"] = contents(template)
     public = add_navigation(re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: fields[match[1]], template))
     # The Windows converter allows edits only in the company-value column.
