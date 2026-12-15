@@ -119,7 +119,7 @@ $resultBody = $before + "<!-- company-values:begin -->`n" + ($lines -join "`n") 
 $hashes = @([regex]::Matches($doc, '(?m)^\| [A-Za-z0-9._-]+ \| [1-9][0-9]* \| ([a-f0-9]{64}) \|$') |
     ForEach-Object { $_.Groups[1].Value })
 if (!$hashes.Count) { throw '공개 가이드의 자산 표를 확인하세요.' }
-foreach ($code in [regex]::Matches($resultBody, '(?ms)^\x60{3}(?:bash|powershell)\n(.*?)^\x60{3}$')) {
+foreach ($code in [regex]::Matches($resultBody, '(?ms)^ {0,3}\x60{3}(?:bash|powershell)\n(.*?)^ {0,3}\x60{3}$')) {
     foreach ($line in $code.Groups[1].Value.TrimEnd("`n").Split("`n")) {
         if ($line.Length -gt 100 -and !@($hashes | Where-Object { $line.Contains($_) }).Count) {
             $fields = @($values.Keys | Where-Object { $line.Contains($values[$_]) }) -join ', '

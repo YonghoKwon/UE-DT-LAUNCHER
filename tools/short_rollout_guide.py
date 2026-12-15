@@ -48,7 +48,7 @@ CHAPTER = re.compile(r"^## (\d+)\. (.+)$", re.M)
 STEP = re.compile(r"^### (?:▸ )?(.+)$", re.M)
 FENCE = re.compile(r"^ *(\x60{3,}|~{3,})(\w*) *\n(.*?)^ *\1 *$", re.M | re.S)
 ROLE = re.compile(r"^\[장비 · 계정\] \S.*$", re.M)
-RESULT = re.compile(r"^정상 화면 · \S.*$", re.M)
+RESULT = re.compile(r"^ {0,3}정상 화면 · \S.*$", re.M)
 END = "여기까지 하면 이 장은 끝입니다."
 CHAPTER_TITLES = (
     "패키징 서버 업데이트", "패키징 서버 처음 설치", "Linux 런처 업데이트", "Linux 런처 처음 설치",
@@ -58,6 +58,10 @@ CHAPTER_TITLES = (
 COMMAND_CHAPTERS = {1, 2, 3, 4, 5, 6, 8}
 REQUIRED_BLOCK_COUNTS = {1: (0, 1), 2: (1, 1, 0, 1), 3: (1,), 4: (1, 1, 1, 2),
                          5: (0,), 6: (1, 0, 1, 0), 8: (1, 1, 1, 1, 1)}
+MODERN_BLOCK_COUNTS = {**REQUIRED_BLOCK_COUNTS, 2: (1, 1, 0, 1, 0), 8: (0, 0, 0, 1, 0, 1, 1)}
+GENERAL_EXE_TOKEN = "@GENERAL_EXE_SHA256@"
+FIRST_START_STEP = "[선택] 1.2.3에서 1.2.4 첫 시작에 실패한 경우"
+GUIDE_VERSION = re.compile(r"# DT 런처 (\d+\.\d+\.\d+) 반영 가이드\n")
 HELP_SECTIONS = {"[선택] 패키징 서버 명령": "uedt-server", "[선택] Linux 런처 명령": "uedt-linux"}
 LINUX_REPAIR_STEP = "[선택] 권한 오류가 나왔을 때만"
 LINUX_REPAIR_MAX_LINES = 15
@@ -183,6 +187,7 @@ def add_navigation(text):
     chapters_and_links = []
     targets = {"#" + heading_slug(f"{i}. {title}"): f"#chapter-{i}"
                for i, title in enumerate(CHAPTER_TITLES, 1)}
+    targets["#목차"] = "#toc"
     for number, chapter in enumerate(chapters, 1):
         heading, _, body = chapter.partition("\n")
         navigation = chapter_navigation(number)
@@ -259,13 +264,14 @@ def check_cli_help(program, source, function_name):
     return flags, options, results
 
 
-def help_alias_note(help_details):
+def help_alias_note(help_details, version):
     aliases = [flag for flag in help_details["uedt-server"][0]
                if flag != "help" and flag in help_details["uedt-linux"][0]]
     listed = ", ".join(f"`{flag}`" for flag in aliases)
+    example = "app start" if version == "1.2.3" else "app add"
     return (f"{listed}로 전체 도움말을 엽니다. "
             "명령별 설명은 `uedt-server help <명령>` 또는 `uedt-linux help <명령>`으로 봅니다. "
-            "예를 들어 `uedt-server app start -help`와 `uedt-linux location show -help`를 실행합니다.")
+            f"예를 들어 `uedt-server {example} -help`와 `uedt-linux location show -help`를 실행합니다.")
 
 
 def detailed_help(help_details):
@@ -286,7 +292,7 @@ def detailed_help(help_details):
 def verify_detailed_help(document, help_details):
     _, actual, _ = marked(document, "<!-- detailed-help:begin -->\n", "\n<!-- detailed-help:end -->")
     require(actual == detailed_help(help_details), "9장 실제 도움말 명령·옵션·정상 결과 불일치")
-    require(help_alias_note(help_details) in document, "9장 실제 도움말 별칭 불일치")
+    require(help_alias_note(help_details, GUIDE_VERSION.match(document)[1]) in document, "9장 실제 도움말 별칭 불일치")
 
 
 def bash_commands(block):
@@ -304,6 +310,10 @@ def bash_commands(block):
 
 def check_short_guide(text, approved_hashes):
     """Reject unsafe sequencing, broken navigation and non-copyable commands."""
+    version = GUIDE_VERSION.match(text)
+    require(version, "가이드 버전")
+    modern = tuple(map(int, version[1].split("."))) >= (1, 2, 4)
+    require(GENERAL_EXE_TOKEN not in text, "General EXE SHA-256 자리표시가 남았습니다.")
     require(not FORBIDDEN.search(text), "금지된 묶음 또는 직전 버전 고정 값")
     _, toc, _ = marked(text, CONTENTS_START, CONTENTS_END)
     require(toc == contents(text), "목차 링크가 실제 장 제목과 다릅니다.")
@@ -314,9 +324,15 @@ def check_short_guide(text, approved_hashes):
     intro_blocks = list(FENCE.finditer(intro))
     require(len(intro_blocks) == 1 and intro_blocks[0][2] == "powershell", "회사 값 변환 명령 블록")
     conversion, = intro_blocks
-    require(re.fullmatch(
+    conversion_pattern = (
+        r"powershell -NoP -EP Bypass -File \.\\Convert-CompanyRollout\.ps1 -Guide \.\\UPDATE-GUIDE-"
+        r"\d+\.\d+\.\d+\.md\n"
+    ) if modern else (
         r"powershell\.exe -NoProfile -ExecutionPolicy Bypass -File \.\\Convert-CompanyRollout\.ps1 `\n"
-        r"  -Guide \.\\UPDATE-GUIDE-\d+\.\d+\.\d+\.md\n", conversion[3])
+        r"  -Guide \.\\UPDATE-GUIDE-\d+\.\d+\.\d+\.md\n"
+    )
+    require(re.fullmatch(conversion_pattern, conversion[3])
+        and (not modern or len(conversion[3].rstrip("\n")) <= 100)
         and RESULT.search(intro, conversion.end()), "회사 값 변환 명령과 정상 화면")
     all_blocks = 1
     ids = re.findall(r'<a id="([^"]+)"></a>', FENCE.sub("", text))
@@ -338,6 +354,8 @@ def check_short_guide(text, approved_hashes):
         require(finish and body.count(END) == 1, f"{chapter[1]}장 끝 표시")
         required = []
         required_blocks = []
+        mandatory_commands = []
+        first_start_blocks = []
         risky_steps = set()
         for label, step in split_steps(body):
             require(step.splitlines().count(TOC_LINK) == 1, f"{label} · 단계 목차 이동 링크")
@@ -365,6 +383,10 @@ def check_short_guide(text, approved_hashes):
             blocks = list(FENCE.finditer(step))
             if numbered:
                 required_blocks.append(len(blocks))
+                mandatory_commands.extend(block[3].strip() for block in blocks)
+            is_first_start = chapter[1] == "7" and label == FIRST_START_STEP
+            if is_first_start:
+                first_start_blocks.extend(block[3] for block in blocks)
             all_blocks += len(blocks)
             require(len(blocks) <= len(results), f"{label} · 명령별 정상 화면")
             for position, block in enumerate(blocks):
@@ -386,7 +408,8 @@ def check_short_guide(text, approved_hashes):
                 for line in lines:
                     exempt = any(re.search(r"(?<![0-9a-f])" + sha + r"(?![0-9a-f])", line)
                                  for sha in approved_hashes)
-                    require(len(line) <= 100 or (exempt and not is_linux_repair), f"{label} · 한 줄 100자")
+                    require(len(line) <= 100 or (exempt and not (is_linux_repair or is_first_start)),
+                            f"{label} · 한 줄 100자")
         require(required == [(i, len(required)) for i in range(1, len(required) + 1)],
                 f"{chapter[1]}장 단계 번호")
         if chapter[1] == "10":
@@ -394,8 +417,29 @@ def check_short_guide(text, approved_hashes):
                     "10장 단계별 경고 짝")
         needs_commands = int(chapter[1]) in COMMAND_CHAPTERS
         require(bool(required) == needs_commands, f"{chapter[1]}장 필수 단계")
-        require(tuple(required_blocks) == REQUIRED_BLOCK_COUNTS.get(int(chapter[1]), ()),
+        block_counts = MODERN_BLOCK_COUNTS if modern else REQUIRED_BLOCK_COUNTS
+        expected_counts = block_counts.get(int(chapter[1]), ())
+        require(tuple(required_blocks) == expected_counts,
                 f"{chapter[1]}장 필수 단계 실행 블록")
+        if modern and chapter[1] == "1":
+            require(re.fullmatch(r"uedt-server update --code [0-9a-f]{16}", mandatory_commands[0]),
+                    "1장 기본 서버 업데이트 한 줄")
+        if modern and chapter[1] == "3":
+            require(mandatory_commands == ["uedt-linux update"], "3장 기본 Linux 업데이트 한 줄")
+        if modern and chapter[1] == "2":
+            steps = dict(split_steps(body))
+            require("(#first-server-apps)" in steps.get("5/5 첫 PC용 권장판 준비", ""),
+                    "2장 최초 권장판 필수 단계")
+        if modern and chapter[1] == "7":
+            if version[1] == "1.2.4":
+                require(len(first_start_blocks) == 1 and len(first_start_blocks[0].splitlines()) == 3 and
+                        re.match(r"^\$h='[0-9a-f]{64}';", first_start_blocks[0]) and
+                        "--powershell $a undo" in first_start_blocks[0], "7장 General EXE SHA-256 지원 명령")
+            else:
+                require(not first_start_blocks, "7장 첫 시작 지원 명령은 1.2.4 전용")
+        if modern and chapter[1] == "8":
+            require(mandatory_commands == ["uedt-server app add", "uedt-server app promote --select",
+                                           "uedt-server app status"], "8장 게시·승격·확인 명령 순서")
         if needs_commands:
             command_table = body.split("#### 이 장에서 쓰는 명령\n", 1)
             require(len(command_table) == 2 and command_table[1].count("\n| ") in range(2, 7) and
@@ -419,7 +463,7 @@ def check_short_guide(text, approved_hashes):
     require(not issues, "붙여넣기 점검 · " + repr(issues))
 
 
-def render(repo, version, tag, commit, records, values=None, help_details=None):
+def render(repo, version, tag, commit, records, values=None, help_details=None, *, general_exe_sha256=None):
     folder = repo / "packaging"
     server = (folder / "linux/dt-setup/first-update-server.sh").read_text(encoding="utf-8").rstrip()
     require(server.count("@SERVER_BUNDLE_SHA256@") == 1, "서버 시작 블록에 확인 코드 위치가 하나 있어야 합니다.")
@@ -429,17 +473,38 @@ def render(repo, version, tag, commit, records, values=None, help_details=None):
         'c=$2', "c='/home/demo-linux-user/config/pc.json'")
     require(help_details is not None and set(help_details) == set(HELP_COMMANDS),
             "1.2.3 가이드에는 두 도구의 실제 도움말이 필요합니다.")
+    start_version = (
+        f"1.2.3에서 {version} 버전으로 올립니다. 1장과 3장의 짧은 명령과 5장의 Windows 화면을 사용합니다. "
+        f"이미 {version} 이상이면 업데이트 장을 건너뜁니다.\n\n"
+        f"1.2.3보다 이전 버전에서 직접 올리는 경로는 {version} 최종 반영에서 확인하지 않았습니다."
+        if version == "1.2.4" else
+        f"승인된 릴리스의 적용 범위를 확인한 뒤 {version} 버전으로 올립니다. "
+        f"이미 {version} 이상이면 업데이트 장을 건너뜁니다."
+    )
     fields = {
         "VERSION": version, "TAG": tag, "COMMIT": commit, "PRIVATE_NOTICE": "",
+        "START_VERSION": start_version,
         "SERVER_BOOT": server, "SERVER_INIT": server.replace(' update --code ', ' init --code '),
         "LINUX_REPAIR": linux, "CODE": records["ue-dt-server-rhel84.tar.gz"][1][:16],
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records["launcher-win-x64.zip"][1],
         "WINDOWS_PREPARE_SHA": records["prepare-launcher-folder.ps1"][1],
         "VALUE_TABLE": value_table(), "CONTENTS": "",
-        "HELP_ALIASES": help_alias_note(help_details), "DETAILED_HELP": detailed_help(help_details),
+        "HELP_ALIASES": help_alias_note(help_details, version), "DETAILED_HELP": detailed_help(help_details),
         "ASSETS": "\n".join(f"| {name} | {size} | {sha} |" for name, (size, sha) in sorted(records.items())),
     }
-    template = (folder / "company-rollout.md").read_text(encoding="utf-8")
+    template_name = "company-rollout-1.2.3.md" if version == "1.2.3" else "company-rollout.md"
+    template = (folder / template_name).read_text(encoding="utf-8")
+    if version != "1.2.3":
+        start = "<!-- first-start-1.2.4:begin -->\n"
+        end = "<!-- first-start-1.2.4:end -->\n"
+        before, recovery, after = marked(template, start, end)
+        if version == "1.2.4":
+            require(isinstance(general_exe_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", general_exe_sha256) and
+                    recovery.count(GENERAL_EXE_TOKEN) == 1, "승인 General EXE SHA-256이 필요합니다.")
+            recovery = recovery.replace(GENERAL_EXE_TOKEN, general_exe_sha256)
+        else:
+            recovery = ""
+        template = before + recovery + after
     fields["CONTENTS"] = contents(template)
     public = add_navigation(re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: fields[match[1]], template))
     # The Windows converter allows edits only in the company-value column.

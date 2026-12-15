@@ -31,7 +31,7 @@ command -v uedt-server
 
 ## 번들 설치와 nginx 전환
 
-짧은 명령을 설치한 뒤 `uedt-server -help`에서 자주 쓰는 `status`, `update`, `app`, `rollback`과 전체 목록을 확인합니다. `help`, `--help`, `-help`, `-h`, `-?`를 사용할 수 있습니다. `uedt-server help update`와 `uedt-server update --help`는 같은 도움말을 표시합니다. 하위 명령은 `uedt-server help app intake`처럼 지정합니다.
+짧은 명령을 설치한 뒤 `uedt-server -help`에서 자주 쓰는 `status`, `update`, `app`, `rollback`과 전체 목록을 확인합니다. `help`, `--help`, `-help`, `-h`, `-?`를 사용할 수 있습니다. `uedt-server help update`와 `uedt-server update --help`는 같은 도움말을 표시합니다. 하위 명령은 `uedt-server help app add`처럼 지정합니다.
 
 1. **운영자 / 비root 계정**. 신규 회사 설치는 사용자 systemd와 linger를 전제로 합니다. 승인 번들과 체크섬, 운영 설정을 받은 뒤 짧은 명령이 설치되지 않은 새 서버는 회사 반영 가이드의 최초 설치를 사용합니다. 이 경로는 실행할 도구와 검증한 번들 위치를 안내합니다. crond 신규 배치가 필요하면 운영 담당자에게 문의하세요.
 2. **운영자 / 같은 계정**. 사용자 systemd로 배치하고 짧은 명령이 준비돼 있으면 `uedt-server init --code <승인 코드>`에서 자리표시자를 실제 승인 코드로 바꿔 번들을 확인하고 초기 설정을 만듭니다. 생성된 설정에 운영 계정, 배포 주소, 기존 서명 키 ID와 정적 확인 경로를 반영합니다. `uedt-server init apply --version <승인 버전>`에 방금 준비한 번들의 승인 버전을 넣어 실행하고, 로그에 기록된 nginx 인계서를 전달합니다.
@@ -89,7 +89,7 @@ curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$leg
 > [!IMPORTANT]
 > 아래 `uedt-server check`, `uedt-server update`, `uedt-server verify`, `uedt-server rollback`은 사용자 systemd 서비스가 전제입니다. crond 배치에는 이 반영 경로를 지원하지 않습니다. crond에서 systemd로 이관하는 제품 절차도 제공하지 않으므로 운영 담당자에게 문의하세요.
 
-**운영자 / 위 Linux 계정의 대화형 터미널**에서 합니다. 1.2.0 이상에서 1.2.3으로 바로 갱신합니다. 처음 한 번 짧은 명령이 필요하면 승인 가이드의 첫 반영용 부트스트랩을 사용합니다.
+**운영자 / 위 Linux 계정의 대화형 터미널**에서 합니다. 1.2.3 서버는 승인 코드를 사용해 한 줄로 1.2.4 버전으로 갱신합니다.
 
 승인 자산 6개를 같은 계정의 `~/uedt-upload`에 바이너리 모드로 전송합니다. 아래에서 `VERSION`은 승인 릴리스의 버전입니다.
 
@@ -129,7 +129,7 @@ uedt-server status
 uedt-server rollback
 ```
 
-1.2.3 도구의 반영 기록에는 이전 서버와 OS별 런처 권장판이 포함됩니다. 화면에 나온 Windows·Linux 권장판의 변경·유지 계획을 확인한 뒤 표시된 `복구 <버전>`을 입력합니다. PC가 이미 받은 새 런처 파일은 그대로 유지됩니다.
+반영 기록에는 이전 서버와 OS별 런처 권장판이 포함됩니다. 화면에 나온 Windows·Linux 권장판의 변경·유지 계획을 확인한 뒤 표시된 `복구 <버전>`을 입력합니다. PC가 이미 받은 새 런처 파일은 그대로 유지됩니다.
 
 `uedt-server status`로 서버와 두 권장판을 다시 확인하고 등록 PC에서 온라인 목록을 점검합니다. 실패한 경우 표시 로그와 기존 백업을 보존합니다.
 
@@ -161,27 +161,21 @@ uedt-server rollback
 
 ## 3D 앱 게시와 승격
 
-[UE 패키지 개발자](release.md)에게 ZIP과 `release.json`이 모두 전송됐는지 확인합니다. 운영 계정이 소유한 `/dt/store/ftp-inbox`의 바로 아래 완료 폴더를 사용합니다. 수신 폴더와 접수 위치는 같은 마운트에 둡니다.
+**배포 개발자 / FTP 클라이언트**에서 ZIP과 `.release.json` 두 파일의 전송이 끝났는지 확인하고 독립 사본을 보관합니다. [UE 패키지 준비·반입](release.md#기본-ftp-반입과-게시)
 
-두 파일은 독립 사본을 보관합니다. 접수 확정 후 검증한 FTP 원본 파일이 삭제될 수 있습니다.
-
-> [!WARNING]
-> `uedt-server app intake`로 접수가 확정되면 FTP의 ZIP과 `release.json` 원본이 지워집니다. 게시를 취소해도 돌아오지 않으므로 실행 전에 두 파일의 독립 사본을 FTP 폴더 밖에서 확인하세요.
+아래 명령은 `su - demo-server-user`로 전환한 **패키징 서버 운영 계정의 대화형 Bash**에서 실행합니다. `demo-server-user`는 운영 계정 예시입니다.
 
 | 순서 | 명령 | 결과와 다음 확인 |
 |---|---|---|
-| 세션 시작 | Shipping `uedt-server app start` · Development `uedt-server app start --env dev --channel beta` | 기본은 `prod/stable`입니다. 환경·채널은 질문하지 않으므로 다른 트랙은 인수로 지정합니다. `release.json`과 프로젝트·트랙·버전·OS를 대조합니다. |
-| 접수 | `uedt-server app intake` | 화면의 접수 확인 문구와 ZIP SHA-256을 대조합니다. 확인 후 작업 ID를 남깁니다. |
-| 게시 | `uedt-server app approve` | 승인할 작업 ID를 그대로 입력하고 게시 상태를 확인합니다. |
-| 개발 검증 후 권장판 지정 | `uedt-server app promote` | 개발 결과와 트랙을 대조하고 화면의 승격 확인 문구를 입력합니다. |
-| 확인 | `uedt-server app verify` | 서버 상태와 PC에서 보이는 권장판을 함께 확인합니다. |
-| 원복 | `uedt-server app rollback` | 현재와 복구 대상 권장 버전을 대조해 승인합니다. |
-| 진행 기록 조회 | `uedt-server app status` | 현재 세션과 대상 값을 확인합니다. |
+| 게시 | `uedt-server app add` | 패키지 번호를 고르고 트랙·OS·버전과 해시 앞뒤 8자리를 대조해 `y`를 입력합니다. 서버는 전체 해시를 대조한 뒤 게시하고 확인된 FTP 원본을 정리합니다. |
+| 신규 트랙 권한 | `uedt-server app grants --track demo-city:prod:stable` | 필요할 때 승인된 기존 PC를 선택하고 다운로드·실행 권한을 확인합니다. `app add`의 신규 프로젝트 안내에서도 선택할 수 있습니다. 신규 PC는 [등록 승인](#등록-프로필과-pc-관리)을 사용합니다. |
+| 개발자 검증 | [특정 버전 설치·실행](release.md#정확한-버전-검증) | 검증 PC에서 앱 시작·대표 동작·종료와 정확한 릴리스 ID를 확인합니다. |
+| 권장판 지정 | `uedt-server app promote --select` | Linux `l` 또는 Windows `w`를 입력하고 트랙과 검증을 마친 버전을 고릅니다. **변경할 권장판**을 대조해 `y`를 입력합니다. |
+| 상태 확인 | `uedt-server app status` | 트랙별 권장판·최근 게시·진행 작업을 확인합니다. |
+| 승인된 원복 | `uedt-server app rollback --select` | 현재와 이전 권장판을 대조해 `y`로 승인합니다. 이전 권장판이 없거나 아카이브됐으면 중단됩니다. |
 
-중단 시 새 접수부터 시작하기 전에 기존 작업 ID·실패 원인과 FTP 폴더를 확인합니다. 서버 콘솔의 **2 작업 상세**, **5 실패 재시도**, **12 접수 승인·승격**을 사용합니다. 검증된 패키지를 공개하는 게시와 기본 선택을 바꾸는 승격은 각각 승인합니다. 승격은 현재 트랙에만 적용합니다. `dev/beta`의 권장판을 바꿔도 `prod/stable`은 그대로입니다.
-
-- **정상 결과** — 접수 ID, 게시 상태와 운영자가 지정한 권장판을 각각 확인할 수 있습니다.
-- **안 되면** — 기존 작업 ID의 상세와 FTP 폴더를 확인합니다. 이전 작업의 결과가 분명해진 뒤 재시도 또는 원복을 결정합니다.
+- **정상 결과** — 각 명령은 `✅ app <동작> 완료 · 로그 ...`를 출력합니다. `dev/beta`의 승격은 해당 트랙에만 적용됩니다.
+- **안 되면** — 같은 파일을 다시 보내기 전에 `app status`와 현재 로그를 확인합니다. 이미 진행 중인 작업은 `app add`의 재개 안내를 따릅니다. 이전 작업 세션은 [CLI 호환 명령](../reference/cli.md#uedt-server)에서 확인합니다.
 
 ## 반영 뒤 빠른 확인
 

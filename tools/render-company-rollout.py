@@ -30,7 +30,8 @@ sys.path.insert(0, str(REPO / "scripts"))
 from site_values import OPTIONAL_FIELDS, VERSION as NUMERIC_VERSION, invalid, load_site_values, unique_object
 
 
-digest = import_module("write-release-checksums").digest
+checksums = import_module("write-release-checksums")
+digest = checksums.digest
 blocks = import_module("rollout-guide-blocks")
 linux_packaging = import_module("package-company-release")
 SUMS = "SHA256SUMS.txt"
@@ -124,6 +125,20 @@ def inventory(root, version, commit):
         require(descriptor == dict(version=version, commit=commit, general=version + "+" + commit,
                                     developer=version + "+" + commit), "Launcher build descriptor mismatch: " + name)
     return records
+
+
+def general_update_exe_sha256(root, version, records):
+    name = "ue-dt-launcher-{}-windows-x64.zip".format(version)
+    with (root / name).open("rb") as stream:
+        require(checksums.digest_stream(stream) == records[name][1], "승인 Windows 업데이트 ZIP SHA-256이 다릅니다.")
+        stream.seek(0)
+        with zipfile.ZipFile(stream) as archive:
+            members = [member for member in archive.infolist() if member.filename == "UeDtLauncher.exe"]
+            require(len(members) == 1 and members[0].file_size > 0 and
+                    stat.S_IFMT(members[0].external_attr >> 16) in (0, stat.S_IFREG),
+                    "승인 Windows 업데이트 ZIP의 General EXE를 확인하세요.")
+            with archive.open(members[0]) as executable:
+                return checksums.digest_stream(executable)
 
 
 def server_tool_hashes(path, short=False, help_details=None):
@@ -283,10 +298,11 @@ def rollout_changes(transfer_root, version, previous):
 
 
 def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None,
-           previous_version=None, help_details=None):
+           previous_version=None, help_details=None, general_exe_sha256=None):
     if uses_short_guide(version):
         require(previous_version is None, "1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.")
-        guide = short_rollout_guide.render(REPO, version, tag, commit, records, site, help_details)
+        guide = short_rollout_guide.render(REPO, version, tag, commit, records, site, help_details,
+                                           general_exe_sha256=general_exe_sha256)
         check_guide(guide, records, help_details)
         return guide
     default_previous = PUBLIC_PREVIOUS_SERVER.get(version, "1.2.0")
@@ -665,6 +681,8 @@ def main():
                                        (args.assets.absolute().parent.resolve(), root.parent), generated)
         build_tools = dict(tool_hashes=hashes, linux_hashes=linux_hashes, linux_setup_members=linux_setup_members,
                            help_details=help_details)
+        if args.version == "1.2.4":
+            build_tools["general_exe_sha256"] = general_update_exe_sha256(root, args.version, records)
         public = render(args.version, label, args.commit, records,
                         previous_version=args.previous_server_version, **build_tools)
         private = render(args.version, label, args.commit, records, site,

@@ -957,6 +957,10 @@ def check_next_release_version(base, commit):
     subprocess.run([*args, "--site-values", str(values), "--private-output", str(base / "next-private"),
                     "--private-staging", str(staging)], check=True)
     name = guide.guide_name(version, private=True)
+    next_guide = (staging / name).read_text(encoding="utf-8")
+    assert f"{version} 버전으로" in next_guide and f"{version}으로" not in next_guide
+    start = next_guide.split("## 시작 버전과 바뀐 점\n", 1)[1].split("\n## ", 1)[0]
+    assert "승인된 릴리스의 적용 범위를 확인" in start and "1.2.3" not in start
     shutil.copyfile(staging / name, private / name)
     write_json(root / "environment.json", {})
     checksums.write_manifest(public)
@@ -1534,7 +1538,7 @@ def short_guide_tests(base):
     fixture(root, "1.2.3", short_update=True)
     records = guide.inventory(root, "1.2.3", COMMIT)
     command = [sys.executable, "-B", str(guide.REPO / "tools/render-company-rollout.py"),
-               str(root), "1.2.3", COMMIT, "--tag", "v1.2.3", "--public-output", str(root)]
+               str(root), "1.2.3", COMMIT, "--tag", "fixture-short-guide-123", "--public-output", str(root)]
     subprocess.run(command, check=True)
     public_path = root / guide.guide_name("1.2.3")
     public = public_path.read_text(encoding="utf-8")
@@ -1680,7 +1684,8 @@ def short_guide_tests(base):
     example = base / "documented-site-values.json"
     example.write_text(document_json, encoding="utf-8")
     documented_values = short.read_saved_values(example, guide.unique_object)
-    documented_company = short.render(guide.REPO, "1.2.3", "v1.2.3", COMMIT, records, documented_values, details)
+    documented_company = short.render(guide.REPO, "1.2.3", "fixture-short-guide-123", COMMIT,
+                                      records, documented_values, details)
     guide.check_guide(documented_company, records, details)
     assert "회사 내부용, 외부에 올리지 마세요" in documented_company
     assert "su - " + documented_values["서버 계정"] in documented_company
@@ -1930,7 +1935,140 @@ def check_windows_converter(base, public, values, expected):
     print("PASS: Windows PowerShell 5.1 converter, version/name rejection, long paths, reuse and save failure")
 
 
+def guide_124_tests(base):
+    short = guide.short_rollout_guide
+    version = "1.2.4"
+    tag = "fixture-short-guide-124"
+    root = base.resolve() / "guide-124-assets"
+    root.mkdir()
+    fixture(root, version, short_update=True)
+    records = guide.inventory(root, version, COMMIT)
+    command = [sys.executable, "-B", guide.__file__, str(root), version, COMMIT,
+               "--tag", tag, "--public-output", str(root)]
+    subprocess.run(command, check=True)
+    public = (root / guide.guide_name(version)).read_text(encoding="utf-8")
+    sha = hashlib.sha256(b"synthetic exe").hexdigest()
+    assert f"$h='{sha}'" in public and short.GENERAL_EXE_TOKEN not in public
+    assert guide.general_update_exe_sha256(root, version, records) == sha
+    assert sha not in {digest for _, digest in records.values()}
+    details = {}
+    guide.server_tool_hashes(root / guide.SERVER, short=True, help_details=details)
+    details["uedt-linux"] = short.check_cli_help("uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(),
+                                                "cmd_help")
+    for invalid in (None, "x" * 64, sha[:63]):
+        try:
+            short.render(guide.REPO, version, tag, COMMIT, records, help_details=details,
+                         general_exe_sha256=invalid)
+        except ValueError as error:
+            assert "승인 General EXE SHA-256" in str(error)
+        else:
+            raise AssertionError("Invalid General EXE hash was accepted.")
+    chapters = {number: chapter for number, chapter in
+                re.findall(r'^<a id="chapter-(\d+)"></a>\n(.*?)(?=^<a id="chapter-|\Z)', public, re.M | re.S)}
+    app_steps = [label for label, _ in short.split_steps(chapters["8"]) if re.match(r"\d+/7 ", label)]
+    assert app_steps == ["1/7 패키지 만들기", "2/7 결과 파일 두 개 확인", "3/7 FTP로 전송",
+                         "4/7 서버에서 게시", "5/7 검증 PC에서 설치하고 실행",
+                         "6/7 권장판 지정", "7/7 권장판 확인"]
+    windows_update = dict(short.split_steps(chapters["5"]))["1/1 화면에서 업데이트 확인"]
+    windows_extract = dict(short.split_steps(chapters["6"]))["1/4 일반 PC에 압축 풀기"]
+    app = dict(short.split_steps(chapters["8"]))
+    for step in (windows_update, windows_extract, app["1/7 패키지 만들기"]):
+        assert re.findall(r"^(\d)\. ", step, re.M) == list("12345")
+    assert "메인 창에서 **새 버전 · 업데이트 확인**" in windows_update
+    assert "알림 영역의 **새 버전 확인**에서 다운로드 확인을 다시 시작" in windows_update
+    extract_check, = short.FENCE.finditer(windows_extract)
+    assert extract_check[2] == "powershell"
+    assert windows_extract.index("2. 반입 폴더") < extract_check.start() < windows_extract.index("3. ZIP")
+    assert short.RESULT.search(windows_extract, extract_check.end(), windows_extract.index("3. ZIP"))
+    assert f"1.2.3에서 {version} 버전으로 올립니다." in public
+    assert f"1.2.3보다 이전 버전에서 직접 올리는 경로는 {version} 최종 반영에서 확인하지 않았습니다." in public
+    assert len(list(short.FENCE.finditer(chapters["1"]))) == 1
+    linux_steps = dict(short.split_steps(chapters["3"]))
+    assert list(linux_steps) == ["1/1 런처 업데이트", short.LINUX_REPAIR_STEP]
+    assert "짧은 명령에서 **런처 업데이트 확인 실패 · 업데이트 폴더의 위치 또는 권한 문제**" in linux_steps[short.LINUX_REPAIR_STEP]
+    assert "`staging`이나 `launcher-update-state`" in linux_steps[short.LINUX_REPAIR_STEP]
+    assert f"{version} 버전으로" in public and f"{version}으로" not in public
+    pair_check = app["2/7 결과 파일 두 개 확인"]
+    assert "확장자 앞 이름이 같은 파일 두 개" in pair_check
+    assert "4/7에서 서버가 ZIP의 SHA-256을 대조" in pair_check
+    assert not any(key in pair_check for key in ("packageFile", "packageSize", "packageSha256"))
+    assert "ls -ld -- /dt/store/ftp-inbox" in app["3/7 FTP로 전송"]
+    first_recommendation = app["5/7 검증 PC에서 설치하고 실행"]
+    verifier_rows = [row.split(" | ") for row in first_recommendation.splitlines() if row.startswith("| ")][1:]
+    windows, linux, development = verifier_rows
+    assert "일반 Windows 앱" in windows[0] and "prod/stable" in windows[0]
+    assert "Windows Developer에서 특정 버전을 승격 전에 확인" in windows[1]
+    assert re.search(r"6/7에서 이 앱을 권장판으로 지정.*\(#chapter-6\)에서 한 대를 등록.*"
+                     r"일반 Windows PC 한 대에서 .*지정한 버전을 설치·실행하고 7/7로", windows[2])
+    assert "Linux 앱" in linux[0] and "같은 프로젝트·트랙을 쓰는 등록 Linux PC" in linux[1]
+    assert "특정 버전으로 등록했다면 승격 전에 확인" in linux[1]
+    assert "권장판을 쓰는 등록이라면 6/7 직후 확인" in linux[1]
+    assert re.search(r"기존 서버에서는 6/7에서 이 앱만 권장판으로 지정.*\(#chapter-4\)에서 PC 한 대를 등록.*"
+                     r"지정한 버전의 실행을 확인한 뒤 7/7로", linux[2])
+    assert "새 서버의 첫 PC는 위 첫 PC용 배포 순서" in linux[2]
+    assert "개발용 앱" in development[0] and "dev/beta" in development[0]
+    assert "같은 OS의 개발자 등록 PC" in development[1] and "승격 전에 확인" in development[1]
+    assert "권장판 지정 전에 멈추고" in development[2]
+    assert all("일반 Windows PC" not in " ".join(row) for row in (linux, development))
+    bootstrap = chapters["8"].split('<a id="first-server-apps"></a>', 1)[1].split("\n### ", 1)[0]
+    assert "기존 서버의 앱 추가는 아래 1/7" in bootstrap
+    assert bootstrap.index("1/7~4/7") < bootstrap.index("6/7") < bootstrap.index("7/7에서")
+    assert bootstrap.index("7/7에서") < bootstrap.index("첫 PC를 같은 앱 트랙으로 등록")
+    assert "등록 PC가 없습니다." in bootstrap
+    for chapter in ("4", "6"):
+        assert "새 서버의 첫 PC라면 [8장 첫 PC용 배포 준비](#first-server-apps)" in chapters[chapter]
+        assert "6/7에서 해당 앱의 권장판을 지정한 뒤 진행" in chapters[chapter]
+    init_steps = dict(short.split_steps(chapters["2"]))
+    assert "su - demo-server-user" in init_steps["2/5 설정하고 설치"]
+    assert "(#first-server-apps)의 1~3번을 마칩니다." in init_steps["5/5 첫 PC용 권장판 준비"]
+    assert "**현재 권장판 · 없음**" in app["6/7 권장판 지정"]
+    pilot = app["[선택] 일반 Windows PC 한 대에서 확인"]
+    assert all(label in pilot for label in ("**설치**", "**업데이트**", "**실행**", "(#chapter-10)"))
+    assert "이전 권장판이 있으면 운영자가" in pilot
+    server_rollback = dict(short.split_steps(chapters["10"]))["[복구] 서버와 런처 권장판"]
+    assert [block[3].strip() for block in short.FENCE.finditer(server_rollback)] == ["uedt-server rollback"]
+    assert "명령이 PATH에 없으면 `~/bin/uedt-server rollback`" in server_rollback
+    assert "3D 앱 권장판**을 먼저 실행" in server_rollback
+    recovery, = [block[3] for block in short.FENCE.finditer(chapters["7"]) if "launcher-update" in block[3]]
+    assert [len(line) for line in recovery.splitlines()] == [90, 97, 100]
+    mutations = (
+        (sha, short.GENERAL_EXE_TOKEN, "자리표시"),
+        ("uedt-server update --code ", "uedt-server check --code ", "1장 기본 서버 업데이트 한 줄"),
+        ("uedt-linux update\n```", "uedt-linux status\n```", "3장 기본 Linux 업데이트 한 줄"),
+        ("PC를 등록하기 전에 [8장 첫 PC용 배포 준비](#first-server-apps)",
+         "PC를 등록하기 전에 [8장](#chapter-8)", "2장 최초 권장판 필수 단계"),
+        ("uedt-server app add\n```", "uedt-server app intake\n```", "8장 게시·승격·확인 명령 순서"),
+        ("uedt-server app promote --select\n```", "uedt-server app add\n```", "8장 게시·승격·확인 명령 순서"),
+    )
+    for old, new, message in mutations:
+        assert old in public
+        try:
+            guide.check_guide(public.replace(old, new, 1), records)
+        except ValueError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError(f"Invalid 1.2.4 guide passed: {old}")
+    zip_path = root / "ue-dt-launcher-1.2.4-windows-x64.zip"
+    with zipfile.ZipFile(zip_path, "w") as package:
+        package.writestr("UeDtLauncher.Developer.exe", b"synthetic developer exe")
+    try:
+        guide.general_update_exe_sha256(root, version, records)
+    except ValueError as error:
+        assert "ZIP SHA-256" in str(error)
+    else:
+        raise AssertionError("A modified approved Windows ZIP was accepted.")
+    records[zip_path.name] = (zip_path.stat().st_size, checksums.digest(zip_path))
+    try:
+        guide.general_update_exe_sha256(root, version, records)
+    except ValueError as error:
+        assert "General EXE" in str(error)
+    else:
+        raise AssertionError("A Developer-only Windows ZIP was accepted.")
+    print("PASS: 1.2.4 default commands, FTP app workflow, approved General EXE hash and rejected mutations")
+
+
 if __name__ == "__main__":
     main()
     with tempfile.TemporaryDirectory() as temporary:
         short_guide_tests(Path(temporary))
+        guide_124_tests(Path(temporary))
