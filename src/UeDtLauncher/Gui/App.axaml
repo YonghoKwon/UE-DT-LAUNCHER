@@ -7,14 +7,14 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
-    <Style Selector="Button.posco-primary:pointerover">
+    <Style Selector="Button.launcher-primary-action:pointerover">
       <Setter Property="Background" Value="#043E62" />
       <Setter Property="Foreground" Value="#FFFFFF" />
     </Style>
-    <Style Selector="Button.posco-primary:pressed">
+    <Style Selector="Button.launcher-primary-action:pressed">
       <Setter Property="Background" Value="#03314D" />
     </Style>
-    <Style Selector="Button.posco-secondary:pointerover">
+    <Style Selector="Button.launcher-secondary-action:pointerover">
       <Setter Property="BorderBrush" Value="#05507D" />
     </Style>
     <Style Selector="Button:focus-visible">
