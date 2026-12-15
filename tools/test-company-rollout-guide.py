@@ -1983,10 +1983,15 @@ def guide_124_tests(base):
     assert "확장자 앞 이름이 같은 파일 두 개" in pair_check
     assert "4/7에서 서버가 ZIP의 SHA-256을 대조" in pair_check
     assert not any(key in pair_check for key in ("packageFile", "packageSize", "packageSha256"))
-    assert "6/7에서 권장판을 지정한 직후 첫 PC 한 대에서 확인" in app["5/7 검증 PC에서 설치하고 실행"]
+    assert "ls -ld -- /dt/store/ftp-inbox" in app["3/7 FTP로 전송"]
+    first_recommendation = app["5/7 검증 PC에서 설치하고 실행"]
+    assert "6/7에서 권장판을 지정한 직후 첫 PC 한 대에서 확인" in first_recommendation
+    assert "첫 권장판도 일반 PC 한 대에서 확인" in first_recommendation
+    assert "되돌릴 권장판이 없으므로 추가 PC 적용을 멈추고" in first_recommendation
     assert "**현재 권장판 · 없음**" in app["6/7 권장판 지정"]
     pilot = app["[선택] 일반 PC 한 대에서 확인"]
     assert all(label in pilot for label in ("**설치**", "**업데이트**", "**실행**", "(#chapter-10)"))
+    assert "이전 권장판이 있으면 운영자가" in pilot
     server_rollback = dict(short.split_steps(chapters["10"]))["[복구] 서버와 런처 권장판"]
     assert [block[3].strip() for block in short.FENCE.finditer(server_rollback)] == ["uedt-server rollback"]
     assert "명령이 PATH에 없으면 `~/bin/uedt-server rollback`" in server_rollback
