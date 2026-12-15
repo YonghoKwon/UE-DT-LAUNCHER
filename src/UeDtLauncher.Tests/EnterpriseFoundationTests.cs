@@ -3,7 +3,7 @@ using Xunit;
 namespace UeDtLauncher.Tests;
 public class EnterpriseFoundationTests
 {
-    [Fact] public void PoscoMainColorSupportsWhiteText()
+    [Fact] public void PrimaryAccentSupportsWhiteText()
     {
         Assert.Equal("#ff05507d",LauncherVisualTokens.Accent.ToString().ToLowerInvariant());
         Assert.True(LauncherVisualTokens.ContrastRatio(Avalonia.Media.Colors.White,LauncherVisualTokens.Accent)>=4.5);

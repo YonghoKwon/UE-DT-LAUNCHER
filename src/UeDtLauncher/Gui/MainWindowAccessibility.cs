@@ -33,12 +33,12 @@ public sealed partial class MainWindow
             {
                 // Switching accessibility palettes must not blend through a low-contrast color.
                 button.Transitions=null;
-                var primary=button.Classes.Contains("posco-primary");
+                var primary=button.Classes.Contains("launcher-primary-action");
                 button.Foreground=HighContrast||primary?Brushes.White:Fg();
                 button.Background=HighContrast?Brushes.Black:primary?LauncherVisualTokens.Brush(LauncherVisualTokens.Accent):SurfaceBrush;
                 // An OS contrast change does not raise GotFocus again on the focused button.
                 button.BorderBrush=button.IsKeyboardFocusWithin
-                    ? HighContrast?Brushes.Yellow:LauncherVisualTokens.Brush(IsDeveloper?LauncherVisualTokens.PoscoLightBlue:LauncherVisualTokens.Accent)
+                    ? HighContrast?Brushes.Yellow:LauncherVisualTokens.Brush(IsDeveloper?LauncherVisualTokens.DarkFocusAccent:LauncherVisualTokens.Accent)
                     : HighContrast?Brushes.White:LauncherVisualTokens.Border(IsDeveloper);
                 button.BorderThickness=new Thickness(button.IsKeyboardFocusWithin?3:1);
                 foreach(var text in button.GetVisualDescendants().OfType<TextBlock>())text.Foreground=button.Foreground;

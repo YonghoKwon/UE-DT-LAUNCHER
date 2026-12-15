@@ -26,7 +26,7 @@ public class EnterpriseAccessibilityTests
             Config=new LauncherConfig
             {
                 ClientProfile=developer?"developer":"general",
-                Projects=[new(){ProjectId="demo",DisplayName="포스코DX 디지털 트윈 긴 프로젝트 이름",Description="긴 릴리스 설명과 지원 안내"}]
+                Projects=[new(){ProjectId="demo",DisplayName="데모 시티 디지털 트윈 긴 프로젝트 이름",Description="긴 릴리스 설명과 지원 안내"}]
             },
             GeneralState=state,
             Running=state==GeneralLauncherState.Working,
@@ -99,7 +99,7 @@ public class EnterpriseAccessibilityTests
                 var border=Assert.IsAssignableFrom<ISolidColorBrush>(cancel.BorderBrush).Color;
                 var background=Assert.IsAssignableFrom<ISolidColorBrush>(cancel.Background).Color;
                 Assert.True(LauncherVisualTokens.ContrastRatio(border,background)>=3);
-                Assert.Equal(contrast?Colors.Yellow:developer?LauncherVisualTokens.PoscoLightBlue:LauncherVisualTokens.Accent,border);
+                Assert.Equal(contrast?Colors.Yellow:developer?LauncherVisualTokens.DarkFocusAccent:LauncherVisualTokens.Accent,border);
             }
         }
         finally{dialog.Close();window.Close();}
