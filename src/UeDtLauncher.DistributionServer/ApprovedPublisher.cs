@@ -16,8 +16,9 @@ public sealed class ApprovedPublisher(IntakeStore store, bool quiet = false)
     public Task<PublishedRelease> ApproveAsync(string id, CancellationToken token = default,
         IProgress<PackageWorkProgress>? observer = null) => ApproveCoreAsync(id, null, token, observer);
 
-    internal Task<PublishedRelease> ApproveConfirmedAsync(string id, string digest, CancellationToken token) =>
-        ApproveCoreAsync(id, digest, token, null);
+    internal Task<PublishedRelease> ApproveConfirmedAsync(string id, string digest, CancellationToken token,
+        IProgress<PackageWorkProgress>? observer = null) =>
+        ApproveCoreAsync(id, digest, token, observer);
 
     internal Task<PublishedRelease> ApproveConfirmedAsync(IntakeJob job, string digest, CancellationToken token) =>
         ApproveCoreAsync(job.Id, digest, token, null, job);

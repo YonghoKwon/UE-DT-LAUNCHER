@@ -74,6 +74,8 @@ def internal_records(public, version):
                 records[name + "/" + executable] = zip_record(update, executable)
     windows = "ue-dt-launcher-{}-windows-x64.zip/".format(version)
     require_uninstall_cmd = tuple(int(part) for part in version.split(".")) >= (1, 2, 2)
+    require_pack_cmd = tuple(int(part) for part in version.split(".")) >= (1, 2, 4)
+    pack_cmd = "패키지 만들기.cmd"
     for name, executable in (("launcher-win-x64.zip", "UeDtLauncher.exe"),
                              ("launcher-win-x64-developer.zip", "UeDtLauncher.Developer.exe")):
         with zipfile.ZipFile(public / name) as install:
@@ -82,6 +84,8 @@ def internal_records(public, version):
                 raise ValueError("Install and update EXE differ: " + executable)
             if require_uninstall_cmd:
                 records[name + "/uninstall-launcher.cmd"] = zip_record(install, "uninstall-launcher.cmd")
+            if require_pack_cmd or pack_cmd in install.namelist():
+                records[name + "/" + pack_cmd] = zip_record(install, pack_cmd)
         records[name + "/" + executable] = installed
 
     name, tar_name = "launcher-linux-x64.zip", "launcher-linux-x64.tar.gz"

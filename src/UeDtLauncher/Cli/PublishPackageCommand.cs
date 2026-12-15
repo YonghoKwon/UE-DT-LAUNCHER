@@ -24,11 +24,14 @@ public static partial class Program
             {
                 if (Get(args, "--payload-root") is not null)
                     throw new CliArgumentException("publish-package determines the payload root.");
-                input = await ReleaseMetadataInput.ReadAsync(args, detectPackage: true,
-                    legacyPlatform: OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64");
+                input = await PackageInputException.RunAsync(PackageInputPath(args, "--source"),
+                    () => ReleaseMetadataInput.ReadAsync(args, detectPackage: true,
+                        legacyPlatform: OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64"));
                 if (dryRun)
                 {
-                    var plan = await PublishPackageArchive.PrepareAsync(source!, input.Metadata, null, input.Detection, token);
+                    var plan = await PackageInputException.RunAsync(source!, () =>
+                        PublishPackageArchive.PrepareAsync(source!, input.Metadata, null, input.Detection, token));
+                    WriteDuplicateSummary(plan);
                     MachineStdout().WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
                     return 0;
                 }
@@ -51,11 +54,17 @@ public static partial class Program
                 state = new(Guid.NewGuid().ToString("N"), origin);
                 try
                 {
-                    var plan = await PublishPackageArchive.PrepareAsync(source!, input!.Metadata, zip, input.Detection, token);
+                    var plan = await PackageInputException.RunAsync(source!, () =>
+                        PublishPackageArchive.PrepareAsync(source!, input!.Metadata, zip, input.Detection, token));
+                    WriteDuplicateSummary(plan);
                     if (plan.Build is not null && !Has(args, "--confirm"))
                         throw new CliArgumentException("Preview the detected package with --dry-run, then use --confirm to upload.");
                     if (plan.EntryPointWarning is { } warning) Console.Error.WriteLine(warning);
-                    await SidecarPackageValidator.GenerateAsync(zip, sidecar, input.Metadata, token);
+                    await PackageInputException.RunAsync(source!, async () =>
+                    {
+                        await SidecarPackageValidator.GenerateAsync(zip, sidecar, input!.Metadata, token);
+                        return true;
+                    });
                     await JsonFiles.WriteAsync(journal, state, overwrite: false, cancellationToken: token);
                 }
                 catch

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
@@ -13,10 +14,11 @@ internal static partial class ClientEnrollment
     private const string ClientPolicyJournal = ".client-policy-change.json";
 
     private sealed record ClientPolicyChange(Guid Id, string ClientId, string Action, string? Address,
-        string PolicyPathHash, string Before, string After, string? Track = null, string[]? BatchClients = null)
+        string PolicyPathHash, string Before, string After, string? Track = null, string[]? BatchClients = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AuthBefore = null)
     {
         internal ClientPolicyEdit Edit => new(ClientId, Action, Address, Track);
-        internal bool IsLauncherBatch => Action == LauncherBatchAction;
+        internal bool IsTrackBatch => Action is LauncherBatchAction or AppBatchAction;
         internal bool IsRevokeBatch => Action == RevokeBatchAction;
     }
 
@@ -68,6 +70,7 @@ internal static partial class ClientEnrollment
         var pending = JsonSerializer.Deserialize<ClientPolicyChange>(await ReadPolicyAsync(path), JsonFiles.Options);
         if (pending is null || pending.Id == Guid.Empty || string.IsNullOrWhiteSpace(pending.ClientId) ||
             !Digest(pending.PolicyPathHash) || !Digest(pending.Before) || !Digest(pending.After) ||
+            pending.AuthBefore is not null && (pending.Action != AppBatchAction || !Digest(pending.AuthBefore)) ||
             !ValidJournalEdit(pending))
             throw new InvalidDataException("Invalid client policy journal.");
         return pending;
@@ -75,11 +78,14 @@ internal static partial class ClientEnrollment
 
     private static bool ValidJournalEdit(ClientPolicyChange pending)
     {
-        if (!pending.IsLauncherBatch && !pending.IsRevokeBatch)
+        if (!pending.IsTrackBatch && !pending.IsRevokeBatch)
             return pending.BatchClients is null && NormalizePolicyEdit(pending.Edit) == pending.Edit;
         if (pending.BatchClients is not { Length: > 0 } clients || pending.ClientId != clients[0] ||
             pending.Address is not null ||
-            (pending.IsLauncherBatch ? pending.Track != EnrollmentInputs.LauncherTrack || pending.Before == pending.After
+            (pending.IsTrackBatch ? (pending.Action == LauncherBatchAction
+                ? pending.Track != EnrollmentInputs.LauncherTrack
+                : pending.Track is null || NormalizePolicyEdit(pending.Edit with { Action = "add-track" }).Track != pending.Track)
+                || pending.Before == pending.After
                 : pending.Track is not null || clients.Length > MaxRevocationClients) ||
             !clients.SequenceEqual(clients.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), StringComparer.Ordinal))
             return false;
@@ -89,6 +95,7 @@ internal static partial class ClientEnrollment
 
     private static ClientPolicyEdit SingleClientEdit(ClientPolicyChange pending) => pending.Action switch
     {
+        AppBatchAction => throw new EnrollmentInputException(["앱 트랙 추가가 진행 중입니다. 같은 app grants 명령으로 재개하세요."]),
         LauncherBatchAction => throw new EnrollmentInputException(["런처 트랙 일괄 추가가 진행 중입니다. 콘솔 17에서 완료하세요."]),
         RevokeBatchAction => throw new EnrollmentInputException(["PC 폐기가 진행 중입니다. 같은 ID 목록으로 다시 실행하거나 콘솔 22에서 완료하세요."]),
         _ => pending.Edit

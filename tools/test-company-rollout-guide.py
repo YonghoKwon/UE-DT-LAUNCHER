@@ -110,16 +110,17 @@ def fixture(root, version=VERSION, *, short_update=False):
                 for script in ("rollout-linux-install.py", "install-linux-portable.py", "operator_error.py", "operator-error.sh"):
                     package.writestr(script, (guide.REPO / "scripts" / script).read_bytes().replace(b"\r\n", b"\n"))
                 guide.linux_packaging.write_linux_setup_wrapper(package)
-        elif name == guide.WINDOWS_PORTABLE:
-            with zipfile.ZipFile(root / name, "w") as package:
-                package.writestr("UeDtLauncher.exe", b"synthetic exe")
-                if tuple(int(part) for part in version.split(".")) >= (1, 2, 2):
-                    package.writestr("uninstall-launcher.cmd", (files / "uninstall-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         else:
             with zipfile.ZipFile(root / name, "w") as package:
-                package.writestr("UeDtLauncher.Developer.exe", b"synthetic developer exe")
-                if tuple(int(part) for part in version.split(".")) >= (1, 2, 2):
+                if name == guide.WINDOWS_PORTABLE:
+                    package.writestr("UeDtLauncher.exe", b"synthetic exe")
+                else:
+                    package.writestr("UeDtLauncher.Developer.exe", b"synthetic developer exe")
+                version_parts = tuple(int(part) for part in version.split("."))
+                if version_parts >= (1, 2, 2):
                     package.writestr("uninstall-launcher.cmd", (files / "uninstall-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+                if version_parts >= (1, 2, 4):
+                    package.writestr("패키지 만들기.cmd", (files / "pack-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         (root / (name + ".sha256")).write_bytes(
             "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
     write_json(root / "BUILD-INFO.json", dict(version=version, sourceCommit=COMMIT))
@@ -1000,6 +1001,21 @@ def check_candidate(base, assets, private_guide):
         assert "uninstall-launcher.cmd" in str(error), error
     else:
         raise AssertionError("1.2.2 candidate accepted Windows ZIP without uninstall-launcher.cmd")
+    assets_124 = base / "candidate-124-assets"
+    assets_124.mkdir()
+    fixture(assets_124, "1.2.4")
+    records_124 = candidate_tool.internal_records(assets_124, "1.2.4")
+    for archive in ("launcher-win-x64.zip", "launcher-win-x64-developer.zip"):
+        assert archive + "/패키지 만들기.cmd" in records_124
+    with zipfile.ZipFile(assets_124 / guide.WINDOWS_PORTABLE, "w") as missing_pack:
+        missing_pack.writestr("UeDtLauncher.exe", b"synthetic exe")
+        missing_pack.writestr("uninstall-launcher.cmd", b"fixture")
+    try:
+        candidate_tool.internal_records(assets_124, "1.2.4")
+    except ValueError as error:
+        assert "패키지 만들기.cmd" in str(error), error
+    else:
+        raise AssertionError("1.2.4 candidate accepted a Windows ZIP without the pack entry.")
     server = guide.SERVER + "/ue-dt-server-rhel84/server-linux-x64/UeDtLauncher.DistributionServer.dll"
     assert records[server] == {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
 

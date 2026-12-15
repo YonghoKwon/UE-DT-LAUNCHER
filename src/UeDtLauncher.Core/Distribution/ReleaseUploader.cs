@@ -170,9 +170,14 @@ public sealed class ReleaseUploader
 {
     private readonly IUploadProcessRunner runner;
     private readonly Func<string, long>? availableBytes;
+    private readonly bool classifyZipErrors;
     public ReleaseUploader(IUploadProcessRunner runner) : this(runner, null) { }
-    internal ReleaseUploader(IUploadProcessRunner runner, Func<string, long>? availableBytes)
-    { this.runner = runner; this.availableBytes = availableBytes; }
+    internal ReleaseUploader(IUploadProcessRunner runner, Func<string, long>? availableBytes = null, bool classifyZipErrors = false)
+    {
+        this.runner = runner;
+        this.availableBytes = availableBytes;
+        this.classifyZipErrors = classifyZipErrors;
+    }
 
     internal static string AutomaticUploadId(ReleaseSidecar metadata)
     {
@@ -198,11 +203,23 @@ public sealed class ReleaseUploader
         ReleaseSidecar.Segment(uploadId);
         metadata = JsonSerializer.Deserialize<ReleaseSidecar>(JsonSerializer.Serialize(metadata, JsonFiles.Options), JsonFiles.Options)!;
         metadata.PackageFile = "payload.zip";
-        metadata.PackageSize = new FileInfo(zip).Length;
+        try { metadata.PackageSize = new FileInfo(zip).Length; }
+        catch (Exception error) when (classifyZipErrors && IsZipReadFailure(error))
+        {
+            throw UploadZipError(zip, error);
+        }
         progress?.Invoke(new(1, "ZIP 검사 중", metadata.PackageSize));
-        metadata.PackageSha256 = await Hashing.Sha256FileAsync(zip, token);
-        var sidecarBytes = SidecarPackageValidator.SerializeForGeneration(metadata);
-        await SidecarPackageValidator.ValidateArchiveAsync(zip, metadata, token);
+        byte[] sidecarBytes;
+        try
+        {
+            metadata.PackageSha256 = await Hashing.Sha256FileAsync(zip, token);
+            sidecarBytes = SidecarPackageValidator.SerializeForGeneration(metadata);
+            await SidecarPackageValidator.ValidateArchiveAsync(zip, metadata, token);
+        }
+        catch (Exception error) when (classifyZipErrors && IsZipReadFailure(error))
+        {
+            throw UploadZipError(zip, error);
+        }
         string? work = null;
         var localZip = Path.Combine(Path.GetFullPath(workRoot), uploadId + "-NEW", "payload.zip");
         var localJson = Path.Combine(Path.GetFullPath(workRoot), uploadId + "-NEW", "release.json");
@@ -234,8 +251,12 @@ public sealed class ReleaseUploader
             {
                 return new(false, false, uploadId, profile.RemoteIncoming + "/" + uploadId, work, "prepare",
                     BuildSteps(profile, profile.RemoteIncoming + "/" + uploadId, localZip, localJson),
-                    "전송 미실행; 생성된 로컬 작업 사본은 보존합니다.", "ZIP 크기와 작업 루트의 여유 공간(64 MB 예비 포함)·쓰기 권한·원본 변경 여부를 확인한 뒤 새 ID로 다시 시도하세요.",
-                    FailureKind: error is InvalidDataException ? "integrity-failed" : "local-preparation-failed", WorkPreserved: work is not null && Directory.Exists(work));
+                    "전송 미실행; 생성된 로컬 작업 사본은 보존합니다.",
+                    error is InvalidDataException
+                        ? $"{HumanText.Safe(zip)} · {HumanText.Safe(error.Message)} 원본 ZIP과 프로젝트 설정을 확인한 뒤 새 ID로 다시 시도하세요."
+                        : "ZIP 크기와 작업 루트의 여유 공간(64 MB 예비 포함)·쓰기 권한을 확인한 뒤 새 ID로 다시 시도하세요.",
+                    FailureKind: error is InvalidDataException ? PackageInputException.Code : "local-preparation-failed",
+                    WorkPreserved: work is not null && Directory.Exists(work));
             }
         }
         var remote = profile.RemoteIncoming + "/" + uploadId;
@@ -278,6 +299,13 @@ public sealed class ReleaseUploader
         4 => "ZIP은 최종 이름; JSON 이름 변경 결과 불명; 후속 단계 미실행",
         _ => "두 최종 파일 또는 .uploading 잔여 여부 확인 실패; 운영자 직접 점검 필요"
     };
+
+    private static bool IsZipReadFailure(Exception error) =>
+        error is (InvalidDataException or IOException or UnauthorizedAccessException) and not LauncherSlotWriteException;
+
+    private static PackageInputException UploadZipError(string zip, Exception error) =>
+        new(zip, error, error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException or
+            ReleaseDocumentSizeException ? 2 : 1);
 
     private static List<UploadStep> BuildSteps(UploadProfile profile, string remote, string zip, string json)
     {

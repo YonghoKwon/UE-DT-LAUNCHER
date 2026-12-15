@@ -13,12 +13,17 @@ public static class PackageHttpPublisher
         var origin = RequestSignatures.Origin(new Uri(config.DistributionServerUrl!, UriKind.Absolute));
         var prefix = UploadProtocol.Prefix + id + "/";
         if (UploadProtocol.Parse("GET", prefix + "status") is null) throw new InvalidDataException("Invalid upload ID.");
-        var sidecar = await SidecarPackageValidator.ReadDocumentAsync(sidecarPath, token);
-        var release = SidecarPackageValidator.Parse(sidecar);
-        if (new FileInfo(zipPath).Length != release.PackageSize || !await Hashing.Sha256MatchesAsync(zipPath, release.PackageSha256, token))
-            throw new InvalidDataException("Saved ZIP differs from release.json.");
-        var count = checked((int)((release.PackageSize + UploadProtocol.ChunkBytes - 1) / UploadProtocol.ChunkBytes));
-        if (count > UploadProtocol.MaxChunks) throw new InvalidDataException("Package exceeds HTTP upload limit.");
+        var (sidecar, release, count) = await PackageInputException.RunAsync(zipPath, async () =>
+        {
+            var document = await SidecarPackageValidator.ReadDocumentAsync(sidecarPath, token);
+            var metadata = SidecarPackageValidator.Parse(document);
+            if (new FileInfo(zipPath).Length != metadata.PackageSize ||
+                !await Hashing.Sha256MatchesAsync(zipPath, metadata.PackageSha256, token))
+                throw new InvalidDataException("저장된 ZIP의 크기 또는 SHA-256이 release.json과 다릅니다.");
+            var chunkCount = (metadata.PackageSize - 1) / UploadProtocol.ChunkBytes + 1;
+            if (chunkCount > UploadProtocol.MaxChunks) throw new InvalidDataException("패키지가 HTTP 전송 크기 상한을 넘습니다.");
+            return (document, metadata, (int)chunkCount);
+        });
         using var client = SecureHttpClientFactory.CreateForUpload(config);
 
         async Task<UploadStatusReceipt?> Request(HttpMethod method, string suffix, byte[]? data = null, bool allowMissing = false)

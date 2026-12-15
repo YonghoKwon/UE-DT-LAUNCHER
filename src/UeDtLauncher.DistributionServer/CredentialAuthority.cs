@@ -37,8 +37,8 @@ internal sealed class CredentialAuthority(AuthorityStore store)
     internal void CompleteClientChange(string client, string action, Guid operationId, AuthorityStore.WriterLease writer, string? track = null) =>
         CompleteClientChanges([client], action, operationId, writer, track);
 
-    internal void CompleteLauncherTrackBatch(string[] clients, Guid operationId, AuthorityStore.WriterLease writer) =>
-        CompleteClientChanges(clients, "add-track", operationId, writer, EnrollmentInputs.LauncherTrack);
+    internal void CompleteTrackBatch(string[] clients, Guid operationId, AuthorityStore.WriterLease writer, string track) =>
+        CompleteClientChanges(clients, "add-track", operationId, writer, track);
 
     internal void CompleteRevocationBatch(string[] clients, Guid operationId, AuthorityStore.WriterLease writer) =>
         CompleteClientChanges(clients, "revoke", operationId, writer, null);

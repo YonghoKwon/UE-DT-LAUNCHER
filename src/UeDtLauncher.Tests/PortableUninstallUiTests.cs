@@ -859,7 +859,7 @@ public sealed class PortableUninstallUiTests
     }
 
     [Fact]
-    public void WindowsPortableZipInventoryIncludesUninstallCmdForBothEditions()
+    public void WindowsPortableZipInventoryIncludesUninstallAndPackCmdForBothEditions()
     {
         if (!OperatingSystem.IsWindows()) return;
         var repoRoot = FindRepoRoot();
@@ -896,12 +896,12 @@ public sealed class PortableUninstallUiTests
             using (var genZip = ZipFile.OpenRead(Path.Combine(outDir, "launcher-win-x64.zip")))
             {
                 var names = genZip.Entries.Select(e => e.FullName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-                Assert.Equal(["UeDtLauncher.exe", "prepare-launcher-folder.ps1", "uedt-update.ps1", "uninstall-launcher.cmd"], names);
+                Assert.Equal(["UeDtLauncher.exe", "prepare-launcher-folder.ps1", "uedt-update.ps1", "uninstall-launcher.cmd", WindowsPackEntry.FileName], names);
             }
             using (var devZip = ZipFile.OpenRead(Path.Combine(outDir, "launcher-win-x64-developer.zip")))
             {
                 var names = devZip.Entries.Select(e => e.FullName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-                Assert.Equal(["UeDtLauncher.Developer.exe", "prepare-launcher-folder.ps1", "uninstall-launcher.cmd"], names);
+                Assert.Equal(["UeDtLauncher.Developer.exe", "prepare-launcher-folder.ps1", "uninstall-launcher.cmd", WindowsPackEntry.FileName], names);
             }
         }
         finally
