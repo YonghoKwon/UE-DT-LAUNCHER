@@ -9,12 +9,16 @@ import hashlib
 from pathlib import Path
 
 
-def digest(path):
+def digest_stream(stream):
     sha = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            sha.update(block)
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        sha.update(block)
     return sha.hexdigest()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return digest_stream(stream)
 
 
 def write_manifest(root):

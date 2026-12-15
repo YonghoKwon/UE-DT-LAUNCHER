@@ -20,8 +20,11 @@ RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에�
 | `uedt-server rollback` | `--version`으로 반영 기록을 지정할 수 있습니다. 서버 버전과 OS별 권장판의 변경·유지 계획을 확인한 뒤 화면의 `복구 <버전>`을 입력합니다. 이전 권장판 기록이 없으면 서버만 복구합니다. 마지막 줄은 `✅ rollback 완료 · 로그 <경로>`입니다. |
 | `uedt-server init` | `extract`(기본)는 `--code` 또는 `--sha256`으로 설치 번들과 설정을 준비합니다. `apply`와 `verify`는 `--version`을 사용해 대상 번들을 고를 수 있습니다. 마지막 줄은 각각 `✅ init 완료 · 로그 <경로>`, `✅ init apply 완료 · 로그 <경로>`, `✅ init verify 완료 · 로그 <경로>`입니다. |
 | `uedt-server enroll` | 등록 승인용 서버 콘솔을 엽니다. 정상 종료 시 `✅ enroll 완료`를 출력합니다. |
-| `uedt-server app start` | `--project`, `--version`, `--platform`, `--folder`, `--env`, `--channel`. 환경·채널 입력 질문은 없습니다. 기본은 `prod/stable`이고 Development 예시는 `--env dev --channel beta`입니다. 마지막 줄은 `✅ app start 완료 · 로그 <경로>`입니다. |
-| `uedt-server app intake`, `app approve`, `app promote`, `app verify`, `app rollback`, `app status` | 현재 세션에서 접수, 게시 승인, 권장판 지정, 검증, 권장판 원복, 상태 조회를 각각 수행합니다. `app`만 실행하면 상태를 조회합니다. 정상 마지막 줄은 `✅ app <동작> 완료 · 로그 <경로>`입니다. |
+| `uedt-server app add` | FTP에서 전송을 마친 ZIP·`.release.json`의 번호를 고르고 `y`로 승인합니다. 전체 해시 검증, 접수, 게시와 게시 확인을 수행합니다. |
+| `uedt-server app grants --track demo-city:prod:stable` | 등록 PC를 선택해 지정한 트랙의 다운로드·실행 권한을 추가합니다. |
+| `uedt-server app promote --select`, `app rollback --select` | 플랫폼은 `l` 또는 `w`로 입력하고 트랙·릴리스를 번호로 고른 뒤 `y`로 확인합니다. |
+| `uedt-server app status` | 트랙별 권장판과 최근 게시, 진행 작업을 조회합니다. `app`도 상태를 엽니다. |
+| 호환 `uedt-server app start` → `app intake` → `app approve` → `app verify` | 이전 FTP 완료 폴더와 세션을 사용합니다. `start`는 `--project`, `--version`, `--platform`, `--folder`, `--env`, `--channel`을 지원합니다. `app promote`, `app rollback`, `app status`는 `--session`으로 기존 작업을 지정할 수 있습니다. |
 | `uedt-server log clean` | `--keep`에 종류당 보관 개수를 지정합니다(기본 20). 승인 후 `✅ log clean 완료`와 삭제·보존 수를 출력합니다. 삭제 대상이 없거나 취소하면 해당 결과를 따로 표시합니다. |
 
 확인 코드는 승인 가이드에 적힌 16자리 또는 64자리 16진수입니다. 같은 폴더의 .sha256 파일은 전송이 잘 되었는지 확인하는 용도입니다. `--previous-config`는 승인된 별도 이전 설정을 지정해야 할 때 사용합니다.
@@ -141,7 +144,8 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 | `sample-config` | `--mode distribution\|managed-client\|legacy-catalog`, `--output`, 기존 파일 교체의 `--force`. managed-client는 `--project-id`와 선택 관련 필드만 생성합니다. [설정 키](configuration.md) |
 | `credential keygen/status/delete/repair-permissions` | `--name`, 생성의 `--key-id`·`--public-out`, 지원 명령의 `--storage managed\|portable`. 권한 복구는 `--dry-run\|--apply`가 필요합니다. |
 | `enroll prepare/finish/reset` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 공개된 요청을 reset하려면 `--profile`·`--session`·`--output` 및 `--rejection <서버 거절 결과>`를 지정합니다. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [프로필 등록](../operations/server.md#등록-프로필과-pc-관리) · [관리형 직접 등록](../clients/managed.md#관리형-pc-직접-등록) |
-| `prepare-package` | `--project-profile`, `--source`, `--version`, 선택 `--output-dir`, `--build shipping\|development`, `--include-debug-symbols`, `--dry-run`. 기본 동작은 확인 입력 없는 로컬 생성입니다. 기존 `--confirm`도 허용합니다. [패키지 준비](../operations/release.md#패키지-준비) |
+| `pack <ZIP 또는 폴더>` | 프로젝트 선택·버전 입력·Enter 확인을 거쳐 원본 옆에 FTP용 ZIP과 `.release.json`을 만듭니다. [패키지 준비](../operations/release.md#패키지-준비) |
+| `prepare-package` | 호환용.  `--project-profile`, `--source`, `--version`, 선택 `--output-dir`, `--build shipping\|development`, `--include-debug-symbols`, `--dry-run`. 기본 동작은 확인 입력 없는 로컬 생성입니다. 기존 `--confirm`도 허용합니다. [패키지 준비](../operations/release.md#패키지-준비) |
 | `release-metadata` | 기존 ZIP, `--entry-point`, `--platform`, `--version` 및 프로젝트 선택. `--payload-root`, `--executable-paths`, `--notes` 또는 `--notes-file` 등 메타데이터 옵션을 지원합니다. |
 | `upload init/project-init/check/status` | 프로필 파일은 `--output`. check/status는 SSH 조회입니다. status의 `--wait` 기본 제한 1,800초/간격 5초. 종료 0 성공, 1 조회 실패, 2 입력 오류, 3 검사 실패·거절, 4 제한시간 초과. |
 | `upload` | SSH 프로필 또는 `--server`·`--remote-incoming`, `--zip`과 프로젝트 메타데이터. `--dry-run`, `--keep-work`, `--format text\|json`. [SSH](../operations/release.md#ssh-전송) |

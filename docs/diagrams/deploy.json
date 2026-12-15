@@ -79,8 +79,8 @@
       "lane": "developer",
       "col": 0,
       "type": "frontend",
-      "label": "ZIP 준비",
-      "sublabel": "release.json",
+      "label": "패키지 만들기",
+      "sublabel": "ZIP · .release.json",
       "width": 152
     },
     {
@@ -96,18 +96,18 @@
       "id": "inspect",
       "lane": "server",
       "col": 2,
-      "type": "backend",
-      "label": "접수 검사",
-      "sublabel": "해시와 내용 확인",
+      "type": "security",
+      "label": "게시 승인",
+      "sublabel": "app add · 번호와 y",
       "width": 152
     },
     {
       "id": "publish",
       "lane": "server",
       "col": 3,
-      "type": "security",
-      "label": "게시 승인",
-      "sublabel": "버전 공개",
+      "type": "backend",
+      "label": "검사·게시",
+      "sublabel": "전체 해시 확인",
       "width": 152
     },
     {
@@ -116,7 +116,7 @@
       "col": 3,
       "type": "external",
       "label": "개발 검증",
-      "sublabel": "게시판 지정 검증",
+      "sublabel": "설치·실행 확인",
       "width": 152
     },
     {
@@ -125,7 +125,7 @@
       "col": 4,
       "type": "security",
       "label": "권장판 지정",
-      "sublabel": "운영자 승인",
+      "sublabel": "app promote · y",
       "width": 152
     },
     {
@@ -191,7 +191,7 @@
       "dot": "cyan",
       "title": "읽는 법",
       "items": [
-        "게시한 트랙에서 특정 버전을 검증합니다. dev/beta 승격은 prod/stable 권장판을 바꾸지 않습니다."
+        "게시한 트랙에서 특정 버전을 검증하고 app status로 권장판을 확인합니다. dev/beta 승격은 prod/stable 권장판을 바꾸지 않습니다."
       ]
     }
   ]
