@@ -17,7 +17,7 @@ internal sealed class LauncherUninstallSlotReadException(string path, Exception 
 {
     internal string Path { get; } = path;
 }
-internal sealed record LauncherUpdateFailure(LauncherUpdateSlot Slot, string Reason);
+internal sealed record LauncherUpdateFailure(LauncherUpdateSlot Slot, string Reason, string? Attempt = null);
 internal sealed record LauncherUpdateHealth(string Attempt, LauncherUpdateSlot Slot, int Pid);
 internal enum LauncherUpdateReason
 {
@@ -52,7 +52,8 @@ internal sealed class LauncherUpdateDirectoryAccessException(LauncherUpdateDirec
 internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? Active = null,
     LauncherUpdateSlot? Previous = null, LauncherUpdateSlot? Pending = null, LauncherUpdateSlot? Trial = null,
     LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null, bool StorageLimited = false,
-    string? StorageLimitedVersion = null, string? PreviousAcceptedAttempt = null);
+    string? StorageLimitedVersion = null, string? PreviousAcceptedAttempt = null,
+    string? TrialAttempt = null, LauncherUpdateRecovery? Recovery = null);
 
 internal sealed partial class PortableLauncherUpdate(string root, string platform, string profile)
 {
@@ -78,8 +79,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
             var state = ReadState();
             if (state.StorageLimited) return "런처 업데이트 저장 한도(4 GiB) 도달 — 관리자에게 이전 슬롯 정리 요청";
             if (state.Pending is not null) return ReadyNotice;
-            var failure = state.Failures?.LastOrDefault(failure => state.Active is null ||
-                Version.Parse(failure.Slot.Version) > Version.Parse(state.Active.Version));
+            var failure = state.Failures?.LastOrDefault(failure => failure.Reason != ManualRecoveryHold &&
+                (state.Active is null || Version.Parse(failure.Slot.Version) > Version.Parse(state.Active.Version)));
             return failure is null ? null : FailureNotice(failure);
         }
     }
@@ -112,12 +113,18 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         if (!File.Exists(path)) return new();
         var state = JsonSerializer.Deserialize<LauncherUpdateState>((uninstallReader ?? ReadBounded)(path, 1024 * 1024), JsonFiles.Options);
         if (state is not { Schema: 1 } || state.Failures is { Length: > 1024 } ||
-            state.Failures?.Any(failure => failure?.Slot is null || string.IsNullOrWhiteSpace(failure.Reason)) == true)
+            state.Failures?.Any(failure => failure?.Slot is null || string.IsNullOrWhiteSpace(failure.Reason) ||
+                failure.Attempt is not null && !Guid.TryParseExact(failure.Attempt, "N", out _)) == true)
             throw new InvalidDataException("Launcher update state is invalid.");
-        foreach (var slot in new[] { state.Active, state.Previous, state.Pending, state.Trial }
+        foreach (var slot in new[] { state.Active, state.Previous, state.Pending, state.Trial, state.Recovery?.Slot }
                      .Concat((state.Failures ?? []).Select(failure => failure.Slot)).OfType<LauncherUpdateSlot>())
             ValidateSlot(slot);
         if (state.Trial is not null && state.Trial != state.Pending ||
+            state.TrialAttempt is not null && (state.Trial is null || !Guid.TryParseExact(state.TrialAttempt, "N", out _)) ||
+            state.Recovery is { } recovery && (recovery.Slot is null || recovery.ConfigHash is null ||
+                !Regex.IsMatch(recovery.ConfigHash, "\\A[a-f0-9]{64}\\z") ||
+                recovery.FailedReapply is not null && !Guid.TryParseExact(recovery.FailedReapply, "N", out _) ||
+                recovery.FailedReapplyReason is { } reason && (recovery.FailedReapply is null || !Enum.IsDefined(reason))) ||
             state.AcceptedAttempt is not null && (state.Active is null || !Guid.TryParseExact(state.AcceptedAttempt, "N", out _)) ||
             state.PreviousAcceptedAttempt is not null && (state.Previous is null || !Guid.TryParseExact(state.PreviousAcceptedAttempt, "N", out _)))
             throw new InvalidDataException("Launcher trial does not match pending.");
@@ -159,15 +166,16 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         RuntimeStatePersistence.WriteSnapshot(path, state);
     }
 
-    internal LauncherUpdateState Reject(LauncherUpdateState state, LauncherUpdateSlot slot, string reason)
+    internal LauncherUpdateState Reject(LauncherUpdateState state, LauncherUpdateSlot slot, string reason, string? attempt = null)
     {
         var failures = state.Failures ?? [];
         if (!failures.Any(failure => failure.Slot == slot))
-            failures = failures.Append(new(slot, reason)).ToArray();
+            failures = failures.Append(new(slot, reason, attempt)).ToArray();
         var rejected = state with
         {
             Pending = state.Pending == slot ? null : state.Pending,
             Trial = state.Trial == slot ? null : state.Trial,
+            TrialAttempt = state.Trial == slot ? null : state.TrialAttempt,
             Failures = failures
         };
         Save(rejected);
@@ -247,7 +255,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     internal void ConfirmCandidate(LauncherUpdateSlot pending, string attempt, int pid)
     {
         var state = ReadState();
-        if (state.Trial != pending || state.Pending != pending || !HasHealth(attempt, pending, pid) ||
+        if (state.Trial != pending || state.Pending != pending || state.TrialAttempt is { } recorded && recorded != attempt ||
+            !HasHealth(attempt, pending, pid) ||
             (platform == "windows-x64" && !HasStartedWindow(attempt, pending, pid)))
             throw new InvalidDataException("Launcher candidate has no startup confirmation.");
         WriteHealthSnapshot(HealthPath(attempt, ".confirmed"), new LauncherUpdateHealth(attempt, pending, pid));
@@ -256,7 +265,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     internal void Commit(LauncherUpdateSlot pending, string attempt)
     {
         var state = ReadState();
-        if (state.Trial != pending || state.Pending != pending || !HasConfirmation(pending, attempt))
+        if (state.Trial != pending || state.Pending != pending || state.TrialAttempt is { } recorded && recorded != attempt ||
+            !HasConfirmation(pending, attempt))
             throw new InvalidDataException("Launcher candidate has no confirmed trial to publish.");
         Save(state with
         {
@@ -265,7 +275,10 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
             PreviousAcceptedAttempt = state.AcceptedAttempt,
             Pending = null,
             Trial = null,
-            AcceptedAttempt = attempt
+            TrialAttempt = null,
+            AcceptedAttempt = attempt,
+            Recovery = state.Recovery is { Slot: var rolledBack } && rolledBack.Origin == pending.Origin &&
+                Version.Parse(rolledBack.Version) <= Version.Parse(pending.Version) ? null : state.Recovery
         });
     }
 
@@ -274,8 +287,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         var current = ReadState();
         if (current.Active != candidate || current.AcceptedAttempt != attempt) return false;
         Reject(current with { Active = previous.Active, Previous = previous.Previous, AcceptedAttempt = previous.AcceptedAttempt,
-                PreviousAcceptedAttempt = previous.PreviousAcceptedAttempt },
-            candidate, reason);
+                PreviousAcceptedAttempt = previous.PreviousAcceptedAttempt, Recovery = previous.Recovery },
+            candidate, reason, attempt);
         return true;
     }
 
@@ -320,7 +333,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     internal LauncherUpdateState RecoverStartupState()
     {
         var state = ReadState();
-        if (state.Trial is { } abandoned) state = Reject(state, abandoned, "interrupted-trial");
+        if (state.Trial is { } abandoned) state = Reject(state, abandoned, "interrupted-trial", state.TrialAttempt);
         if (state.Active is not { } active || HasConfirmation(active, state.AcceptedAttempt)) return state;
         var hasPrevious = HasConfirmation(state.Previous, state.PreviousAcceptedAttempt);
         return Reject(state with
@@ -329,7 +342,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
             AcceptedAttempt = hasPrevious ? state.PreviousAcceptedAttempt : null,
             Previous = null,
             PreviousAcceptedAttempt = null
-        }, active, "interrupted-trial");
+        }, active, "interrupted-trial", state.AcceptedAttempt);
     }
 
     private string HealthPath(string attempt, string suffix = ".health")
@@ -378,6 +391,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
                 return retainedOlderVersion ? LauncherUpdateReason.Fallback : LauncherUpdateReason.UpToDate;
             }
             var origin = Origin(config);
+            // A user rolled this candidate back. Only the explicit restart may queue it again.
+            if (state.Recovery is { Slot: var rolledBack } && rolledBack.Origin == origin &&
+                rolledBack.Version == release.Version) return LauncherUpdateReason.CandidateRejected;
             if (state.Failures?.Any(failure => failure.Slot.Version == release.Version &&
                 failure.Slot.Origin == origin) == true) return LauncherUpdateReason.CandidateRejected;
             var candidate = (origin, release.Version);
@@ -527,9 +543,11 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         }
     }
 
-    internal async Task<bool> AuthorizeAsync(LauncherConfig config, LauncherUpdateSlot slot, CancellationToken token)
+    internal async Task<bool> AuthorizeAsync(LauncherConfig config, LauncherUpdateSlot slot, CancellationToken token,
+        HttpClient? testClient = null)
     {
-        using var client = SecureHttpClientFactory.Create(config);
+        using var ownedClient = testClient is null ? SecureHttpClientFactory.Create(config) : null;
+        var client = testClient ?? ownedClient!;
         var recommendation = await RecommendedAsync(config, client, token);
         if (recommendation?.Version != slot.Version || Origin(config) != slot.Origin) return false;
         var (json, _, _) = await ReadReleaseAsync(config, client, recommendation, token);
@@ -580,7 +598,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         catch (Exception error) when (IsSlotIntegrityFailure(error))
         {
             token.ThrowIfCancellationRequested();
-            Reject(state, slot, "payload-verification");
+            Reject(state, slot, "payload-verification", state.Trial == slot ? state.TrialAttempt : null);
             throw;
         }
     }

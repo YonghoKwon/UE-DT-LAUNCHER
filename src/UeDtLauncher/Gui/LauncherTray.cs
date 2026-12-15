@@ -141,7 +141,12 @@ internal sealed class LauncherTray : IDisposable
         if (!_disposed && _active)
         {
             if (!_window.TryShowUpdateFolders())
-                WindowsTrayNotification.TryShowLauncherFailure(notice, _window.TrayNotificationFailureLogger());
+                WindowsTrayNotification.TryShowLauncherFailure(notice, _window.TrayNotificationFailureLogger(),
+                    () => Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_disposed && _active && _window.LauncherUpdateCheckAvailable && _window.OpenFromTray())
+                            _window.ShowLauncherUpdateCheck();
+                    }));
         }
     });
 

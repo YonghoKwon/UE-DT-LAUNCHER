@@ -91,6 +91,8 @@ Windows 신규 설치는 반영 가이드 6장에서 승인 ZIP으로 기본 EXE
 
 Linux의 `update-check --slot-only --expect <버전> --commit <전체 SHA> --config <설정>`은 승인된 활성 슬롯의 로컬 확인에 사용합니다. 성공 출력은 `OK active=… doctor=skipped log=…`입니다.
 
+Windows에서 1.2.3의 첫 1.2.4 시작 실패는 다운로드된 1.2.4 슬롯의 `launcher-update status`로 확인합니다. 런처를 완전히 종료한 상태에서 같은 EXE의 `launcher-update undo`로 해당 실패를 해제할 수 있습니다. 기본 등록을 찾지 못하면 `--config <등록 경로>`를 지정하세요. 성공하면 해제 메시지와 `launcher-update-state`의 백업 파일 이름이 출력됩니다. 기존 바로가기를 열어 다시 준비합니다. 보호 권한, 서명, 파일 구성 또는 해시 오류가 표시되면 관리자에게 전달하세요.
+
 `list`, `status`, `install-location show`, `operation status`, `doctor`의 `--output <파일>`은 표준 출력으로 보낼 결과를 UTF-8 파일에 저장하고 저장 위치를 표준 출력에 표시합니다. 읽을 수 있는 설정이 필요합니다. 작업 상태를 파일에 저장할 때는 `--config`를 지정합니다. 설정, 설치, 상태, 자격 증명 폴더 바깥의 기존 폴더에서 새 파일 이름을 사용하세요. 오류 메시지는 표준 오류로 나오고 판정은 종료 코드로 확인합니다.
 
 `doctor --online`의 JSON `launcherUpdate`에는 현재 사용자·부트스트랩 폴더·에디션·설정의 마지막 확인이 들어 있습니다. `checkedUtc`, `result`, `reason`과 해당하는 경우 `httpStatus`를 출력합니다. 시작이 확인된 슬롯의 `doctor`는 같은 부트스트랩 폴더의 기록을 읽습니다. 이 정보는 조회 시점의 별도 연결 진단 결과 및 종료 코드와 독립적입니다. `fallback`은 새 버전 적용 실패 뒤 이전 버전으로 실행 중인 경우, `not-checked`는 기록이 없는 경우, `unavailable`은 기록을 읽지 못한 경우입니다. `--format text`에도 같은 결과가 표시됩니다. [런처 업데이트 문제 해결](../troubleshooting.md#런처-자동-업데이트)

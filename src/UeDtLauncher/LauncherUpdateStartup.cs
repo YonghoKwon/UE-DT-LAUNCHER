@@ -250,8 +250,10 @@ internal static partial class LauncherUpdateStartup
 
             if (pipe is not null)
             {
-                _trialSlot = update.ReadState().Trial;
-                if (_trialSlot is null || !SafePath.FileSystemComparer.Equals(executable, update.Executable(_trialSlot)))
+                var trialState = update.ReadState();
+                _trialSlot = trialState.Trial;
+                if (_trialSlot is null || trialState.TrialAttempt is { } recordedAttempt && recordedAttempt != pipe ||
+                    !SafePath.FileSystemComparer.Equals(executable, update.Executable(_trialSlot)))
                     throw new InvalidDataException("Launcher process does not match the staged trial.");
                 _attempt = pipe;
                 _trial = new NamedPipeClientStream(".", "ue-dt-launcher-update-" + pipe, PipeDirection.InOut,
@@ -537,7 +539,7 @@ internal static partial class LauncherUpdateStartup
 
     internal static void BeginStaging(bool announceStartupFailure = false, bool manual = false)
     {
-        if (_restartScheduled) return;
+        if (Volatile.Read(ref _restartScheduled)) return;
         if (_slotInventoryRejected && announceStartupFailure && !_startupCheckStarted)
         {
             _startupCheckStarted = true;
@@ -555,6 +557,7 @@ internal static partial class LauncherUpdateStartup
         Volatile.Write(ref _verifiedForAutoApply, null);
         SetStageNotice(new(CheckingNotice));
         _staging = Task.Run(() => StageAsync(StagingLifetime.Token, announceStartupFailure, retryAuthentication: manual));
+        if (OperatingSystem.IsWindows()) _staging.GetAwaiter().OnCompleted(() => StatusChanged?.Invoke());
     }
 
     internal static string? DiagnosticCommand()
@@ -660,7 +663,7 @@ internal static partial class LauncherUpdateStartup
         LauncherUpdateDiagnostics.Write(BaseDirectory, path, recorded, error is null ? recordedReason : phase, error, _config);
         var notice = CheckNotice(result);
         SetStageNotice(new(notice));
-        if (announceStartupFailure && NeedsStartupNotice(result)) StartupCheckFailed?.Invoke(notice);
+        if (announceStartupFailure && NeedsStartupNotice(result)) StartupCheckFailed?.Invoke(RecoveryFailureNotice() ?? notice);
         if (OperatingSystem.IsLinux()) Console.Error.WriteLine(notice);
     }
 
@@ -716,13 +719,14 @@ internal static partial class LauncherUpdateStartup
         _session is not null || update.TrySession(out _session);
 
     private static TrialProcess? TryCandidate(PortableLauncherUpdate update, LauncherConfig config, LauncherUpdateState state,
-        LauncherUpdateSlot pending, string[] args, bool gui, string configPath, bool configBoundShortcut)
+        LauncherUpdateSlot pending, string[] args, bool gui, string configPath, bool configBoundShortcut,
+        string? recoveryAttempt = null)
     {
         var candidateExited = 0;
         try
         {
             using var authorize = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            if (!update.AuthorizeAsync(config, pending, authorize.Token).GetAwaiter().GetResult())
+            if (recoveryAttempt is null && !update.AuthorizeAsync(config, pending, authorize.Token).GetAwaiter().GetResult())
             {
                 update.Save(state with { Pending = null });
                 return null;
@@ -739,11 +743,12 @@ internal static partial class LauncherUpdateStartup
         LauncherGuiInstance? productionReceiver = null;
         var transferred = false;
         var published = 0;
+        var name = recoveryAttempt ?? Guid.NewGuid().ToString("N");
         try
         {
-            update.Save(state with { Trial = pending });
+            if (state.Trial != pending || state.TrialAttempt != name)
+                update.Save(state with { Trial = pending, TrialAttempt = name });
             ProbeAsync(executable, build, timeout.Token).GetAwaiter().GetResult();
-            var name = Guid.NewGuid().ToString("N");
             channel = new NamedPipeServerStream("ue-dt-launcher-update-" + name, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             candidate = Start(executable, args, "trial", name, redirectOutput: !gui);
@@ -785,6 +790,7 @@ internal static partial class LauncherUpdateStartup
             if (gui && candidate.HasExited)
             {
                 update.RejectCommitted(state, pending, name, "candidate-exited");
+                if (recoveryAttempt is not null) ReportRecoveryFailure(name, new IOException("candidate-exited"));
                 return null;
             }
             Volatile.Write(ref published, 1);
@@ -796,7 +802,8 @@ internal static partial class LauncherUpdateStartup
         {
             var reason = Volatile.Read(ref candidateExited) != 0 ? "candidate-exited" :
                 error is OperationCanceledException ? "startup-timeout" : "startup-verification-failed";
-            update.Reject(state, pending, reason);
+            update.Reject(state, pending, reason, name);
+            if (recoveryAttempt is not null) ReportRecoveryFailure(name, error);
             return null;
         }
         finally
@@ -823,7 +830,8 @@ internal static partial class LauncherUpdateStartup
             token.ThrowIfCancellationRequested();
         }
         catch (Exception error) when (Expected(error)) { return null; }
-        update.Reject(state, pending, PortableLauncherUpdate.ShortcutIncompatibleReason);
+        update.Reject(state, pending, PortableLauncherUpdate.ShortcutIncompatibleReason,
+            state.Trial == pending ? state.TrialAttempt : null);
         return null;
     }
 
