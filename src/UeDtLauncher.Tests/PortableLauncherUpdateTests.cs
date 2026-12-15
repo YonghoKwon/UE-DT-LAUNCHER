@@ -41,6 +41,8 @@ public sealed class PortableLauncherUpdateTests
         Assert.Equal("", output.ToString());
         Assert.Equal("launcher-slot-absent", error.ToString().TrimEnd());
         Assert.Equal(before, fixture.Update.ReadState());
+        if (platform == LauncherBuildInfo.Platform)
+            await AssertDoctorPendingAsync(fixture, expected: true);
     }
 
     [Theory]
@@ -65,6 +67,8 @@ public sealed class PortableLauncherUpdateTests
         var pending = update.ReadState();
         Assert.Equal("1.2.4", pending.Pending?.Version);
         await AssertCurrentPath();
+        if (platform == LauncherBuildInfo.Platform)
+            await AssertDoctorPendingAsync(fixture, expected: false);
         update.Save(pending with { Trial = pending.Pending, TrialAttempt = Guid.NewGuid().ToString("N") });
         await AssertCurrentPath();
         update.Reject(update.ReadState(), pending.Pending!, "candidate-exited");
@@ -86,13 +90,15 @@ public sealed class PortableLauncherUpdateTests
     [Theory]
     [InlineData("signature")]
     [InlineData("payload")]
+    [InlineData("missing-file")]
+    [InlineData("origin")]
     [InlineData("lost-state")]
     [InlineData("rejected")]
     [InlineData("trial")]
     [InlineData("confirmation-without-active")]
     public async Task ActiveLauncherPathRejectsUnverifiedFirstUpdate(string scenario)
     {
-        using var fixture = new Fixture();
+        using var fixture = new Fixture(LauncherBuildInfo.Platform);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var client = fixture.Client(null, deadline);
         var update = fixture.Update;
@@ -104,6 +110,8 @@ public sealed class PortableLauncherUpdateTests
         {
             case "signature": File.WriteAllText(Path.Combine(Path.GetDirectoryName(binary)!, "manifest.sig"), "invalid"); break;
             case "payload": File.WriteAllBytes(binary, [42]); break;
+            case "missing-file": File.Delete(binary); break;
+            case "origin": fixture.Config.DistributionServerUrl = "https://127.0.0.1"; break;
             case "lost-state": File.Delete(Path.Combine(fixture.Root, "launcher-update-state", "general.json")); break;
             case "rejected": update.Reject(state, pending, "candidate-exited"); break;
             case "trial": update.Save(state with { Trial = pending, TrialAttempt = Guid.NewGuid().ToString("N") }); break;
@@ -121,10 +129,28 @@ public sealed class PortableLauncherUpdateTests
         Task Query() => LauncherUpdateStartup.WriteActiveLauncherPathAsync(update, fixture.Config, output, error, deadline.Token);
         if (scenario is "signature" or "payload")
             await Assert.ThrowsAsync<CryptographicException>(Query);
+        else if (scenario == "missing-file")
+            await Assert.ThrowsAsync<LauncherUpdateSlotInventoryException>(Query);
         else
             await Assert.ThrowsAsync<InvalidDataException>(Query);
         Assert.Equal("", output.ToString());
         Assert.Equal("", error.ToString());
+        await AssertDoctorPendingAsync(fixture, expected: false);
+    }
+
+    private static async Task AssertDoctorPendingAsync(Fixture fixture, bool expected)
+    {
+        fixture.Config.TargetPlatform = LauncherBuildInfo.Platform;
+        fixture.Config.Security.EnforceCatalogFreshness = true;
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        await JsonFiles.WriteAsync(configPath, fixture.Config);
+        var statePath = Path.Combine(fixture.Root, "launcher-update-state", "general.json");
+        var before = File.Exists(statePath) ? File.ReadAllText(statePath) : null;
+        var original = await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath);
+        var (check, verified) = await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath, verifyFirstPending: true);
+        Assert.Equal(expected, verified);
+        Assert.Equal(original, check);
+        Assert.Equal(before, File.Exists(statePath) ? File.ReadAllText(statePath) : null);
     }
 
     [Theory]

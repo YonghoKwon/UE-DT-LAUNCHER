@@ -412,15 +412,8 @@ internal static partial class LauncherUpdateStartup
         var state = update.ReadState();
         if (state.Active is null)
         {
-            if (!update.HasNoSlotHistory())
-            {
-                // A first download is not an activation. Trials and existing activation evidence
-                // keep the original fail-closed behavior.
-                if (state.Pending is not { } pending || state.Trial is not null || state.Previous is not null ||
-                    state.Recovery is not null || state.Failures is { Length: > 0 } || update.HasSlotConfirmationRecords())
-                    throw new InvalidDataException("활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다.");
-                await update.VerifySlotAsync(config, pending, token).ConfigureAwait(false);
-            }
+            if (!update.HasNoSlotHistory() && !await update.VerifyFirstPendingSlotAsync(config, state, token).ConfigureAwait(false))
+                throw new InvalidDataException("활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다.");
             error.WriteLine("launcher-slot-absent");
             return 8;
         }

@@ -135,8 +135,16 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         !HasUpdateEntries(StateDirectory, path => !IsSlotIndependentEntry(Path.GetFileName(path))) &&
         !UpdatePathExists(StatePath);
 
-    internal bool HasSlotConfirmationRecords() => HasUpdateEntries(StateDirectory, path =>
-        Path.GetExtension(path).Equals(".confirmed", StringComparison.OrdinalIgnoreCase));
+    internal async Task<bool> VerifyFirstPendingSlotAsync(LauncherConfig config, LauncherUpdateState state,
+        CancellationToken token)
+    {
+        if (state.Pending is not { } pending || state.Active is not null || state.Trial is not null ||
+            state.Previous is not null || state.Recovery is not null || state.Failures is { Length: > 0 } ||
+            HasUpdateEntries(StateDirectory, path => Path.GetExtension(path).Equals(".confirmed", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        await VerifySlotAsync(config, pending, token).ConfigureAwait(false);
+        return true;
+    }
 
     private bool IsSlotIndependentEntry(string name)
     {

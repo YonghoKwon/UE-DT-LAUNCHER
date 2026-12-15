@@ -31,8 +31,15 @@ public static partial class Program
         var online = Has(args, "--online");
         var (report, _) = await LauncherDoctor.RunWithConnectionAsync(configPath, online, null, default,
             validateDisplay: online && LauncherBuildInfo.Profile == "developer" ? LauncherBuildInfo.RequireClientRegistration : null);
+        var firstPendingVerified = false;
         if (online)
-            report = report with { LauncherUpdate = await LauncherUpdateDiagnostics.ReadForDoctorAsync(LauncherUpdateStartup.BaseDirectory, configPath) };
+        {
+            var (update, verified) = await LauncherUpdateDiagnostics.ReadForDoctorAsync(
+                LauncherUpdateStartup.BaseDirectory, configPath,
+                verifyFirstPending: format == "text" && report.Checks.Any(check => check.Name == "config" && check.Success));
+            report = report with { LauncherUpdate = update };
+            firstPendingVerified = verified;
+        }
         report = EnrollmentWizard.ExplainMissingProfile(report, LauncherUpdateStartup.BaseDirectory, configPath);
         LauncherConfig? display = null;
         if (report.Checks.Any(check => check.Name == "config" && check.Success))
@@ -41,14 +48,12 @@ public static partial class Program
             catch (Exception error) when (outputPath is null && LauncherUpdateStartup.Expected(error)) { }
         }
         var logDirectory = DiagnosisLogDirectory(configPath, display, useEnrollmentLocation);
-        var firstUpdatePending = online && format == "text" && display is { IsManagedDeployment: false } &&
-            ReadUpdateSummary(managed: false) is { Status: "pending", ActiveVersion: null };
         await WriteDoctorReportAsync(outputPath, configPath, display, format, missingConfig, (writer, savedReportPath) =>
         {
             if (format == "text")
             {
                 writer.WriteLine(DoctorPresentation.FormatText(report));
-                if (firstUpdatePending) writer.WriteLine(PortableLauncherUpdate.ReadyNotice);
+                if (firstPendingVerified) writer.WriteLine(PortableLauncherUpdate.ReadyNotice);
                 if (logDirectory is not null) writer.WriteLine("로그 폴더 " + logDirectory);
                 if (savedReportPath is not null) writer.WriteLine("저장한 파일 " + savedReportPath);
             }
