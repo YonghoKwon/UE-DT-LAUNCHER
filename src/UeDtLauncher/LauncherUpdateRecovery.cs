@@ -57,7 +57,10 @@ internal static partial class LauncherUpdateStartup
                 var receipt = state.Recovery;
                 supportId = receipt is not null ? receipt.FailedReapply : failure?.Attempt;
                 if (failure is null && receipt is null) return new("복구할 업데이트 실패가 없습니다.");
-                if (!OwnsRecoverySession || IsStaging || !update.OtherProfile().TrySession(out var otherSession))
+                // A fallback GUI can win activation while a second bootstrap briefly owns this lease.
+                // Reclaim it under the update lock after that bootstrap finishes.
+                if (IsStaging || (!OwnsRecoverySession && !HoldSession(update)) ||
+                    !update.OtherProfile().TrySession(out var otherSession))
                     return new(RecoveryBusy, SupportId: supportId, Recheck: true);
                 using (otherSession)
                 {

@@ -523,9 +523,9 @@ def main():
         serve("approve", job["id"])
         promote(lambda *values: run(server, *values), server_config, "ue-dt-launcher", version, platform)
 
-    def publish_ftp(package_dir):
+    def publish_ftp(package_dir, folder=None):
         version = package_fields(package_dir)["version"]
-        drop = root / "server" / "ftp-inbox" / package_dir.name
+        drop = root / "server" / "ftp-inbox" / (folder or package_dir.name)
         shutil.copytree(package_dir, drop)
         output = serve("release", "intake-ftp", "--source", drop)
         receipt = json.loads(output[output.index("{"):])
@@ -748,7 +748,7 @@ def main():
         def replace_recommendation(package_dir, version):
             nonlocal service
             stop_server(service)
-            assert publish_ftp(package_dir.resolve()) == version
+            assert publish_ftp(package_dir.resolve(), f"recovery-{version}") == version
             service = start_server()
             wait_for(server_ready)
 
