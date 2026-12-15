@@ -123,7 +123,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
             state.TrialAttempt is not null && (state.Trial is null || !Guid.TryParseExact(state.TrialAttempt, "N", out _)) ||
             state.Recovery is { } recovery && (recovery.Slot is null || recovery.ConfigHash is null ||
                 !Regex.IsMatch(recovery.ConfigHash, "\\A[a-f0-9]{64}\\z") ||
-                recovery.FailedReapply is not null && !Guid.TryParseExact(recovery.FailedReapply, "N", out _)) ||
+                recovery.FailedReapply is not null && !Guid.TryParseExact(recovery.FailedReapply, "N", out _) ||
+                recovery.FailedReapplyReason is { } reason && (recovery.FailedReapply is null || !Enum.IsDefined(reason))) ||
             state.AcceptedAttempt is not null && (state.Active is null || !Guid.TryParseExact(state.AcceptedAttempt, "N", out _)) ||
             state.PreviousAcceptedAttempt is not null && (state.Previous is null || !Guid.TryParseExact(state.PreviousAcceptedAttempt, "N", out _)))
             throw new InvalidDataException("Launcher trial does not match pending.");

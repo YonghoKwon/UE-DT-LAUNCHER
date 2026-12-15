@@ -129,12 +129,10 @@ internal static partial class LauncherUpdateStartup
                     if (receipt is not null)
                     {
                         if (!update.CanQueueRecovery(state, receipt, configPath)) return new(RecoveryAdministrator, SupportId: supportId);
-                        await VerifyRecoverySlotAsync(update, config, receipt.Slot, token).ConfigureAwait(false);
-                        if (!await update.AuthorizeAsync(config, receipt.Slot, token).ConfigureAwait(false))
-                            return new($"런처 {receipt.Slot.Version}는 현재 권장 버전이 아닙니다.", SupportId: supportId, Recheck: true);
-                        var applyMessage = $"런처 {receipt.Slot.Version}를 다시 적용합니다. 런처가 한 번 꺼졌다가 켜집니다.";
-                        if (action != RecoveryAction.Apply)
-                            return new(applyMessage, Receipt: receipt, SupportId: supportId);
+                        var verification = await CheckRecoveryCandidateAsync(update, config, receipt.Slot, token,
+                            cancellationToken).ConfigureAwait(false);
+                        if (verification.Failure is not null || action != RecoveryAction.Apply)
+                            return CheckedRecoveryStatus(active.Version, receipt, verification.Failure);
                         if (selected?.Receipt != receipt) return new("업데이트 상태가 바뀌었습니다. 다시 확인해 주세요.");
                         if (!CanRestartWithLocalRuntime(config)) return new("실행 중인 3D 앱을 닫아 주세요.", Receipt: receipt);
                         await StartRecoveryControllerAsync(executable, configPath, receipt, token).ConfigureAwait(false);
@@ -169,6 +167,44 @@ internal static partial class LauncherUpdateStartup
 
     private static string FailureWithHelp(LauncherUpdateFailure failure) =>
         PortableLauncherUpdate.FailureNotice(failure) + "\n" + RecoveryAdministrator;
+
+    internal static RecoveryStatus CheckedRecoveryStatus(string activeVersion, LauncherUpdateRecovery receipt,
+        LauncherReapplyFailure? currentFailure = null)
+    {
+        var previous = receipt.FailedReapply is null ? "" :
+            $"다시 적용하지 못해 이전 버전({activeVersion})을 계속 사용합니다.\n{ReapplyFailureMessage(receipt.FailedReapplyReason)}\n";
+        return currentFailure is { } failure
+            ? new(previous + (receipt.FailedReapplyReason == failure ? "다시 확인해 주세요." :
+                $"런처 {receipt.Slot.Version} 재확인 · {ReapplyFailureMessage(failure)}"), SupportId: receipt.FailedReapply, Recheck: true)
+            : new(previous + $"런처 {receipt.Slot.Version}를 다시 적용합니다. 런처가 한 번 꺼졌다가 켜집니다.",
+                Receipt: receipt, SupportId: receipt.FailedReapply);
+    }
+
+    private static string ReapplyFailureMessage(LauncherReapplyFailure? failure) => failure switch
+    {
+        LauncherReapplyFailure.SlotVerification => "시작 전 파일이나 접근 권한을 확인하지 못했습니다.",
+        LauncherReapplyFailure.RecommendationUnavailable => "배포 서버에서 권장 버전을 확인하지 못했습니다.",
+        LauncherReapplyFailure.RecommendationChanged => "현재 권장 버전과 다릅니다.",
+        _ => "시작 전 검증을 마치지 못했습니다."
+    };
+
+    [SupportedOSPlatform("windows")]
+    private static async Task<(LauncherReapplyFailure? Failure, Exception? Error)> CheckRecoveryCandidateAsync(PortableLauncherUpdate update,
+        LauncherConfig config, LauncherUpdateSlot slot, CancellationToken token, CancellationToken lifetime = default)
+    {
+        var phase = LauncherReapplyFailure.SlotVerification;
+        try
+        {
+            await VerifyRecoverySlotAsync(update, config, slot, token).ConfigureAwait(false);
+            phase = LauncherReapplyFailure.RecommendationUnavailable;
+            return await update.AuthorizeAsync(config, slot, token).ConfigureAwait(false)
+                ? (null, null) : (LauncherReapplyFailure.RecommendationChanged, null);
+        }
+        catch (Exception error) when (Expected(error) && !lifetime.IsCancellationRequested)
+        {
+            return (phase, error);
+        }
+    }
 
     private static async Task<LauncherConfig> ReadRecoveryConfigAsync(string configPath, CancellationToken token)
     {
@@ -288,16 +324,11 @@ internal static partial class LauncherUpdateStartup
                                 PortableLauncherUpdate.RecoveryBinding(receipt) != args[3] ||
                                 !update.CanQueueRecovery(state, receipt, configPath) || !CanRestartWithLocalRuntime(config))
                                 throw new InvalidDataException("The launcher recovery is no longer available.");
-                            try
+                            var verification = CheckRecoveryCandidateAsync(update, config, receipt.Slot, timeout.Token).GetAwaiter().GetResult();
+                            if (verification.Failure is { } failure)
                             {
-                                VerifyRecoverySlotAsync(update, config, receipt.Slot, timeout.Token).GetAwaiter().GetResult();
-                                if (!update.AuthorizeAsync(config, receipt.Slot, timeout.Token).GetAwaiter().GetResult())
-                                    throw new InvalidDataException("The launcher recovery candidate is no longer recommended.");
-                            }
-                            catch (Exception error) when (Expected(error))
-                            {
-                                update.Save(state with { Recovery = receipt with { FailedReapply = attempt } });
-                                throw;
+                                update.RecordFailedReapply(state, receipt, attempt, failure);
+                                throw new InvalidDataException(ReapplyFailureMessage(failure), verification.Error);
                             }
                             var queued = update.QueueRecovery(receipt, configPath, attempt, timeout.Token);
                             promoted = TryCandidate(update, config, queued, receipt.Slot, launchArgs, gui: true, configPath,
@@ -305,9 +336,8 @@ internal static partial class LauncherUpdateStartup
                             if (promoted is null && update.ReadState() is { } current &&
                                 current.Pending == receipt.Slot && current.TrialAttempt == attempt)
                             {
-                                update.Save(current with { Pending = null, Trial = null, TrialAttempt = null,
-                                    Failures = state.Failures,
-                                    Recovery = receipt with { FailedReapply = attempt } });
+                                update.RecordFailedReapply(current with { Pending = null, Trial = null, TrialAttempt = null,
+                                    Failures = state.Failures }, receipt, attempt, LauncherReapplyFailure.SlotVerification);
                                 ReportRecoveryFailure(attempt, new IOException("The retry candidate could not be read."));
                             }
                             else if (promoted is null && update.ReadState().Failures?.LastOrDefault(failure =>

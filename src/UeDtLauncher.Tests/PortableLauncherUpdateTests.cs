@@ -417,6 +417,38 @@ public sealed class PortableLauncherUpdateTests
         Assert.Equal(before.Failures, afterRestart.Failures);
     }
 
+    [Fact]
+    public void ReconnectedRecoveryShowsPreviousVersionAndFailureBeforeOfferingReapply()
+    {
+        using var fixture = new Fixture();
+        var target = new LauncherUpdateSlot("1.2.5", new string('a', 64), Origin);
+        var active = new LauncherUpdateSlot("1.2.4", new string('b', 64), Origin);
+        var attempt = Guid.NewGuid().ToString("N");
+        var receipt = PortableLauncherUpdate.RecoveryFor(target, Path.Combine(fixture.Root, "launcher.config.json"));
+        var before = new LauncherUpdateState(Active: active, Recovery: receipt);
+        fixture.Update.Save(before);
+        fixture.Update.RecordFailedReapply(before, receipt, attempt, LauncherReapplyFailure.RecommendationUnavailable);
+
+        var reopened = fixture.Update.ReadRecoveryState();
+        var status = LauncherUpdateStartup.CheckedRecoveryStatus(reopened.Active!.Version, reopened.Recovery!);
+
+        Assert.Contains("다시 적용하지 못해 이전 버전(1.2.4)을 계속 사용합니다", status.Message);
+        Assert.Contains("배포 서버에서 권장 버전을 확인하지 못했습니다", status.Message);
+        Assert.Contains("1.2.5를 다시 적용", status.Message);
+        Assert.Equal(attempt, status.SupportId);
+        Assert.Equal(reopened.Recovery, status.Receipt);
+        Assert.Equal(active, reopened.Active);
+        Assert.Null(reopened.Pending);
+        Assert.Null(reopened.Trial);
+
+        var unavailable = LauncherUpdateStartup.CheckedRecoveryStatus(active.Version, reopened.Recovery!,
+            LauncherReapplyFailure.RecommendationUnavailable);
+        Assert.Contains("이전 버전(1.2.4)", unavailable.Message);
+        Assert.Equal(attempt, unavailable.SupportId);
+        Assert.Null(unavailable.Receipt);
+        Assert.True(unavailable.Recheck);
+    }
+
     [Theory]
     [InlineData("manifest.sig")]
     [InlineData("UeDtLauncher.exe")]

@@ -876,7 +876,7 @@ def main():
                                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
         kernel.CreateFileW.restype = wintypes.HANDLE
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        for locked in ("general.lock", "general.session.lock"):
+        for locked in ("general.lock", "general.session.lock", "developer.session.lock"):
             handle = kernel.CreateFileW(str(state_file.with_name(locked)), 0xc0000000, 0, None, 4, 0, None)
             if handle == ctypes.c_void_p(-1).value:
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -897,13 +897,42 @@ def main():
             refusals_leave_snapshot(invalid)
 
         state_file.write_bytes(original_bytes)
-        command = """
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$slot = @(Get-ChildItem -LiteralPath .\\launcher-versions -Directory -Filter '1.2.4-*')
-if ($slot.Count -eq 1) { & (Join-Path $slot[0].FullName 'UeDtLauncher.exe') --powershell launcher-update undo | Out-Host } else { throw '관리자에게 설치 파일을 요청하세요.' }
-exit $LASTEXITCODE
-"""
-        result = run_windows_powershell(command)
+        # The expected digest comes from the approved candidate package, independently of the installed slot.
+        package_dir = args.package_v2.resolve()
+        with zipfile.ZipFile(package_dir / package_fields(package_dir)["packageFile"]) as archive:
+            approved_executable = hashlib.sha256(archive.read(launcher.name)).hexdigest()
+        guide = r"""$h='@GENERAL_EXE_SHA256@';$a='launcher-update'
+$s=@(ls .\launcher-versions -Dir -Filter '1.2.4-*' -EA 0);$p="$($s[0].FullName)\UeDtLauncher.exe"
+if($s.Count-eq 1-and(Get-FileHash -L $p -EA:0).Hash-eq$h){&$p --powershell $a undo|oh}else{'관리자 문의'}"""
+
+        def guarded_undo(expected_digest):
+            command = guide.replace("@GENERAL_EXE_SHA256@", expected_digest)
+            assert len(command.splitlines()) == 3 and max(map(len, command.splitlines())) <= 100
+            return run_windows_powershell("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n" +
+                                          command + "\nexit $LASTEXITCODE\n")
+
+        def assert_stopped(result):
+            assert result.stdout.decode("utf-8-sig").strip() == "관리자 문의", (result.returncode, result.stdout, result.stderr)
+            refusals_leave_snapshot(original_bytes)
+
+        # A valid executable with a different expected digest would clear the failure if the guard ran it.
+        assert approved_executable == digest(executable) and approved_executable != "0" * 64
+        assert_stopped(guarded_undo("0" * 64))
+        handle = kernel.CreateFileW(str(executable), 0x80000000, 0, None, 3, 0, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            unreadable = guarded_undo(approved_executable)
+        finally:
+            kernel.CloseHandle(handle)
+        assert_stopped(unreadable)
+        ambiguous = versions / "1.2.4-ambiguous"
+        ambiguous.mkdir()
+        try:
+            assert_stopped(guarded_undo(approved_executable))
+        finally:
+            ambiguous.rmdir()
+        result = guarded_undo(approved_executable)
         assert result.returncode == 0 and b".undo.bak" in result.stdout, (result.returncode, result.stdout, result.stderr)
         backup, = state_file.parent.glob("*.undo.bak")
         assert backup.read_bytes() == original_bytes
@@ -913,8 +942,9 @@ exit $LASTEXITCODE
         assert state_file.read_bytes() == final and list(state_file.parent.glob("*.undo.bak")) == [backup]
         assert hash_files(stay) == before
         write(root / "legacy-recovery-cli-proof.json", dict(bootstrap=old, before=hashlib.sha256(original_bytes).hexdigest(),
-            backup=digest(backup), after=digest(state_file), protectedFiles=len(before), hashes=before))
-        print("PASS real 1.2.3 bootstrap, signed 1.2.4 CLI, PS 5.1, exact rollback and backup, unchanged protected files and no-op refusals")
+            backup=digest(backup), after=digest(state_file), protectedFiles=len(before), hashes=before,
+            approvedGeneralSha256=approved_executable, shellGuards=["digest-mismatch", "unreadable", "ambiguous"]))
+        print("PASS real 1.2.3 bootstrap, signed 1.2.4 CLI, PS 5.1 pre-execution SHA-256 guard, rollback, backup and no-op refusals")
 
     def legacy_slot_journey():
         baseline_sha = digest(launcher)

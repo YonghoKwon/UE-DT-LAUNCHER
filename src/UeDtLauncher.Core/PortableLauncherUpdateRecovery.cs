@@ -3,7 +3,10 @@ using System.Text.Json;
 
 namespace UeDtLauncher;
 
-internal sealed record LauncherUpdateRecovery(LauncherUpdateSlot Slot, string ConfigHash, string? FailedReapply = null);
+internal enum LauncherReapplyFailure { SlotVerification, RecommendationUnavailable, RecommendationChanged }
+
+internal sealed record LauncherUpdateRecovery(LauncherUpdateSlot Slot, string ConfigHash, string? FailedReapply = null,
+    LauncherReapplyFailure? FailedReapplyReason = null);
 
 internal sealed partial class PortableLauncherUpdate
 {
@@ -35,6 +38,10 @@ internal sealed partial class PortableLauncherUpdate
         new(slot, Digest(OperatingSystem.IsWindows() ? Path.GetFullPath(configPath).ToUpperInvariant() : Path.GetFullPath(configPath)));
 
     internal static string RecoveryBinding(LauncherUpdateRecovery receipt) => Digest(JsonSerializer.Serialize(receipt, JsonFiles.Options));
+
+    // The controller holds the update lease and has chosen to fall back to the confirmed active slot.
+    internal void RecordFailedReapply(LauncherUpdateState state, LauncherUpdateRecovery receipt, string attempt,
+        LauncherReapplyFailure reason) => Save(state with { Recovery = receipt with { FailedReapply = attempt, FailedReapplyReason = reason } });
 
     internal LauncherUpdateState ReadRecoveryState() => ReadRecoveryState(out _);
 
