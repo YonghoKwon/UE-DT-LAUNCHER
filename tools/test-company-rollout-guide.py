@@ -2035,8 +2035,29 @@ def guide_124_tests(base):
     for chapter in ("4", "6"):
         assert "새 서버의 첫 PC라면 [8장 첫 PC용 배포 준비](#first-server-apps)" in chapters[chapter]
         assert "6/7에서 해당 앱의 권장판을 지정한 뒤 진행" in chapters[chapter]
+        enrollment = dict(short.split_steps(chapters[chapter]))["3/4 서버에서 승인"]
+        assert "폴더가 없으면 FTP에서 운영 계정의 홈에 `uedt-enroll`을 만듭니다." in enrollment
     init_steps = dict(short.split_steps(chapters["2"]))
-    assert "su - demo-server-user" in init_steps["2/5 설정하고 설치"]
+    nginx_prep = chapters["2"].split("### ▸ 1/5 번들 준비", 1)[0]
+    assert "**nginx 관리자(root)**" in nginx_prep
+    assert re.search(r"nginx -T.*default_server.*nginx.conf.*원본을 백업.*nginx -t.*systemctl reload nginx.*HTTP 응답",
+                     nginx_prep, re.S)
+    assert "링크가 아닌 기존 일반 파일 `/etc/nginx/conf.d/ue-dt-updates.conf`" in nginx_prep
+    assert "다른 사이트가 이미 기본 서버를 쓰면 담당자가 먼저 정리 방법을 정합니다." in nginx_prep
+    assert "배포 서버용 18500번 포트는 비워" in chapters["2"]
+    setup = init_steps["2/5 설정하고 설치"]
+    assert "su - demo-server-user" in setup
+    assert "`signingKeyId`는 `demo-signing-id`처럼 새로 만들 서명키의 이름" in setup
+    assert "설치 단계가 서명키와 공개키를 만듭니다" in setup and "`Unmanaged destination`" in setup
+    assert "`/dt/keys`에 `signing.pem`이나 `release-public.pem`" in setup
+    assert "`legacyProbe`에는 `/catalogs/general/catalog.json`처럼 `/`로 시작하는 파일 경로" in setup
+    assert "`coexist`는 설치 전에 기존 `/dt/ue-dt-updates`가 있고 점검 경로가 HTTP 200" in setup
+    assert "404" not in setup
+    verify = init_steps["4/5 연결 확인"]
+    assert "nginx 적용 뒤 이 검증의 로그에서 공개·루프백 Catalog는 HTTP 401" in verify
+    assert "`legacyProbe`는 `cutover`일 때 404 또는 `coexist`일 때 200" in verify
+    assert "연결 확인을 마친 뒤 첫 배포 전에 새 서명키를 암호화해 백업" in verify
+    assert "/docs/operations/server.md#배포-서명키" in verify
     assert "(#first-server-apps)의 1~3번을 마칩니다." in init_steps["5/5 첫 PC용 권장판 준비"]
     assert "**현재 권장판 · 없음**" in app["6/7 권장판 지정"]
     pilot = app["[선택] 일반 Windows PC 한 대에서 확인"]

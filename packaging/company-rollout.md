@@ -105,7 +105,13 @@ uedt-server update --code {{CODE}}
 
 [장비 · 계정] 패키징 서버 · `demo-server-user` 및 nginx 관리자
 
-Rocky/RHEL 8.4 x86-64, Python 3, GNU tar, 로컬 XFS의 `/dt`, 사용자 systemd와 linger를 준비합니다.
+Rocky/RHEL 8.4 x86-64(glibc 2.28), Python 3, GNU tar와 점검 도구(`awk`, `bash`, `curl`, `df`, `findmnt`, `getconf`, `install`, `loginctl`, `openssl`, `pgrep`, `realpath`, `ss`, `systemctl`)를 준비합니다. 운영 계정에 쓰기·실행 권한이 있고 여유 공간이 충분한 로컬 XFS의 `/dt`를 준비하고 사용자 systemd와 linger를 켭니다.
+
+배포 서버용 18500번 포트는 비워 둡니다. 설치 전 **nginx 관리자(root)**가 다음을 준비합니다.
+
+1. 시스템 nginx를 설치·시작하고 `nginx -T`로 80번 포트의 기본 서버(`default_server`)와 설정 파일 위치를 확인합니다. 다른 사이트가 이미 기본 서버를 쓰면 담당자가 먼저 정리 방법을 정합니다.
+2. 인계서는 링크가 아닌 기존 일반 파일 `/etc/nginx/conf.d/ue-dt-updates.conf`를 백업한 뒤 80번 기본 서버 설정으로 교체합니다. 기본 `server` 블록이 RHEL/Rocky의 `nginx.conf` 안에 있으면 원본을 백업하고 그 블록을 위 파일로 옮깁니다.
+3. `nginx -t`가 성공하면 `systemctl reload nginx`로 다시 읽고 80번 포트의 HTTP 응답을 확인합니다.
 
 ### 1/5 번들 준비
 
@@ -124,8 +130,8 @@ Rocky/RHEL 8.4 x86-64, Python 3, GNU tar, 로컬 XFS의 `/dt`, 사용자 systemd
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어간 같은 운영 계정에서 계속합니다. 앞에서 표시한 `company-dt-setup.conf`를 엽니다. `operatorUser`는 `demo-server-user`,
-`publicUrl`은 `http://updates.example.test:80`, `signingKeyId`는 승인된 기존 키의 `demo-signing-id`를 넣습니다.
-새 서버는 `nginxMode`에 `cutover`를 넣고 기존 배포 점검 경로인 `legacyProbe`가 404인지 확인합니다. 정적 배포를 병행할 서버는 `coexist`와 기존 점검 경로를 씁니다.
+`publicUrl`은 `http://updates.example.test:80`, `signingKeyId`는 `demo-signing-id`처럼 새로 만들 서명키의 이름을 넣습니다. `init apply`의 설치 단계가 서명키와 공개키를 만듭니다. 새 서버의 `/dt/keys`에 `signing.pem`이나 `release-public.pem`을 미리 배치하면 `Unmanaged destination`으로 설치가 중단됩니다.
+새 서버는 `nginxMode`에 `cutover`, `legacyProbe`에는 `/catalogs/general/catalog.json`처럼 `/`로 시작하는 파일 경로를 넣습니다. 정적 배포를 병행하는 `coexist`는 설치 전에 기존 `/dt/ue-dt-updates`가 있고 점검 경로가 HTTP 200을 반환하는지 확인합니다.
 
 ```bash
 b="$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84"
@@ -159,7 +165,9 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 ~/bin/uedt-server init verify --version {{VERSION}}
 ```
 
-정상 화면 · `✅ init verify 완료 · 로그 ...`
+정상 화면 · `✅ init verify 완료 · 로그 ...`. nginx 적용 뒤 이 검증의 로그에서 공개·루프백 Catalog는 HTTP 401, `legacyProbe`는 `cutover`일 때 404 또는 `coexist`일 때 200인지 확인합니다.
+
+연결 확인을 마친 뒤 첫 배포 전에 새 서명키를 암호화해 백업하고 승인된 오프라인 위치에 보관합니다. [배포 서명키 백업](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{{COMMIT}}/docs/operations/server.md#배포-서명키)
 
 ### 5/5 첫 PC용 권장판 준비
 
@@ -305,7 +313,7 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" \
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-`su - demo-server-user`로 바꿉니다. 받은 요청 파일을 서버의 `~/uedt-enroll`에 올립니다.
+`su - demo-server-user`로 바꿉니다. 받은 요청 파일을 서버의 `~/uedt-enroll`에 올립니다. 폴더가 없으면 FTP에서 운영 계정의 홈에 `uedt-enroll`을 만듭니다.
 **14 신규 PC 등록**에서 PC 이름과 키 지문을 대조하고 확인된 IP/CIDR과 3D 앱 트랙을 지정합니다.
 **1 다운로드·실행**을 고르고 요약을 확인한 뒤 `y`를 입력합니다. **신규 PC 등록 완료**를 본 뒤 `0`으로 나옵니다.
 
@@ -447,7 +455,8 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" \
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-`su - demo-server-user`로 바꿉니다. 받은 요청을 서버의 `~/uedt-enroll`에 올립니다. **14 신규 PC 등록**에서 PC 이름·키 지문을 대조합니다. 운영자가 PC 화면의 주소와 서버 관측 주소를 대조한 뒤 IP/CIDR과 3D 앱 트랙을 입력합니다. 단일 IPv4 `192.0.2.24`를 승인할 때는 `192.0.2.24/32`를 씁니다. NAT나 여러 어댑터로 주소가 다르면 서버가 허용할 주소를 담당자에게 확인합니다. 이어서 **1 다운로드·실행**을 선택합니다. 요약을 확인한 뒤 `y`를 입력하고 **신규 PC 등록 완료**를 본 뒤 `0`으로 나옵니다.
+`su - demo-server-user`로 바꿉니다. 받은 요청을 서버의 `~/uedt-enroll`에 올립니다. 폴더가 없으면 FTP에서 운영 계정의 홈에 `uedt-enroll`을 만듭니다.
+**14 신규 PC 등록**에서 PC 이름·키 지문을 대조합니다. 운영자가 PC 화면의 주소와 서버 관측 주소를 대조한 뒤 IP/CIDR과 3D 앱 트랙을 입력합니다. 단일 IPv4 `192.0.2.24`를 승인할 때는 `192.0.2.24/32`를 씁니다. NAT나 여러 어댑터로 주소가 다르면 서버가 허용할 주소를 담당자에게 확인합니다. 이어서 **1 다운로드·실행**을 선택합니다. 요약을 확인한 뒤 `y`를 입력하고 **신규 PC 등록 완료**를 본 뒤 `0`으로 나옵니다.
 
 ```bash
 ~/bin/uedt-server enroll
