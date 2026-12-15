@@ -82,7 +82,7 @@ public sealed class Prod08AStatusTests
         {
             var presentation = Presentation(window);
             presentation.Begin(LauncherUiOperation.Update);
-            presentation.InstallationNotice = "제철소 DT 1.0.0 설치를 마쳤습니다.";
+            presentation.InstallationNotice = "데모존 DT 1.0.0 설치를 마쳤습니다.";
             presentation.Complete("설치 완료");
             Invoke(window, "Build");
             Assert.Equal(100, Find<ProgressBar>(window, "operation-progress").Value);
@@ -359,7 +359,7 @@ public sealed class Prod08AStatusTests
     {
         GeneralState = state,
         InstallDetail = guidance ?? "설치 파일이 확인되었습니다.",
-        Config = new LauncherConfig { ProjectId = "demo", Projects = [new() { ProjectId = "demo", DisplayName = "제철소 DT" }] }
+        Config = new LauncherConfig { ProjectId = "demo", Projects = [new() { ProjectId = "demo", DisplayName = "데모존 DT" }] }
     };
 
     private static MainWindow Window(LauncherDashboardViewModel model, ILauncherUiBackend? backend = null) =>

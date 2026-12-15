@@ -44,7 +44,7 @@ public sealed partial class MainWindow : Window
     private Button PrimaryButton(string text, EventHandler<RoutedEventArgs> handler, double height)
     {
         var button = BaseButton(text, handler, height, Brushes.White);
-        button.Classes.Add("posco-primary");
+        button.Classes.Add("launcher-primary-action");
         button.Background = HighContrast ? Brushes.Black : LauncherVisualTokens.Brush(LauncherVisualTokens.Accent);
         button.BorderBrush = LauncherVisualTokens.Brush(LauncherVisualTokens.PrimaryBorderColor(IsDeveloper, HighContrast));
         button.BorderThickness = new Thickness(1);
@@ -54,7 +54,7 @@ public sealed partial class MainWindow : Window
     private Button SecondaryButton(string text, EventHandler<RoutedEventArgs>? handler, double height)
     {
         var button = BaseButton(text, handler, height, Fg());
-        button.Classes.Add("posco-secondary");
+        button.Classes.Add("launcher-secondary-action");
         button.Background = SurfaceBrush;
         button.BorderBrush = LauncherVisualTokens.Brush(LauncherVisualTokens.BorderColor(IsDeveloper, HighContrast));
         button.BorderThickness = new Thickness(1);
@@ -101,7 +101,7 @@ public sealed partial class MainWindow : Window
         };
         button.LostFocus += (_, _) =>
         {
-            var color = button.Classes.Contains("posco-primary")
+            var color = button.Classes.Contains("launcher-primary-action")
                 ? LauncherVisualTokens.PrimaryBorderColor(IsDeveloper, HighContrast)
                 : LauncherVisualTokens.BorderColor(IsDeveloper, HighContrast);
             button.BorderBrush = LauncherVisualTokens.Brush(color);

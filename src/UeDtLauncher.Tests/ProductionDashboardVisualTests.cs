@@ -42,7 +42,7 @@ public class ProductionDashboardVisualTests
         {
             Dispatcher.UIThread.RunJobs();
             var initials = Find<TextBlock>(window, "project-name-initials");
-            Assert.Equal("제D", initials.Text);
+            Assert.Equal("데D", initials.Text);
             Assert.Equal(LauncherVisualTokens.FontProject * 1.25, initials.FontSize);
             Assert.True(initials.IsEffectivelyVisible);
             Assert.True(initials.Bounds.Width > 0 && initials.Bounds.Height > 0);
@@ -309,7 +309,7 @@ public class ProductionDashboardVisualTests
             InstallDir = Path.Combine(Root, "app"),
             StateRootDir = Path.Combine(Root, "state"),
             LogDir = Path.Combine(Root, "logs"),
-            Projects = [new() { ProjectId = "demo", DisplayName = "제철소 DT" }]
+            Projects = [new() { ProjectId = "demo", DisplayName = "데모존 DT" }]
         };
 
         public void Dispose() => Directory.Delete(Root, true);
