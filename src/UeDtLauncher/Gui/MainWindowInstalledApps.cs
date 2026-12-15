@@ -128,12 +128,7 @@ public sealed partial class MainWindow
             if (!current()) return;
             try
             {
-                var opened = await Task.Run(() =>
-                {
-                    if (!InstalledAppInventory.CanOpenFolder(folder)) return false;
-                    using var process = Process.Start(InstalledAppFolderStartInfo(folder.Path));
-                    return true;
-                });
+                var opened = await Task.Run(() => OpenInstalledAppFolder(folder));
                 if (current()) feedback.Text = opened ? "폴더 열기 요청을 보냈습니다." : $"폴더 없음 · {folder.Path}";
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -151,5 +146,12 @@ public sealed partial class MainWindow
         foreach (var blocked in folder.BlockedPaths)
             row.Children.Add(Muted("읽기 제한 또는 손상된 기록 · " + blocked, LauncherVisualTokens.FontCaption));
         return DialogCard(row);
+    }
+
+    private static bool OpenInstalledAppFolder(InstalledAppFolder folder)
+    {
+        if (!InstalledAppInventory.CanOpenFolder(folder)) return false;
+        using var process = Process.Start(InstalledAppFolderStartInfo(folder.Path));
+        return true;
     }
 }

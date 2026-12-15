@@ -142,6 +142,7 @@ public sealed partial class MainWindow
     {
         if (_windowClosed) return;
         _windowClosed = true;
+        InvalidateProjectStorage();
         _trayLifetime.Cancel();
         _trayLifetime.Dispose();
         _trayNotice?.Close();

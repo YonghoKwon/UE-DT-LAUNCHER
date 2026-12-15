@@ -505,7 +505,8 @@ public static class BackupManager
         }
     }
 
-    internal static async Task RestoreUnderLeaseAsync(string backupRoot, LauncherConfig config, InstallationMutationLease lease, Action<string>? log = null, CancellationToken cancellationToken = default)
+    internal static async Task RestoreUnderLeaseAsync(string backupRoot, LauncherConfig config, InstallationMutationLease lease,
+        Action<string>? log = null, CancellationToken cancellationToken = default, IReadOnlyList<string>? firstInstallRemovals = null)
     {
         lease.Validate(config);
         var installDir=config.InstallDir; var installedManifestPath=config.InstalledManifestPath; var installStatePath=config.InstallStatePath;
@@ -516,10 +517,11 @@ public static class BackupManager
         BackupInfo? info = null;
         if (File.Exists(infoPath)) info = await JsonFiles.ReadAsync<BackupInfo>(infoPath, cancellationToken);
 
-        foreach (var addedPath in info?.AddedPaths ?? new List<string>())
+        foreach (var addedPath in firstInstallRemovals ?? info?.AddedPaths ?? [])
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var installedPath = SafePath.ResolveInside(installDir, addedPath);
+            var installedPath = firstInstallRemovals is null ? SafePath.ResolveInside(installDir, addedPath)
+                : SafePath.ResolveInsideChecked(installDir, addedPath);
             if (File.Exists(installedPath))
             {
                 File.Delete(installedPath);
@@ -528,7 +530,9 @@ public static class BackupManager
         }
 
         var executables = ReadManifestExecutables(Path.Combine(metaDir, ManifestFileName));
-        foreach (var backupFile in Directory.EnumerateFiles(backupRoot, "*", SearchOption.AllDirectories))
+        var backupFiles = firstInstallRemovals is null
+            ? Directory.EnumerateFiles(backupRoot, "*", SearchOption.AllDirectories) : [];
+        foreach (var backupFile in backupFiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var relative = Path.GetRelativePath(backupRoot, backupFile);

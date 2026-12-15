@@ -17,6 +17,7 @@ public sealed class LauncherConfig
     [JsonIgnore] public string? VersionedInstallRoot { get; set; }
     [JsonIgnore] internal string? ConfiguredInstallRoot { get; set; }
     [JsonIgnore] internal PortableConfigGeneration? PortableConfigGeneration { get; set; }
+    [JsonIgnore] internal string? ExpectedNewInstallDirectory { get; set; }
     [JsonIgnore] internal SimpleInstallLayout? SimpleLayout { get; set; }
     [JsonIgnore] internal SimpleInstallSourceMatch SimpleSourceMatch { get; set; }
     [JsonIgnore] internal string? SimpleResumeCacheDirectory { get; set; }
@@ -96,7 +97,11 @@ public sealed class LauncherConfig
     internal LauncherConfig CopyForSimpleWork() => (LauncherConfig)MemberwiseClone();
 }
 
-public sealed record PortableInstallLocationOverride(string InstallDirectory, string Generation);
+public sealed record PortableInstallLocationOverride(string InstallDirectory, string Generation)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NewInstallOnly { get; init; }
+}
 
 public sealed class LauncherPerformanceConfig
 {

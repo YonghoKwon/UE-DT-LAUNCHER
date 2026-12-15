@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace UeDtLauncher;
 
 public enum UpdateTransactionStatus
@@ -16,8 +18,12 @@ public sealed class UpdateTransactionJournal
     public string? PreviousVersion { get; set; }
     public string NewVersion { get; set; } = string.Empty;
     public List<string> AddedPaths { get; set; } = new();
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<FirstInstallFile>? FirstInstallFiles { get; set; }
     public string CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow.ToString("O");
 }
+
+internal sealed record FirstInstallFile(string Path, long Size, string Sha256);
 
 internal sealed class UpdateTransactionContext
 {
@@ -60,7 +66,8 @@ internal static class UpdateTransactionManager
         string newVersion,
         IEnumerable<string> addedPaths,
         CancellationToken cancellationToken,
-        InstallationMutationLease? lease = null)
+        InstallationMutationLease? lease = null,
+        IReadOnlyList<FirstInstallFile>? firstInstallFiles = null)
     {
         using var owned = lease is null ? InstallationMutationLease.Acquire(config) : null;
         (lease ?? owned!).Validate(config);
@@ -70,7 +77,8 @@ internal static class UpdateTransactionManager
             BackupName = Path.GetFileName(backupRoot),
             PreviousVersion = previousVersion,
             NewVersion = newVersion,
-            AddedPaths = addedPaths.Distinct(PathComparer).ToList()
+            AddedPaths = addedPaths.Distinct(PathComparer).ToList(),
+            FirstInstallFiles = firstInstallFiles
         };
         await JsonFiles.WritePrivateAsync(JournalPath(config), journal, cancellationToken);
         return new UpdateTransactionContext(config, journal, lease);
@@ -152,8 +160,13 @@ internal static class UpdateTransactionManager
             return;
         }
 
+        var protectedFirstInstall = journal.FirstInstallFiles is not null ||
+            (journal.PreviousVersion is null && PortableInstallLocations.NewInstallOverride(config) is not null);
+        var removals = protectedFirstInstall
+            ? await SavedNewInstall.ReadVerifiedRemovalsAsync(config.InstallDir, journal, cancellationToken)
+            : null;
         var backupRoot = ResolveBackupRoot(config, journal);
-        await BackupManager.RestoreUnderLeaseAsync(backupRoot, config, lease, log, cancellationToken);
+        await BackupManager.RestoreUnderLeaseAsync(backupRoot, config, lease, log, cancellationToken, removals);
         await SetStatusAsync(config, journal, UpdateTransactionStatus.RolledBack, cancellationToken, lease);
         DeleteJournal(JournalPath(config));
     }

@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 
 namespace UeDtLauncher.Gui;
 
@@ -19,7 +20,7 @@ public sealed partial class MainWindow
     }
 
     private sealed record ProjectCardView(Border Card, Button Open, Button Action, StackPanel Face,
-        TextBlock Title, TextBlock Label, TextBlock Guidance, TextBlock ChangeNotice, Border Recommendation, Border Skeleton, TextBlock ActionText)
+        TextBlock Title, TextBlock Label, TextBlock Storage, TextBlock Guidance, TextBlock ChangeNotice, Border Recommendation, Border Skeleton, TextBlock ActionText)
     {
         internal Bitmap? Bitmap { get; set; }
         internal ProjectCardStatus? Status { get; set; }
@@ -348,6 +349,7 @@ public sealed partial class MainWindow
         _projectCardsView = view;
         panel.Children.AddRange([view.Notice, view.Error, view.Busy, view.Cards, view.Empty]);
         SyncProjectCards(view);
+        if (_projectStorageConfig is null) Dispatcher.UIThread.Post(EnsureProjectStorage, DispatcherPriority.Background);
         search.TextChanged += (_, _) =>
         {
             _search = search.Text ?? string.Empty;
@@ -425,6 +427,7 @@ public sealed partial class MainWindow
         var bitmap = HighContrast ? null : _projectCardImages.GetValueOrDefault(project.ProjectId).Bitmap;
         var selected = _selectedProject.ProjectId == project.ProjectId;
         card.ChangeNotice.IsVisible = !CatalogFailed && _changedCardId == project.ProjectId;
+        UpdateCardStorage(project.ProjectId, card.Storage);
         AutomationProperties.SetHelpText(card.Open, card.ChangeNotice.IsVisible ? CardChangedNotice : null);
         if (card.Status == status && card.Title.Text == project.DisplayName && card.Label.Text == label &&
             card.Bitmap == bitmap && card.Selected == selected) return;
@@ -471,13 +474,16 @@ public sealed partial class MainWindow
         visual.Height = 92;
         var title = Txt(project.DisplayName, LauncherVisualTokens.FontSection, true);
         var label = Txt(string.Empty, LauncherVisualTokens.FontCaption, true);
+        var storage = Identify(Muted(string.Empty, LauncherVisualTokens.FontCaption), "card-storage-" + project.ProjectId, "설치 위치와 용량");
+        storage.TextWrapping = TextWrapping.NoWrap;
+        storage.TextTrimming = TextTrimming.CharacterEllipsis;
         var guidance = Muted(string.Empty, LauncherVisualTokens.FontCaption);
         var recommendation = RecommendationBadge("card-recommendation-" + project.ProjectId);
         recommendation.IsVisible = false;
         var skeleton = new Border { Height = 6, Width = 96, HorizontalAlignment = HorizontalAlignment.Left,
             CornerRadius = new(3), Background = LauncherVisualTokens.Brush(LauncherVisualTokens.MutedSurfaceColor(false, HighContrast)) };
         var face = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm,
-            Children = { visual, title, label, recommendation, guidance, skeleton } };
+            Children = { visual, title, label, storage, recommendation, guidance, skeleton } };
         var open = EnterpriseButton(project.DisplayName, "card-open-" + project.ProjectId,
             async (_, _) => await OpenProjectCardAsync(project), tracked: false);
         open.Content = face;
@@ -492,7 +498,22 @@ public sealed partial class MainWindow
         card.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceMd, LauncherVisualTokens.SpaceMd);
         open.KeyDown += (_, args) => MoveProjectCardFocus(panel, card, args);
         Identify(card, "program-card-" + project.ProjectId, project.DisplayName);
-        return new(card, open, action, face, title, label, guidance, changeNotice, recommendation, skeleton, (TextBlock)action.Content!);
+        return new(card, open, action, face, title, label, storage, guidance, changeNotice, recommendation, skeleton, (TextBlock)action.Content!);
+    }
+
+    private void UpdateCardStorage(string project, TextBlock storage)
+    {
+        storage.IsVisible = OperatingSystem.IsWindows() && !_config.IsManagedDeployment && _configurationError is null;
+        if (!storage.IsVisible) return;
+        var (status, locations, total, partial) = ProjectStorageFor(project);
+        var path = (locations.FirstOrDefault(folder => !folder.Previous) ?? locations.FirstOrDefault())?.Path;
+        if (total is null)
+            storage.Text = status;
+        else
+            storage.Text = (partial ? "일부 " : "") + DiskSpace.FormatBytes(total.Value) +
+                (path is null ? "" : " · " + MiddleTrimInstallPath(path));
+        ToolTip.SetTip(storage, path is null ? status : $"{status}\n{path}");
+        AutomationProperties.SetName(storage, path is null ? status : $"{status} · {path}");
     }
 
     private static void MoveProjectCardFocus(Panel panel, Border card, KeyEventArgs args)
