@@ -1,6 +1,8 @@
 using System.Net;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -82,10 +84,15 @@ public sealed class PortableInstallReinstallationTests
     [InlineData(null, true, true, true, "streaming")]
     [InlineData(null, true, true, true, "profile", true)]
     [InlineData(null, true, true, true, "streaming", true)]
+    [InlineData("short-install", true, false, true, "profile", true)]
+    [InlineData("short-install-simple", true, false, true, "profile", true)]
+    [InlineData("recommendation-changed", true, false, true, "profile", true)]
     public async Task SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget(string? interruptAt, bool catalog,
         bool update, bool simpleSelection, string? windowsLayout = null, bool verifyLongRelocation = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var shortInstall = interruptAt is "short-install" or "short-install-simple" or "recommendation-changed";
+        if (shortInstall && !OperatingSystem.IsWindows()) return;
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
         var directory = Directory.CreateTempSubdirectory("ulr-");
         var root = directory.FullName;
@@ -120,6 +127,7 @@ public sealed class PortableInstallReinstallationTests
         DevicePublicKey? device = null;
         DeviceAuthenticationState? authentication = null;
         bool allow = true;
+        int payloadRequests = 0;
         string Sign(byte[] data) => JsonSerializer.Serialize(new DetachedSignatureEnvelope
         {
             KeyId = keyId, Signature = Convert.ToBase64String(signer.SignData(data, HashAlgorithmName.SHA256))
@@ -146,9 +154,16 @@ public sealed class PortableInstallReinstallationTests
                 ? Results.Json(new AuthChallenge(authentication.Issue(key.KeyId)), JsonFiles.Options) : Results.Unauthorized());
         app.MapGet("/manifest.json", (HttpContext http) => Authorize(http, _ => Results.Text(manifest, "application/json")));
         app.MapGet("/manifest.sig", (HttpContext http) => Authorize(http, _ => Results.Text(signature)));
-        app.MapGet("/game.exe", (HttpContext http) => Authorize(http, _ => Results.Bytes(offeredPayload)));
+        app.MapGet("/game.exe", (HttpContext http) => Authorize(http, _ =>
+        {
+            Interlocked.Increment(ref payloadRequests);
+            return Results.Bytes(offeredPayload);
+        }));
         app.MapGet("/asset", (HttpContext http) => Authorize(http, _ =>
-            Results.Bytes(corruptAsset ? new byte[offeredPayload.Length] : offeredPayload)));
+        {
+            Interlocked.Increment(ref payloadRequests);
+            return Results.Bytes(corruptAsset ? new byte[offeredPayload.Length] : offeredPayload);
+        }));
         app.MapGet("/api/v1/catalog", (HttpContext http) => Authorize(http, proof =>
         {
             CatalogRequestBinding? binding = null;
@@ -241,6 +256,13 @@ public sealed class PortableInstallReinstallationTests
                     // Force writes through the manifest-relative download scratch path.
                     historical["performance"]!.AsObject()["resumeCacheBytes"] = 0;
                 }
+                if (shortInstall)
+                {
+                    var useSimple = interruptAt == "short-install-simple";
+                    var suffix = useSimple ? $"demo/{platform}" : new ReleaseSelection("demo", "prod", "stable", platform, "1.0.0").ReleaseId;
+                    var baseLength = Path.Combine(root, suffix, asset).Length;
+                    historical[useSimple ? "portableShortInstallRoot" : "installDir"] = Path.Combine(root, new string('길', 260 - baseLength));
+                }
                 await JsonFiles.WriteAsync(storedConfig, historical);
             }
             else
@@ -260,6 +282,67 @@ public sealed class PortableInstallReinstallationTests
             if (viaSeparateDirectory) Assert.Equal(Path.Combine(root, ".state"), source.StateRootDir);
             source.LaunchAfterUpdate = false;
             using (var http = SecureHttpClientFactory.Create(source)) await CatalogResolver.ResolveAsync(source, http);
+            if (OperatingSystem.IsWindows() && shortInstall)
+            {
+                Assert.Equal([@"C:\short", @"D:\DT", @"C:\DT", @"E:\DT"],
+                    PortableInstallLocation.ShortInstallRoots(@"C:\short", [@"C:\", @"E:\", @"D:\"]));
+                Assert.Equal([@"C:\DT"], PortableInstallLocation.ShortInstallRoots(null, [@"C:\"]));
+                var before = await File.ReadAllBytesAsync(configPath);
+                var selected = source.SelectedRelease!;
+                var shortContext = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null, selected);
+                var shortDisplay = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                using var failed = new LauncherEngine(source, echoToConsole: false);
+                var error = await Assert.ThrowsAsync<InstallPathLengthException>(() => failed.RunAsync());
+                Assert.Contains("261자", error.Cause);
+                Assert.Equal(0, Volatile.Read(ref payloadRequests));
+                var verified = Assert.IsType<ManifestDocument>(error.VerifiedManifest);
+                var edit = await PortableInstallLocation.ReadAsync(configPath, shortDisplay, shortContext, CancellationToken.None);
+                var old = Directory.CreateDirectory(Path.Combine(root, "1.1.x")).FullName;
+                var sentinel = Path.Combine(old, "keep.txt");
+                await File.WriteAllTextAsync(sentinel, "previous launcher and app");
+                Assert.Throws<IOException>(() => edit.PrepareShortInstall(source, verified, old));
+                var readOnly = Directory.CreateDirectory(Path.Combine(root, "denied"));
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    var originalAcl = readOnly.GetAccessControl();
+                    var restricted = readOnly.GetAccessControl();
+                    restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateDirectories, AccessControlType.Deny));
+                    readOnly.SetAccessControl(restricted);
+                    try { Assert.Throws<UnauthorizedAccessException>(() => edit.PrepareShortInstall(source, verified, readOnly.FullName)); }
+                    finally { readOnly.SetAccessControl(originalAcl); }
+                }
+                var proposal = edit.PrepareShortInstall(source, verified, Path.Combine(root, "v"));
+                Assert.False(Directory.Exists(proposal.Destination.Root));
+                Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(proposal.Destination, _ => 0, allowNewRoot: true));
+                if (interruptAt == "recommendation-changed")
+                {
+                    Publish("1.1.0", 2);
+                    var changed = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        edit.ConfirmShortInstallAsync(proposal, CancellationToken.None));
+                    Assert.Contains("권장 배포가 바뀌었습니다", changed.Message);
+                    Assert.Equal(before, await File.ReadAllBytesAsync(configPath));
+                    Assert.Equal(0, Volatile.Read(ref payloadRequests));
+                }
+                else
+                {
+                    Assert.Equal(0, await Program.MainAsync(["install-location", "set", proposal.Destination.Root, "--new-install", "--config", configPath]));
+                    var target = await LauncherPaths.LoadResolvedAsync(configPath);
+                    target.LaunchAfterUpdate = false;
+                    using (var http = SecureHttpClientFactory.Create(target)) await CatalogResolver.ResolveAsync(target, http);
+                    Assert.Equal(proposal.Destination.InstallDirectory, target.InstallDir);
+                    target.ExpectedResumeManifestSha256 = ResumeCache.Digest(verified.Json);
+                    target.ExpectedNewInstallDirectory = proposal.Destination.InstallDirectory;
+                    using var install = new LauncherEngine(target, echoToConsole: false);
+                    await install.RunAsync();
+                    Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(Path.Combine(target.InstallDir, asset)));
+                    Assert.Equal(2, Volatile.Read(ref payloadRequests));
+                    VersionedReleasePaths.Bind(target, selected with { Version = "2.0.0" });
+                    if (source.SimpleLayout is not null) Assert.Equal(source.InstallDir, target.InstallDir);
+                    else Assert.True(SafePath.IsInside(source.VersionedInstallRoot!, target.InstallDir, SafePath.FileSystemComparison));
+                }
+                Assert.Equal("previous launcher and app", await File.ReadAllTextAsync(sentinel));
+                return;
+            }
             using (var engine = new LauncherEngine(source, echoToConsole: false)) await engine.RunAsync();
             if (!catalog)
             {

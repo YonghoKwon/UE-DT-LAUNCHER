@@ -25,6 +25,7 @@ public static partial class Program
                     index++;
                     break;
                 case "--move-installed" when changeFolder:
+                case "--new-install" when changeFolder:
                 case "--error-details":
                     break;
                 default:
@@ -61,6 +62,13 @@ public static partial class Program
         LauncherSlotPaths.Writable(configPath);
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(LauncherSlotPaths.WritableTree(folder!)));
         var move = Has(args, "--move-installed");
+        if (Has(args, "--new-install"))
+        {
+            if (!OperatingSystem.IsWindows() || move || layout is not null)
+                throw new CliArgumentException("--new-install은 Windows의 새 설치에만 사용하세요.");
+            await SetShortInstallAsync(configPath, display, destination, token);
+            return 0;
+        }
         var currentRoot = PortableInstallLocations.VersionedTrackRoot(display,
             PortableInstallLocations.ShortKey(project, display.Environment, display.Channel, display.TargetPlatform)) ?? configuredRoot;
         if (!move && layout is null && simple is null &&
@@ -117,6 +125,25 @@ public static partial class Program
                 Console.WriteLine("선택한 배포 경로 " + plan.InstallDirectory);
         }
         return 0;
+    }
+
+    private static async Task SetShortInstallAsync(string configPath, LauncherConfig display, string folder, CancellationToken token)
+    {
+        var source = await LoadClientConfigAsync(configPath, token, readOnly: true);
+        using var http = SecureHttpClientFactory.Create(source);
+        await CatalogResolver.ResolveAsync(source, http, cancellationToken: token);
+        var project = source.ProjectId ?? "default";
+        var context = new LauncherUiOperationContext(false, project, source.Environment, source.Channel,
+            source.TargetPlatform, display.VersionPolicy, display.RequestedVersion, source.SelectedRelease);
+        var manifest = await ManifestDownloader.DownloadAsync(source, http, cancellationToken: token);
+        InstallPathLengthException? length = null;
+        try { InstallPathLength.CheckBeforeDownload(source, manifest); }
+        catch (InstallPathLengthException error) { length = error; }
+        if (length is null) throw new InvalidOperationException("현재 설치 경로를 사용할 수 있습니다.");
+        var edit = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
+        var proposal = edit.PrepareShortInstall(source, manifest, folder);
+        await edit.ConfirmShortInstallAsync(proposal, token);
+        Console.WriteLine("새 설치 위치를 저장했습니다. " + proposal.Destination.InstallDirectory);
     }
 
     private static void ShowInstallLocation(TextWriter writer, LauncherConfig config, string project, string root,

@@ -105,6 +105,7 @@ public sealed partial class MainWindow
     }
     private void CommittedUiRefreshRequired(string completedTitle="설치 완료",LauncherUiPostCommitFailure? failure=null)
     {
+        RefreshProjectStorage();
         EndCancellableUiPhase();
         _readOnlyRecoveryFollowUp=true;
         _presentation.Retry=CurrentContext(LauncherUiOperation.Check);
@@ -198,6 +199,7 @@ public sealed partial class MainWindow
     private bool ApplyUiResult(LauncherUiOperationContext context,LauncherUiOperationResult result)
     {
         ValidateUiResult(context,result);
+        if (result.Completion != LauncherUiCompletion.Checked) RefreshProjectStorage();
         TrackRuntime(context, result, foreground: true);
         return ApplyUiResultState(result);
     }
@@ -275,6 +277,7 @@ public sealed partial class MainWindow
         }
         RecordTrayWorkResult(TrayWorkResult.Completed);
         history?.Finish(LauncherHistoryResult.Completed);
+        RefreshProjectStorage();
         ClearResumeAfterMutation(context);
         _readOnlyRecoveryFollowUp=true;
         _selectedRuntimeConfig=config;

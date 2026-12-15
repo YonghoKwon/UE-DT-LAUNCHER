@@ -222,6 +222,8 @@ public sealed partial class MainWindow
             {
                 if (IsDeveloper) content.Children.Add(DeveloperSelectionPanels());
                 content.Children.Add(EnterpriseOverview());
+                if (OperatingSystem.IsWindows() && !_config.IsManagedDeployment && _configurationError is null)
+                    content.Children.Add(ProjectStorage());
                 if(IsDeveloper)
                 {
                     var more=ScaleHeader(new Expander { Header="유지보수 및 진단",Content=EnterpriseMaintenance(),IsExpanded=_maintenanceExpanded });

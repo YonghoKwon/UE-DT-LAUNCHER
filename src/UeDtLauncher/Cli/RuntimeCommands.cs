@@ -161,6 +161,16 @@ public static partial class Program
                 operation.Finish(engine.InstallationCommitted, failed: true);
                 fileLogger.Log(LauncherLogLevel.Warning, "InstallPath", $"[{error.SupportId}] {error.Cause}",
                     operationId: error.SupportId, includeLocalPath: true);
+                if (OperatingSystem.IsWindows())
+                {
+                    reporter.Finish();
+                    Console.Error.WriteLine(Gui.PortableInstallLocation.LongInstallMessage);
+                    if (!config.RepairMode && Get(args, "--resume-id") is null && error.VerifiedManifest is not null)
+                    {
+                        var path = Path.GetFullPath(configPath).Replace("'", "''");
+                        Console.Error.WriteLine($"& .\\UeDtLauncher.exe install-location set '<짧은 폴더>' --new-install --config '{path}' | Out-Host");
+                    }
+                }
                 throw;
             }
             catch { operation.Finish(engine.InstallationCommitted, failed: true); throw; }

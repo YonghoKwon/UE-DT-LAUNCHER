@@ -64,6 +64,8 @@ public sealed partial class LauncherEngine : IDisposable
         LaunchWarning = null;
         if (_config.SimpleLayout is { } simple)
         {
+            if (_config.ExpectedNewInstallDirectory is not null)
+                throw new IOException("새 설치 위치를 확인할 수 없습니다. 설치 위치를 다시 확인해 주세요.");
             LauncherManifest simpleManifest;
             using (RuntimeServiceState.Lock(_config))
                 simpleManifest = await RunSimpleUnderServiceLockAsync(simple, cancellationToken);
@@ -88,6 +90,11 @@ public sealed partial class LauncherEngine : IDisposable
         var instanceLock = InstallationMutationLease.Acquire(_config);
         try
         {
+            if (_config.ExpectedNewInstallDirectory is { } intended &&
+                (!SafePath.FileSystemComparer.Equals(intended, _config.InstallDir) || File.Exists(_config.InstallDir) ||
+                 Directory.Exists(_config.InstallDir) && Directory.EnumerateFileSystemEntries(_config.InstallDir).Any() ||
+                 File.Exists(_config.InstallStatePath) || File.Exists(_config.InstalledManifestPath)))
+                throw new IOException("새 설치 위치가 바뀌었거나 폴더에 파일이 생겼습니다. 설치 위치를 다시 확인해 주세요.");
             if (_ownedSimpleWork is null) PortableInstallTopology.CheckBound(_config, null);
             if (_ownedSimpleWork is { } ownedWork)
             {
@@ -124,6 +131,7 @@ public sealed partial class LauncherEngine : IDisposable
                 (stage, message, percent) => Log(stage, message, percent),
                 cancellationToken);
             var remoteManifest = manifestDocument.Manifest;
+            if (_ownedSimpleWork is null) InstallPathLength.CheckBeforeDownload(_config, manifestDocument);
             if (!_config.IsManagedDeployment && _ownedSimpleWork is null)
                 InstallPathLength.CheckWindowsFiles(_config.InstallDir, remoteManifest.Files.Select(file => file.Path));
             _readRetry.SetFileCount(remoteManifest.Files.Count);
@@ -217,7 +225,13 @@ public sealed partial class LauncherEngine : IDisposable
             throw new InvalidOperationException("단순 폴더에는 인증된 서명 파일 배포를 설치해 주세요.");
         if (RuntimeServiceState.RequireRelocationSource(_config, selection.Version) is not null)
             throw new InvalidOperationException("무인 서비스 배포는 기존 버전별 위치에서 관리해 주세요.");
-        InstallPathLength.Check(layout.LockPath, preparation: true, purpose: "설치 잠금 파일");
+        try { InstallPathLength.Check(layout.LockPath, preparation: true, purpose: "설치 잠금 파일"); }
+        catch (InstallPathLengthException error) when (OperatingSystem.IsWindows())
+        {
+            var signed = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: token);
+            if (signed.SignatureVerified) error.VerifiedManifest = signed;
+            throw;
+        }
         using var lease = InstallationMutationLease.Acquire(_config);
         var sourceMatch = _config.SimpleSourceMatch;
         if (sourceMatch is (SimpleInstallSourceMatch.Exact or SimpleInstallSourceMatch.SameTrack) &&
@@ -241,6 +255,7 @@ public sealed partial class LauncherEngine : IDisposable
         ManifestSha256 = ResumeCache.Digest(manifest.Json);
         if (_config.ExpectedResumeManifestSha256 is { } resumed && resumed != ManifestSha256)
             throw new InvalidDataException("서명 배포가 바뀌었습니다. 새 작업을 시작해 주세요.");
+        InstallPathLength.CheckBeforeDownload(_config, manifest);
         InstallPathLength.CheckWindowsFiles(layout.Root, manifest.Manifest.Files.Select(file => file.Path));
         await layout.RecoverDetachedWorkAsync(_config, selection, manifest, _httpClient,
             message => Log("Recovery", message), token);

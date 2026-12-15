@@ -341,10 +341,10 @@ internal sealed partial class PortableInstallLocation
         return false;
     }
 
-    internal static void ValidateDestination(Destination plan, Func<string, long?> available, bool resuming = false)
+    internal static void ValidateDestination(Destination plan, Func<string, long?> available, bool resuming = false, bool allowNewRoot = false)
     {
         ProtectedInstallPath.Check(plan.InstallDirectory, previous: false, plan.ProtectedPaths);
-        if (!Directory.Exists(plan.Root) || !IsLocalDisk(plan.Root))
+        if ((!allowNewRoot && !Directory.Exists(plan.Root)) || !IsLocalDisk(plan.Root))
             throw new IOException("로컬 고정 드라이브의 폴더를 선택해 주세요.");
         EnsureDestinationHasNoLinks(plan.InstallDirectory);
         var target = ExistingAttributes(plan.InstallDirectory);

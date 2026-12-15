@@ -385,7 +385,10 @@ public sealed partial class MainWindow
         if (_configurationError is null && ReferenceEquals(_config, appliedConfig))
         {
             if (await RefreshCatalog(false, suppressDialog: true) && HasProject)
+            {
                 await RefreshAuthorizedSelectionAsync(suppressDialog: true);
+                EnsureProjectStorage();
+            }
             if (_allowAutomaticChecks && _config.IsManagedDeployment)
             {
                 await RefreshAgentStatusAsync();

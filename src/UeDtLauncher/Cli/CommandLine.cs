@@ -99,7 +99,7 @@ public static partial class Program
     private const string DoctorUsage = "doctor [--config launcher.config.json] [--online | --summary] [--format json|text] [--output <파일>]";
     private const string QueryOptions = " [--config launcher.config.json] [--format text|json] [--output <파일>]";
     private const string InstallLocationShowUsage = "install-location show [--config launcher.config.json] [--output <파일>]";
-    private const string InstallLocationSetUsage = "install-location set <폴더> [--config launcher.config.json] [--move-installed] [--layout short|versioned|simple]";
+    private const string InstallLocationSetUsage = "install-location set <폴더> [--config launcher.config.json] [--move-installed|--new-install] [--layout short|versioned|simple]";
     private const string InstallLocationAdoptUsage = "install-location adopt <절대 경로> --config <설정> [--layout simple|versioned] [--confirm-stopped] [--apply]";
     private const string VerifyInstallUsage = "doctor --verify-install --config <설정>";
 

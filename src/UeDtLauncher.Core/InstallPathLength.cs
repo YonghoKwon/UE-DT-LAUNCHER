@@ -15,6 +15,7 @@ internal sealed class InstallPathLengthException : PathTooLongException
     internal string Cause { get; }
     internal string NextAction { get; }
     internal string SupportId { get; } = Guid.NewGuid().ToString("N");
+    internal ManifestDocument? VerifiedManifest { get; set; }
 
     private static string Describe(string cause, string path, bool preparation) =>
         $"{cause} 단계 {(preparation ? "준비" : "설치")}. 전체 경로 {path}";
@@ -34,6 +35,37 @@ internal static class InstallPathLength
         if (!OperatingSystem.IsWindows()) return;
         foreach (var file in files)
             Check(SafePath.ResolveInside(root, file), preparation: false, fileName: file);
+    }
+
+    internal static void CheckBeforeDownload(LauncherConfig config, ManifestDocument manifest)
+    {
+        if (!OperatingSystem.IsWindows() || config.IsManagedDeployment) return;
+        try
+        {
+            var layout = config.SimpleLayout;
+            var staging = config.StagingDir;
+            string? materialization = null;
+            if (layout is not null)
+            {
+                SimpleFolderSwap.ValidatePaths(layout.Root);
+                (_, materialization, staging) = layout.DetachedStagePaths(Guid.Empty.ToString("N"));
+            }
+            var backup = layout?.Previous ?? Path.Combine(config.BackupDir, "00000000000000-00");
+            foreach (var file in manifest.Manifest.Files)
+            {
+                Check(SafePath.ResolveInside(config.InstallDir, file.Path), preparation: false, fileName: file.Path);
+                if (materialization is not null)
+                    Check(SafePath.ResolveInside(materialization, file.Path), preparation: true, fileName: file.Path);
+                Check(SafePath.ResolveInside(backup, file.Path), preparation: true, fileName: file.Path, purpose: "직전 보관 파일");
+                var target = SafePath.ResolveInside(staging, file.Path);
+                Check(LauncherEngine.DownloadScratchPath(target, Guid.Empty), preparation: true, fileName: file.Path);
+            }
+        }
+        catch (InstallPathLengthException error)
+        {
+            if (manifest.SignatureVerified) error.VerifiedManifest = manifest;
+            throw;
+        }
     }
 
     internal static void Check(string path, bool preparation, string? fileName = null, string? purpose = null)

@@ -276,6 +276,7 @@ public sealed partial class MainWindow : Window
     private void ApplyDisplayConfig((LauncherConfig Config, Exception? Error) display)
     {
         _installedAppsDialog?.Close();
+        InvalidateProjectStorage();
         _legacyRegistrationRole = IsDeveloper && display.Error is null && !display.Config.HasExplicitClientProfile;
         (_config, _configurationError) = display;
         _localProjectVisuals.Clear();

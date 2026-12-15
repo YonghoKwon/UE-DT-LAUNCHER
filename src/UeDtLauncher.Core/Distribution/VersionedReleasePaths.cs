@@ -8,7 +8,9 @@ public static class VersionedReleasePaths
         selection.Validate();
         if (config.VersionedInstallRoot is null) throw new InvalidOperationException("Versioned install root must be resolved first.");
         config.SelectedRelease = selection;
-        config.SimpleLayout = SimpleInstallLayout.Find(config, selection.ProjectId, selection.Platform, selection.Environment, selection.Channel);
+        config.SimpleLayout = PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform) is { NewInstallOnly: true }
+            ? null
+            : SimpleInstallLayout.Find(config, selection.ProjectId, selection.Platform, selection.Environment, selection.Channel);
         if (config.SimpleLayout is { } simple)
         {
             simple.Bind(config, forLocationEdit);
