@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise a published Linux launcher as an unprivileged user with umask 0002."""
 
+import json
 import os
 import pty
+import shutil
 import stat
 import subprocess
 import sys
@@ -124,6 +126,49 @@ def check_permissions(launcher, root):
     print("PASS linked data directory refused", flush=True)
 
 
+def check_legacy_hints(launcher, root):
+    home = root / "legacy-hints"
+    home.mkdir(mode=0o700)
+    generated, _ = keygen(launcher, home)
+    assert generated.returncode == 0, generated.stdout
+    env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home / ".local/share"))
+    env.pop("UE_DT_AGENT_DATA_ROOT", None)
+    key = home / ".local/share/UE-DT Launcher/credentials/probe.keycred"
+    original = key.read_bytes()
+    config_dir, launch_dir, cwd = (home / name for name in ("config", "launcher", "cwd"))
+    for directory in (config_dir, launch_dir, cwd):
+        directory.mkdir(mode=0o700)
+    installed = Path(shutil.copy2(launcher, launch_dir / "UeDtLauncher"))
+    public = home / "publication.pem"
+    public.write_text(json.loads((home / "public.json").read_text())["publicKeyPem"])
+    config = config_dir / "launcher.config.json"
+    config.write_text(json.dumps({
+        "schemaVersion": 3, "deploymentMode": "portable", "distributionServerUrl": "http://127.0.0.1:1",
+        "projectId": "demo-app", "clientProfile": "general", "environment": "prod",
+        "channel": "stable", "versionPolicy": "latest", "targetPlatform": "linux-x64",
+        "installDir": str(home / "app"), "stateRootDir": str(home / "state"), "logDir": str(home / "logs"),
+        "requireSignedManifests": True,
+        "security": {"authenticationMode": "request-signature-v1", "requireHttps": False,
+                     "credentialName": "probe", "allowedDownloadHosts": ["127.0.0.1"],
+                     "trustedSigningKeys": [{"keyId": "demo", "publicKeyPath": str(public)}]},
+    }))
+    config.chmod(0o600)
+    for location in (cwd, launch_dir):
+        parent = location / "UE-DT Launcher"
+        parent.mkdir(mode=0o700)
+        (parent / "credentials").mkdir(mode=0o700)
+        legacy = parent / "credentials" / key.name
+        key.rename(legacy)
+        try:
+            result = run(installed, cwd, env, "run", "--no-launch", "--config", str(config))
+            assert result.returncode == 1 and "credential-missing" in result.stdout, result.stdout
+            assert str(legacy) in result.stdout, result.stdout
+            assert not key.exists() and legacy.read_bytes() == original
+        finally:
+            legacy.rename(key)
+        print(f"PASS legacy key hint from {location.name}", flush=True)
+
+
 def main():
     assert sys.platform == "linux" and os.geteuid() != 0
     launcher = Path(sys.argv[1]).resolve(strict=True)
@@ -138,6 +183,7 @@ def main():
                 print(f"FAIL {case}: {error}", flush=True)
                 failures.append(case)
         check_permissions(launcher, Path(directory))
+        check_legacy_hints(launcher, Path(directory))
     return bool(failures)
 
 

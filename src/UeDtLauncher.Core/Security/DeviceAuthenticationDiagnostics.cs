@@ -61,7 +61,11 @@ internal static class DeviceAuthenticationDiagnostics
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
     private static string? FindLegacyKey(string name)
     {
-        var launcher = LauncherSlotPaths.Find(AppContext.BaseDirectory)?.Bootstrap ?? AppContext.BaseDirectory;
+        // In a self-extracting publish AppContext.BaseDirectory points to the bundle cache.
+        var executable = Environment.ProcessPath;
+        var launcherDirectory = executable is not null && Path.GetFileName(executable) != "dotnet"
+            ? Path.GetDirectoryName(executable)! : AppContext.BaseDirectory;
+        var launcher = LauncherSlotPaths.Find(launcherDirectory)?.Bootstrap ?? launcherDirectory;
         foreach (var root in new[] { launcher, Directory.GetCurrentDirectory() }.Distinct(StringComparer.Ordinal))
         {
             var candidate = Path.Combine(root, "UE-DT Launcher", "credentials", name + ".keycred");
