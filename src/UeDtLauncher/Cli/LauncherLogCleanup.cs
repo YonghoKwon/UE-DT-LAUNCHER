@@ -56,7 +56,8 @@ public static partial class Program
             if (policy.AllowsDirectory(crash)) inventory.Add(crash, LogFileCleanup.IsCrashName, keep, LogFileCleanup.MinimumAge);
             else inventory.Skip("crash 폴더가 보호 위치와 겹칩니다.");
         }
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var local = OperatingSystem.IsLinux() ? LinuxUserData.DataHome() :
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var receipt = managed ? Path.Combine(logs, "log-cleanup") : Path.IsPathFullyQualified(local)
             ? Path.Combine(local, "UE-DT Launcher", "log-cleanup", LauncherBuildInfo.Profile) : null;
         if (receipt is not null && !policy.AllowsDirectory(receipt)) receipt = null;

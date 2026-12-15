@@ -93,7 +93,7 @@ public static class LinuxFileAccess
     internal static bool CanWriteDirectory(string path) => access(path, 3) == 0; // W_OK | X_OK
     internal static uint EffectiveUserId => geteuid();
 
-    internal static void CreatePrivateDirectory(string path)
+    internal static void CreatePrivateDirectory(string path, bool exactMode = false)
     {
         const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         var missing = new Stack<string>();
@@ -101,7 +101,29 @@ public static class LinuxFileAccess
              directory = Path.GetDirectoryName(directory) ?? throw new DirectoryNotFoundException(path))
             missing.Push(directory);
         while (missing.TryPop(out var directory))
-            Directory.CreateDirectory(directory, ownerOnly);
+        {
+            if (!exactMode)
+            {
+                Directory.CreateDirectory(directory, ownerOnly);
+                continue;
+            }
+            using var parent = OpenDirectory(Path.GetDirectoryName(directory)!);
+            var name = Path.GetFileName(directory);
+            if (mkdirat(parent, name, (uint)ownerOnly) != 0)
+            {
+                if (Marshal.GetLastPInvokeError() != 17) throw NativeError(); // EEXIST
+                using var existing = OpenDirectory(parent, name);
+                continue;
+            }
+            // O_PATH opens the newly-created directory even under a mask that removes owner access.
+            using var created = new SafeFileHandle((IntPtr)openat(parent, name, DirectoryOpenFlags | 0x200000), ownsHandle: true);
+            if (created.IsInvalid) throw NativeError();
+            var info = Inspect(created);
+            if (info.Uid != EffectiveUserId) throw new UnauthorizedAccessException("New directory owner changed.");
+            if ((info.Mode & 0xfff) != (uint)ownerOnly &&
+                chmod(DirectoryHandlePath(created), (uint)ownerOnly) != 0)
+                throw NativeError();
+        }
     }
 
     internal static void CreateDirectory(SafeFileHandle parent, string name, uint mode)
@@ -155,6 +177,11 @@ public static class LinuxFileAccess
 
     internal static string DirectoryHandlePath(SafeFileHandle directory) =>
         $"/proc/self/fd/{directory.DangerousGetHandle().ToInt64()}";
+
+    internal static string MountId(SafeFileHandle directory) =>
+        File.ReadLines($"/proc/self/fdinfo/{directory.DangerousGetHandle().ToInt64()}")
+            .FirstOrDefault(line => line.StartsWith("mnt_id:", StringComparison.Ordinal))
+        ?? throw new IOException("폴더의 마운트 정보를 확인할 수 없습니다.");
 
     internal static void UnlinkVerifiedFile(SafeFileHandle directory, string name, FileStream verified)
     {
@@ -279,6 +306,7 @@ public static class LinuxFileAccess
     private static extern long FstatSyscall(long number, SafeFileHandle fd, IntPtr data);
     [DllImport("libc", SetLastError = true)] private static extern int fchown(SafeFileHandle fd, uint uid, uint gid);
     [DllImport("libc", SetLastError = true)] private static extern int fchmod(SafeFileHandle fd, uint mode);
+    [DllImport("libc", SetLastError = true)] private static extern int chmod(string path, uint mode);
     [DllImport("libc", SetLastError = true)] private static extern nint fgetxattr(SafeFileHandle fd, string name, [Out] byte[]? value, nuint size);
     [DllImport("libc", SetLastError = true)] private static extern int fsetxattr(SafeFileHandle fd, string name, byte[] value, nuint size, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int fremovexattr(SafeFileHandle fd, string name);

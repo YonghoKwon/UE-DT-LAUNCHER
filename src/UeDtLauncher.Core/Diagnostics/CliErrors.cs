@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher;
 
@@ -166,7 +167,11 @@ public static class CliErrors
     public static string Write(TextWriter output, Exception error, bool details = false, bool server = false, bool multiline = false)
     {
         var code = LauncherFailure.Code(error);
-        var guidance = LauncherGuidance.For(error, includeLocalPath: !server);
+        var credentialAdvice = CredentialPathAdvice.From(error);
+        var captured = !server && credentialAdvice is not null && OperatingSystem.IsLinux() &&
+            Environment.GetEnvironmentVariable("UEDT_OPERATOR_PARENT") == "1";
+        var guidance = LauncherGuidance.For(error, includeLocalPath: !server && !captured);
+        if (captured && OperatingSystem.IsLinux()) WriteCredentialAdvice(LauncherGuidance.For(error, includeLocalPath: true));
         var supportId = (error as InstallPathLengthException)?.SupportId ?? Guid.NewGuid().ToString("N");
         var cause = guidance.Message;
         var next = guidance.NextAction;
@@ -188,7 +193,7 @@ public static class CliErrors
             };
         }
         var type = server ? error.GetType().Name + ": " : string.Empty;
-        OperatorTerminalLog.WriteFailure(cause);
+        OperatorTerminalLog.WriteFailure(credentialAdvice?.Message ?? cause);
         if (multiline)
         {
             output.WriteLine($"ERROR [{code}] {type}{cause}");
@@ -204,5 +209,22 @@ public static class CliErrors
             output.WriteLine("Details: " + DiagnosticRedactor.Redact(string.Join(" -> ", types)));
         }
         return supportId;
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static void WriteCredentialAdvice(LauncherGuidance guidance)
+    {
+        try
+        {
+            using var stream = int.TryParse(Environment.GetEnvironmentVariable("UEDT_CREDENTIAL_ADVICE_FD"), out var fd) && fd > 2
+                ? new FileStream(new SafeFileHandle((IntPtr)fd, ownsHandle: false), FileAccess.Write)
+                : !Console.IsInputRedirected
+                    ? new FileStream("/proc/self/fd/0", FileMode.Open, FileAccess.Write) : null;
+            if (stream is null) return;
+            using var display = new StreamWriter(stream);
+            display.WriteLine(guidance.Message);
+            display.WriteLine(guidance.NextAction);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
     }
 }

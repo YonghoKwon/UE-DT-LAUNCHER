@@ -81,6 +81,9 @@ internal static class PreviousInstallationStatus
     {
         var directory = VersionedReleasePaths.StateDirectory(config, selection);
         SafePath.EnsureNoReparsePoints(config.StateRootDir, directory);
+        var app = VersionedReleasePaths.InstallDirectory(config, selection);
+        if (!config.IsManagedDeployment && InstalledAppRemovalState.Read(Path.Combine(directory, "app-removal.json"),
+            app) is { Complete: false }) return null;
         var statePath = SafePath.ResolveInsideChecked(directory, "install-state.json");
         if (!File.Exists(statePath)) return null;
         var state = await ReadAsync<InstallEvidence>(statePath, 64 * 1024, token);
@@ -103,7 +106,6 @@ internal static class PreviousInstallationStatus
             manifest.Platform != selection.Platform || manifest.Channel != selection.Channel)
             return null;
 
-        var app = VersionedReleasePaths.InstallDirectory(config, selection);
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(app)!, app);
         if (!File.Exists(SafePath.ResolveInsideChecked(app, manifest.EntryPoint))) return null;
         return new(new(selection, installedAt), date,

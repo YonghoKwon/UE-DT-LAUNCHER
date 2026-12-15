@@ -14,6 +14,23 @@ public sealed class DeviceAuthenticationSettingsCollection;
 public sealed class DeviceAuthenticationDiagnosticsTests
 {
     [Theory]
+    [InlineData("credential-access-denied", "/external-xdg-probe/share")]
+    [InlineData("credential-missing", "/previous-launcher-probe/UE-DT Launcher/credentials")]
+    public void CredentialPathAdviceIsAbsentFromExceptionAndCrashReport(string code, string marker)
+    {
+        using var fixture = new Fixture();
+        var error = new CredentialPathAdvice(code, "인증키 확인이 필요합니다.",
+            $"chmod go-w -- '{marker}'", $"인증키를 확인하세요. {marker}");
+        var wrapped = new InvalidOperationException("인증키 확인 실패", error);
+        Assert.DoesNotContain(marker, wrapped.ToString());
+        Assert.DoesNotContain(marker, wrapped.GetBaseException().Message);
+        var report = CrashReporter.Report(wrapped, "credential-privacy-test", fixture.Root);
+        Assert.NotNull(report);
+        Assert.DoesNotContain(marker, File.ReadAllText(report));
+        Assert.Contains(marker, LauncherGuidance.For(error, includeLocalPath: true).NextAction);
+    }
+
+    [Theory]
     [InlineData("credential-name-mismatch", "저장된 등록 이름과 설정 이름이 다릅니다")]
     [InlineData("credential-missing", "인증키를 찾을 수 없습니다")]
     [InlineData("signing-key-mismatch", "맞는 공개키를 확인할 수 없습니다")]
@@ -151,6 +168,7 @@ public sealed class DeviceAuthenticationDiagnosticsTests
         private readonly string root = Path.Combine(Path.GetTempPath(), "uedt-auth-diagnostics-" + Guid.NewGuid().ToString("N"));
         private readonly string? oldRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
         internal LauncherConfig Config { get; }
+        internal string Root => root;
         internal ManagedLauncherPathLayout Layout => ManagedLauncherPathLayout.Current();
 
         internal Fixture()

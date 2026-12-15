@@ -104,5 +104,5 @@ internal static class InstalledAppText
     internal static string UnverifiedTotal(InstalledAppInventory inventory) =>
         $"설치 기록을 확인할 수 없는 폴더의 확인된 용량 {FormatSize(inventory.UnverifiedBytes)}";
 
-    private static string FormatSize(long bytes) => $"{DiskSpace.FormatBytes(bytes)} ({bytes:N0} B)";
+    internal static string FormatSize(long bytes) => $"{DiskSpace.FormatBytes(bytes)} ({bytes:N0} B)";
 }

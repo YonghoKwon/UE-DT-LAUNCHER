@@ -768,11 +768,12 @@ public sealed class PortableUninstallTests
             await JsonFiles.WriteAsync(Configuration, Settings());
         }
 
-        internal async Task<SimpleInstallLayout> ConfigureSimpleApp(string pcName)
+        internal async Task<SimpleInstallLayout> ConfigureSimpleApp(string pcName, string environment = "prod")
         {
             var settings = Settings();
             settings.Security.CredentialName = pcName;
-            var key = PortableInstallLocations.TrackSimpleKey("fixture", "prod", "stable", "windows-x64");
+            settings.Environment = environment;
+            var key = PortableInstallLocations.TrackSimpleKey("fixture", environment, "stable", "windows-x64");
             settings.PortableInstallLocations = new()
             {
                 [key] = new(System.IO.Path.Combine(Path, "simple-app"), Guid.Empty.ToString("N"))
@@ -781,7 +782,7 @@ public sealed class PortableUninstallTests
             return SimpleInstallLayout.Find(settings, "fixture", "windows-x64")!;
         }
 
-        internal string InstallSimpleApp(SimpleInstallLayout layout, string version)
+        internal string InstallSimpleApp(SimpleInstallLayout layout, string version, string environment = "prod")
         {
             const string fileName = "isolated-app-fixture.exe";
             var attempt = Guid.NewGuid().ToString("N");
@@ -795,7 +796,7 @@ public sealed class PortableUninstallTests
                 Files = [new() { Path = fileName, Sha256 = Hash(source), Size = new FileInfo(source).Length }]
             };
             var document = JsonSerializer.Serialize(manifest, JsonFiles.Options);
-            var release = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", version);
+            var release = new ReleaseSelection("fixture", environment, "stable", "windows-x64", version);
             var state = new InstallState
             {
                 Version = version, Platform = release.Platform, Channel = release.Channel, Environment = release.Environment,

@@ -488,6 +488,7 @@ public sealed partial class MainWindow
             async (_, _) => await OpenProjectCardAsync(project), tracked: false);
         open.Content = face;
         open.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        open.Padding = new Thickness(open.Padding.Left, open.Padding.Top, open.Padding.Right, LauncherVisualTokens.SpaceSm);
         var action = EnterpriseButton(string.Empty, "card-action-" + project.ProjectId, async (_, _) =>
         {
             if (DisplayedCardStatus(project) is { } status) await ExecuteProjectCardAsync(project, status);

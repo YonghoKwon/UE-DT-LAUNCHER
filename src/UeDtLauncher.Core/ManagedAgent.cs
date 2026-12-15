@@ -189,7 +189,8 @@ public static class ManagedProjectStatusInspector
         if (config.Performance is null || config.Performance.HashConcurrency is < 1 or > 4)
             throw new InvalidOperationException("performance.hashConcurrency must be between 1 and 4.");
         LauncherManifest? installedManifest = null;
-        if (File.Exists(config.InstalledManifestPath))
+        var removal = InstalledAppRemovalState.ForInstallation(config);
+        if (removal is not { Complete: false } && File.Exists(config.InstalledManifestPath))
         {
             installedManifest = await JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath, cancellationToken);
         }
@@ -229,8 +230,8 @@ public static class ManagedProjectStatusInspector
                              || !string.Equals(installedVersion, availableManifest.Version, StringComparison.OrdinalIgnoreCase)
                              || missing > 0
                              || changed > 0;
-        var (previous, recommendationHistory) = await PreviousInstallationStatus.InspectAsync(
-            config, installedManifest is not null, cancellationToken);
+        var (previous, recommendationHistory) = installedManifest is null && removal is not null ? (null, null) :
+            await PreviousInstallationStatus.InspectAsync(config, installedManifest is not null, cancellationToken);
         return new ManagedProjectStatus(
             installedManifest is not null,
             installedVersion,

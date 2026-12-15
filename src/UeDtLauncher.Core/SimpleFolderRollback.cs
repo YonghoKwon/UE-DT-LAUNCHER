@@ -34,6 +34,7 @@ internal static class SimpleFolderRollback
         using var service = RuntimeServiceState.Lock(config);
         InstallPathLength.Check(layout.LockPath, preparation: true, purpose: "설치 잠금 파일");
         using var lease = InstallationMutationLease.AcquireMaintenance(config);
+        InstalledAppRemovalState.RequireFinished(config);
         PortableInstallTopology.CheckBound(config, layout);
         _ = SimpleFolderSwap.Recover(layout, log, config);
         var preview = Preview(config, layout);

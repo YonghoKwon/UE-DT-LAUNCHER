@@ -19,7 +19,7 @@ internal static class SimpleFolderSwap
 
     internal static string Stage(string root, string attempt) => root + ".stage-" + attempt;
     private static string Retired(string root, string attempt) => root + ".previous-" + attempt;
-    private static string Preserved(string root, string attempt) => root + ".preserved-" + attempt;
+    internal static string Preserved(string root, string attempt) => root + ".preserved-" + attempt;
 
     internal static bool IsWorkPath(string root, string path)
     {

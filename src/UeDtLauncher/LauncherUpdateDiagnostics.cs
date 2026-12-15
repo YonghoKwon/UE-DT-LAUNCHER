@@ -172,10 +172,7 @@ internal static class LauncherUpdateDiagnostics
     private static string PrimaryDiagnosticsRoot()
     {
         if (!UseLinuxLocalDataRoot) return Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!;
-        var dataRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.DoNotVerify);
-        if (!Path.IsPathFullyQualified(dataRoot)) throw new IOException("Linux local data directory is unavailable.");
-        return LauncherSlotPaths.Default(Path.Combine(dataRoot, "UE-DT Launcher"));
+        return OperatingSystem.IsLinux() ? LinuxUserData.LauncherRoot() : throw new PlatformNotSupportedException();
     }
 
     private static string? LogPath(string root, string configPath, bool create, bool fallback, LauncherConfig? config = null)
@@ -200,12 +197,7 @@ internal static class LauncherUpdateDiagnostics
             if (create) WindowsPortableStorage.EnsurePrivateDirectory(directory);
         }
         else if (OperatingSystem.IsLinux() && create)
-        {
-            var parent = Path.GetDirectoryName(directory)!;
-            if (!Directory.Exists(parent))
-                Directory.CreateDirectory(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
+            LinuxFileAccess.CreatePrivateDirectory(directory, exactMode: true);
         RuntimeDataPolicy.ValidateDirectory(directory, owner);
 
         var identity = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + "\0" + Path.GetFullPath(configPath);

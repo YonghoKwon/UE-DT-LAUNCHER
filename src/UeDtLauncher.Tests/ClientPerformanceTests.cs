@@ -439,6 +439,41 @@ public class ClientPerformanceTests
             await File.ReadAllBytesAsync(Path.Combine(fixture.Config.InstallDir, "file0.bin"), cancellation.Token));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task NoChangeWritesMissingManifestOnlyWhenReinstallingAfterWindowsRemoval(bool managed, bool afterRemoval)
+    {
+        if (afterRemoval && !OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture(1);
+        var config = fixture.Config;
+        config.TargetPlatform = fixture.Manifest.Platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+        config.DeploymentMode = managed ? "managed-agent" : "portable";
+        Directory.CreateDirectory(config.InstallDir);
+        var payload = Path.Combine(config.InstallDir, fixture.Manifest.EntryPoint);
+        await File.WriteAllBytesAsync(payload, fixture.Payloads[fixture.Manifest.EntryPoint]);
+        if (afterRemoval)
+        {
+            var release = new ReleaseSelection(fixture.Manifest.AppId, config.Environment, config.Channel,
+                config.TargetPlatform, fixture.Manifest.Version);
+            RuntimeStatePersistence.WriteSnapshot(InstalledAppRemovalState.Marker(config.InstallDir, fixture.Root, null, false),
+                new InstalledAppRemovalState.Record(config.InstallDir, release, PortableUninstallFiles.DirectoryIdentity(config.InstallDir),
+                    Complete: true));
+            // Also exercise resuming when the state was published before the manifest.
+            await JsonFiles.WriteAsync(config.InstallStatePath, new InstallState { Version = release.Version });
+        }
+        using var handler = new PayloadHandler(fixture.Manifest, fixture.Payloads);
+        using var http = new HttpClient(handler);
+        using var engine = new LauncherEngine(config, null, null, false, http);
+        using var prepared = await engine.PrepareAsync();
+        Assert.False(prepared.HasLiveChanges);
+        await engine.CommitPreparedAsync(prepared);
+        Assert.True(File.Exists(config.InstallStatePath));
+        Assert.Equal(afterRemoval, File.Exists(config.InstalledManifestPath));
+        Assert.Equal(0, handler.Requests);
+    }
+
     internal sealed class Fixture : IDisposable
     {
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), "uedt-client-perf", Guid.NewGuid().ToString("N"));

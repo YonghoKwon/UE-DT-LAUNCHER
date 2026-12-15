@@ -31,14 +31,23 @@ internal static class DeviceAuthenticationDiagnostics
     {
         var name = config.Security.CredentialName!;
         var layout = DeviceCredentials.StorageLayout(config);
-        try { return DeviceCredentials.Read(name, layout); }
+        try
+        {
+            if (OperatingSystem.IsLinux()) LinuxCredentialDirectories.Prepare(DeviceCredentials.PathFor(name, layout));
+            return DeviceCredentials.Read(name, layout);
+        }
         catch (IOException ex) when (IsMissing(ex))
         {
             var matchingName = FindRenamedCredential(name, layout);
             if (matchingName is not null)
                 throw new DeviceAuthenticationException("credential-name-mismatch", new(name, name, matchingName));
+            if (OperatingSystem.IsLinux() && layout is not null && FindLegacyKey(name) is { } legacy)
+                throw new CredentialPathAdvice("credential-missing", "예전 위치에서 이 계정의 인증키를 찾았습니다.",
+                    "이 경로를 관리자에게 알려 기존 등록의 인증키 복구를 요청하세요.",
+                    $"예전 위치에서 이 계정의 인증키를 찾았습니다. {legacy}");
             throw new DeviceAuthenticationException("credential-missing");
         }
+        catch (CredentialPathAdvice) { throw; }
         catch (UnauthorizedAccessException)
         {
             throw new DeviceAuthenticationException("credential-access-denied");
@@ -48,6 +57,28 @@ internal static class DeviceAuthenticationDiagnostics
             // Credential contents may appear in parser exceptions. Keep the failure message fixed.
             throw new DeviceAuthenticationException("credential");
         }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    private static string? FindLegacyKey(string name)
+    {
+        // In a self-extracting publish AppContext.BaseDirectory points to the bundle cache.
+        var executable = Environment.ProcessPath;
+        var launcherDirectory = executable is not null && Path.GetFileName(executable) != "dotnet"
+            ? Path.GetDirectoryName(executable)! : AppContext.BaseDirectory;
+        var launcher = LauncherSlotPaths.Find(launcherDirectory)?.Bootstrap ?? launcherDirectory;
+        foreach (var root in new[] { launcher, Directory.GetCurrentDirectory() }.Distinct(StringComparer.Ordinal))
+        {
+            var candidate = Path.Combine(root, "UE-DT Launcher", "credentials", name + ".keycred");
+            try
+            {
+                if (candidate.Any(char.IsControl) || !File.Exists(candidate)) continue;
+                ProtectedCredentialFile.RequireOwnedLinuxCredential(candidate);
+                return candidate;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        return null;
     }
 
     internal static bool IsMissing(IOException error) =>

@@ -70,6 +70,7 @@ internal static class SavedNewInstall
 
     internal static async Task RequireEmptyUntilCommittedAsync(LauncherConfig config, CancellationToken token)
     {
+        if (InstalledAppRemovalState.Reinstalling(config)) return;
         if (File.Exists(config.InstallStatePath) || File.Exists(config.InstalledManifestPath))
         {
             var state = await JsonFiles.ReadAsync<InstallState>(config.InstallStatePath, token);

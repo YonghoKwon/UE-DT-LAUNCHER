@@ -14,7 +14,8 @@ public static class DeviceCredentials
     {
         if (storage is not ("managed" or "portable")) throw new ArgumentException("--storage must be managed or portable.");
         if (storage == "managed" || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT"))) return null;
-        var root = OperatingSystem.IsWindows() ? WindowsPortableStorage.LocalDataRoot() :
+        var root = OperatingSystem.IsLinux() ? LinuxUserData.LauncherRoot() :
+            OperatingSystem.IsWindows() ? WindowsPortableStorage.LocalDataRoot() :
             LauncherSlotPaths.Default(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher"));
         return new(root, Path.Combine(root, "config"), Path.Combine(root, "state"), Path.Combine(root, "apps"), Path.Combine(root, "logs"), Path.Combine(root, "credentials"));
     }
@@ -37,7 +38,12 @@ public static class DeviceCredentials
         ValidateIdentifier(keyId);
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new DevicePrivateKey(1, keyId, key.ExportPkcs8PrivateKeyPem()), JsonFiles.Options);
-        try { ProtectedCredentialFile.Write(PathFor(name, layout), bytes, managed: IsManaged(layout), replace: false); }
+        try
+        {
+            var path = PathFor(name, layout);
+            if (OperatingSystem.IsLinux()) LinuxCredentialDirectories.Prepare(path, creating: true);
+            ProtectedCredentialFile.Write(path, bytes, managed: IsManaged(layout), replace: false);
+        }
         finally { CryptographicOperations.ZeroMemory(bytes); }
         return new DevicePublicKey(1, keyId, key.ExportSubjectPublicKeyInfoPem());
     }
@@ -81,6 +87,7 @@ public static class DeviceCredentials
 
     internal static DevicePrivateKey ReadForCurrentSession(string name, ManagedLauncherPathLayout? layout)
     {
+        if (OperatingSystem.IsLinux()) LinuxCredentialDirectories.Prepare(PathFor(name, layout));
         try { return Read(name, layout); }
         catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && layout is not null &&
             SafePath.FileSystemComparer.Equals(layout.InstallRoot, WindowsPortableStorage.LocalDataRoot()))

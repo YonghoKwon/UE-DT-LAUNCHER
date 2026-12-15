@@ -8,7 +8,8 @@ internal sealed class LauncherLogPaths
     private readonly Lazy<LogConfigurationProtection?> _configuration;
     private readonly Dictionary<string, LogDirectoryIdentity> _directories = new(SafePath.FileSystemComparer);
     private readonly string _home = GetFolder(Environment.SpecialFolder.UserProfile);
-    private readonly string _local = GetFolder(Environment.SpecialFolder.LocalApplicationData);
+    private readonly string _local = OperatingSystem.IsLinux()
+        ? LinuxUserData.DataHome() : GetFolder(Environment.SpecialFolder.LocalApplicationData);
 
     internal LauncherLogPaths(LauncherConfig? config = null, string? configPath = null,
         IEnumerable<string>? protectedRoots = null, string? accountHome = null, string? registrationDirectory = null,

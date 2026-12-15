@@ -69,7 +69,7 @@ internal static class RuntimeAttemptLog
         try
         {
             if (!Guid.TryParseExact(attempt, "N", out _)) return null;
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+            var local = OperatingSystem.IsLinux() ? LinuxUserData.DataHome() : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
                 Environment.SpecialFolderOption.DoNotVerify);
             if (!Path.IsPathFullyQualified(local)) return null;
             var directory = LauncherSlotPaths.WritableTree(Path.Combine(local, "UE-DT Launcher", "RuntimeAttempts"));
@@ -90,7 +90,7 @@ internal static class RuntimeAttemptLog
             }
             else if (OperatingSystem.IsLinux())
             {
-                Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                LinuxFileAccess.CreatePrivateDirectory(directory, exactMode: true);
                 ProtectedCredentialFile.Write(path, bytes, managed: false, replace: false);
             }
             else return null;

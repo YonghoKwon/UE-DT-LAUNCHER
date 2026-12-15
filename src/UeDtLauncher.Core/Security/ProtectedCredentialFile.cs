@@ -128,12 +128,17 @@ internal static class ProtectedCredentialFile
         if (!Directory.Exists(Path.GetDirectoryName(path)))
         {
             if (managed) throw new DirectoryNotFoundException("Managed credential parent must be provisioned first.");
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            LinuxFileAccess.CreatePrivateDirectory(Path.GetDirectoryName(path)!, exactMode: true);
             CheckAncestors(path);
         }
-        if (mkdir(path, managed ? 0x1e8u : 0x1c0u) != 0) ThrowNative(); // 0750 / 0700
+        if (!managed)
+        {
+            LinuxFileAccess.CreatePrivateDirectory(path, exactMode: true);
+            return;
+        }
+        if (mkdir(path, 0x1e8u) != 0) ThrowNative(); // 0750
         using var handle = Handle(open(path, NoFollow | CloseOnExec | DirectoryFlag, 0));
-        if (managed && (fchown(Fd(handle), 0, gid) != 0 || fchmod(Fd(handle), 0x1e8) != 0)) ThrowNative();
+        if (fchown(Fd(handle), 0, gid) != 0 || fchmod(Fd(handle), 0x1e8) != 0) ThrowNative();
     }
 
     internal static void CheckAncestors(string path)
@@ -172,6 +177,26 @@ internal static class ProtectedCredentialFile
         if (stat.Uid != uid || (stat.Mode & 0xfff) != 0x180 || (stat.Mode & 0xf000) != 0x8000 || stat.Links != 1)
         { handle.Dispose(); throw new UnauthorizedAccessException("Credential must be service/owner-owned, mode 0600 and a regular file with one link."); }
         return handle;
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static bool ValidateExistingLinuxFile(SafeFileHandle parent, string name)
+    {
+        try { using var handle = OpenLinux(parent, name, geteuid()); return true; }
+        catch (IOException error) when (DeviceAuthenticationDiagnostics.IsMissing(error)) { return false; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new CredentialPathAdvice("credential-access-denied",
+                "기존 인증키의 소유자, 파일 형식 또는 권한이 올바르지 않습니다.",
+                "기존 파일을 보존하고 관리자에게 인증키의 소유자와 0600 권한을 확인해 달라고 요청하세요.");
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static void RequireOwnedLinuxCredential(string path)
+    {
+        using var parent = OpenDirectory(Path.GetDirectoryName(path)!, managed: false);
+        using var handle = OpenLinux(parent, Path.GetFileName(path), geteuid());
     }
 
     private static (uint Mode, uint Uid, uint Gid, ulong Links) Stat(int fd)

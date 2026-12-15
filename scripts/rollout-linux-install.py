@@ -398,15 +398,18 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
 def invoke(stage, launcher, args, unconfirmed=None, stdin_data=None):
     fd, log = tempfile.mkstemp(prefix="uedt-" + stage + "-", suffix=".log", dir="/tmp")
     try:
-        env = dict(os.environ, UEDT_OPERATOR_PARENT="1")
+        display_fd = sys.stderr.fileno()
+        # Use a descriptor above stdout/stderr so that the child can keep advice out of the captured log.
         with os.fdopen(fd, "wb") as stream:
+            display_fd = os.dup(display_fd)
             command = [sys.executable, "-I", "-B", str(INSTALLER), "--run", str(launcher), *args]
-            if stdin_data is None:
-                result = subprocess.call(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
-            else:
-                completed = subprocess.run(command, input=stdin_data, env=env,
-                                           stdout=stream, stderr=subprocess.STDOUT)
+            try:
+                env = dict(os.environ, UEDT_OPERATOR_PARENT="1", UEDT_CREDENTIAL_ADVICE_FD=str(display_fd))
+                completed = subprocess.run(command, input=stdin_data, env=env, stdout=stream,
+                                           stderr=subprocess.STDOUT, pass_fds=(display_fd,))
                 result = completed.returncode
+            finally:
+                os.close(display_fd)
         with open(log, "rb") as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer)
             sys.stdout.buffer.flush()
@@ -434,7 +437,7 @@ def awaiting_approval(path, previous):
     return False
 
 
-def ancestors_are_safe_no_symlinks(path, allow_writable_ancestors=()):
+def ancestors_are_safe_no_symlinks(path):
     """Verify every ancestor strictly above path has no symlinks and safe ownership/modes."""
     if not path.is_absolute() or ".." in path.parts or portable["inside_launcher_slot"](path):
         return False
@@ -449,17 +452,17 @@ def ancestors_are_safe_no_symlinks(path, allow_writable_ancestors=()):
         if info.st_uid not in (0, uid):
             return False
         sticky_root = (info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX))
-        if (info.st_mode & 0o022) and not sticky_root and item not in allow_writable_ancestors:
+        if (info.st_mode & 0o022) and not sticky_root:
             return False
     return True
 
 
-def auto_secure_owned_dir(path, allow_writable_ancestors=()):
+def auto_secure_owned_dir(path):
     """Strip group/other write bits from an owned, non-symlink directory AFTER verifying all ancestors."""
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
     if path in (Path("/"), home) or not os.path.lexists(str(path)):
         return None
-    if not ancestors_are_safe_no_symlinks(path, allow_writable_ancestors=allow_writable_ancestors):
+    if not ancestors_are_safe_no_symlinks(path):
         return None
     try:
         info = path.lstat()
@@ -505,21 +508,17 @@ def auto_secure_owned_file_at(dir_fd, dir_path, name):
         os.close(fd)
 
 
-def auto_secure_upload_and_data(upload, data_home):
-    """Safely clean owned 0775/0664 only after validating ancestors, non-symlink paths, and upload role."""
-    home_dir = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-    if data_home.parent == home_dir / ".local":
-        local_fd = auto_secure_owned_dir(data_home.parent)
-        if local_fd is not None:
-            os.close(local_fd)
-        data_fd = auto_secure_owned_dir(data_home, allow_writable_ancestors=(data_home.parent,))
-        if data_fd is not None:
-            os.close(data_fd)
-    else:
-        data_fd = auto_secure_owned_dir(data_home)
-        if data_fd is not None:
-            os.close(data_fd)
+def linux_data_home():
+    home = os.environ.get("HOME", "")
+    if not os.path.isabs(home):
+        home = pwd.getpwuid(os.geteuid()).pw_dir
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    value = xdg if os.path.isabs(xdg) else os.path.join(home, ".local/share")
+    return Path(os.path.normpath("/" + value.lstrip("/")))
 
+
+def auto_secure_upload(upload):
+    """Safely clean owned intake inputs after validating ancestors, paths, and upload role."""
     # Verify upload directory ancestors & presence of enrollment inputs before touching permissions
     if not ancestors_are_safe_no_symlinks(upload):
         return
@@ -575,7 +574,12 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
         name = validate_pc_name(name, "운영자가 배정한 PC 이름을 pc_name에 입력한 뒤 다시 실행하세요.")
     archive = Path(archive_dir) / "launcher-linux-x64.tar.gz"
     upload, install, config, request = map(Path, (upload, install, config, request))
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share"))
+    data_home = linux_data_home()
+    intake_location = upload.resolve(strict=False)
+    data_location = data_home.resolve(strict=False)
+    if (intake_location == data_location or intake_location in data_location.parents or
+            data_location in intake_location.parents):
+        raise InstallError("반입 폴더와 인증키 데이터 폴더가 겹칩니다. 서로 다른 위치를 지정한 뒤 다시 실행하세요.")
     if (config == install or request == install or request in install.parents or
             request == config or request in config.parents or config in request.parents or
             (install in config.parents and config.parent != install) or
@@ -587,12 +591,12 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             upload == install or install in upload.parents or upload in install.parents):
         raise InstallError("반입, 설치, 설정과 등록 요청을 위한 별도 경로를 확인하세요.")
     if rejection is None:
-        auto_secure_upload_and_data(upload, data_home)
+        auto_secure_upload(upload)
     issues = []
     seen_paths = set()
     seen_targets = set()
     for folder, writable in ((install, True), (config.parent, True), (request, True),
-                             (upload, False), (data_home, True)):
+                             (upload, False)):
         collect_directory_issues(folder, issues, seen_paths, seen_targets, require_writable=writable)
     collect_file_issue(upload / PROFILE, issues, seen_paths)
     collect_file_issue(upload / ZIP_ARCHIVE, issues, seen_paths, allow_root=True)
@@ -619,8 +623,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
         profile, name, meta = bind_enrollment(
             install, upload / PROFILE, config, request, data_home, name, match[1], rejection=rejection)
         if rejection is None:
-            for folder in (config.parent, data_home):
-                directory_path(folder, create=True)
+            directory_path(config.parent, create=True)
         launcher = install / portable["LAUNCHER"]
         receipt = install / BASE_HASH
         if os.path.lexists(receipt):
@@ -668,14 +671,12 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             already_reset = (pending_reset is None and meta["saved_name"] == name and
                              meta["last_rejection"] == rejection_digest)
             if already_reset:
-                for folder in (config.parent, data_home):
-                    directory_path(folder, create=True)
+                directory_path(config.parent, create=True)
                 if not os.path.lexists(profile):
                     publish(profile, meta["data"])
             elif matching_pending and not os.path.lexists(session) and not os.path.lexists(reset_marker):
                 # Interrupted right after real enroll reset deleted session and .verified-reset, before new pcName was saved.
-                for folder in (config.parent, data_home):
-                    directory_path(folder, create=True)
+                directory_path(config.parent, create=True)
                 if not os.path.lexists(profile):
                     publish(profile, meta["data"])
                 updated = dict(meta["core_inputs"], pcName=name, lastRejectionSha256=rejection_digest,
@@ -704,8 +705,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
                     if not matching_pending and (os.path.lexists(session) or os.path.lexists(reset_marker)):
                         publish(install / STATE, original_state_bytes, replace=True)
                     return rc
-                for folder in (config.parent, data_home):
-                    directory_path(folder, create=True)
+                directory_path(config.parent, create=True)
                 if not os.path.lexists(profile):
                     publish(profile, meta["data"])
                 updated = dict(meta["core_inputs"], pcName=name, lastRejectionSha256=rejection_digest,

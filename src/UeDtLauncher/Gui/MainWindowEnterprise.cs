@@ -100,7 +100,7 @@ public sealed partial class MainWindow
             var screen=window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary;
             var availableWidth=screen?.WorkingArea.Width / (screen?.Scaling ?? 1) ?? 1280;
             var availableHeight=screen?.WorkingArea.Height / (screen?.Scaling ?? 1) ?? 760;
-            window.MinWidth=Math.Min(640,availableWidth-32); window.MinHeight=Math.Min(360,availableHeight-64);
+            window.MinWidth=Math.Min(520,availableWidth-32); window.MinHeight=Math.Min(360,availableHeight-64);
             if(!_windowMetricsInitialized)
             {
                 window.Width=Math.Min(IsDeveloper?1280:1120,availableWidth-32);
@@ -222,8 +222,9 @@ public sealed partial class MainWindow
             {
                 if (IsDeveloper) content.Children.Add(DeveloperSelectionPanels());
                 content.Children.Add(EnterpriseOverview());
-                if (OperatingSystem.IsWindows() && !_config.IsManagedDeployment && _configurationError is null)
-                    content.Children.Add(ProjectStorage());
+                if (OperatingSystem.IsWindows() && _configurationError is null)
+                    content.Children.Add(_config.IsManagedDeployment
+                        ? Card(AppRemovalText("관리형 앱 설치를 삭제하려면 관리자에게 문의하세요.")) : ProjectStorage());
                 if(IsDeveloper)
                 {
                     var more=ScaleHeader(new Expander { Header="유지보수 및 진단",Content=EnterpriseMaintenance(),IsExpanded=_maintenanceExpanded });

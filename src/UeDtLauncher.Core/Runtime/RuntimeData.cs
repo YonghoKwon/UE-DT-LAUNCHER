@@ -52,7 +52,7 @@ public static class RuntimeDataPolicy
         var paths = new[] { c.VersionedInstallRoot ?? c.InstallDir, c.InstallDir, c.StateRootDir,
             c.StagingDir, c.BackupDir, c.LogDir, Path.GetDirectoryName(Path.GetFullPath(c.InstallStatePath))!,
             ManagedLauncherPathLayout.Current().CredentialRoot,
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher", "credentials") };
+            PortableCredentialRoot() };
         return paths.Select(Path.GetFullPath).Distinct(SafePath.FileSystemComparer).ToArray();
     }
 
@@ -128,7 +128,7 @@ public static class RuntimeDataPolicy
         ValidateSeparation(root, plan.ProtectedDirectories);
         // A service's profile is different from the user host's profile. Protect both.
         ValidateSeparation(root, [ManagedLauncherPathLayout.Current().CredentialRoot,
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher", "credentials")]);
+            PortableCredentialRoot()]);
         // Configured test/service roots still partition by the actual authenticated identity.
         var owner = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(plan.Owner))).ToLowerInvariant();
         var release = SafePath.ResolveInside(root, "users/" + owner + "/releases/" + plan.ReleaseId);
@@ -138,11 +138,16 @@ public static class RuntimeDataPolicy
     internal static string DefaultRoot()
     {
         if (OperatingSystem.IsWindows()) return Path.Combine(WindowsPortableStorage.LocalDataRoot(), "RuntimeData");
+        if (OperatingSystem.IsLinux()) return Path.Combine(LinuxUserData.LauncherRoot(), "RuntimeData");
         var basePath = Environment.GetEnvironmentVariable("XDG_DATA_HOME") ??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
         if (!Path.IsPathFullyQualified(basePath)) throw new RuntimeDataException();
         return LauncherSlotPaths.Default(Path.Combine(basePath, "UE-DT Launcher", "RuntimeData"));
     }
+
+    private static string PortableCredentialRoot() => OperatingSystem.IsLinux()
+        ? Path.Combine(LinuxUserData.LauncherRoot(), "credentials")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher", "credentials");
 
     internal static void InspectUserRootReadOnly(LauncherConfig config)
     {
@@ -213,7 +218,7 @@ public static class RuntimeDataPolicy
         while (missing.TryPop(out var next))
         {
             if (OperatingSystem.IsWindows()) CreateWindowsDirectory(next, owner);
-            else if (OperatingSystem.IsLinux()) Directory.CreateDirectory(next, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            else if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(next, exactMode: true);
             else throw new PlatformNotSupportedException();
             CheckLinks(next); ValidateDirectory(next, owner);
         }
