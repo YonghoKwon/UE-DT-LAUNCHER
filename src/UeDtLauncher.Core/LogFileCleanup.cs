@@ -18,7 +18,14 @@ internal static partial class LogFileCleanup
     private static StringComparer Paths => SafePath.FileSystemComparer;
 
     internal sealed record Item(string Path, object Directory, object File, WindowsPathLease.FileIdentity FileId,
-        long Bytes, DateTimeOffset Modified, string Generation);
+        long Bytes, DateTimeOffset Modified, string Generation)
+    {
+        internal bool SharedWrite { get; init; }
+        internal bool PlainInheritance { get; init; } = true;
+        internal string? SharedWriterSids { get; init; }
+        internal string? WriteDeleteSids { get; init; }
+        internal bool PrivateAppAccess { get; init; }
+    }
     internal sealed record Preview(Item[] Items, int Kept, int Skipped, string? Guard = null, Func<Preview>? Refresh = null,
         string? ReceiptDirectory = null, string[]? Notices = null)
     {
@@ -222,14 +229,39 @@ internal static partial class LogFileCleanup
         private readonly WindowsPathLease.FileIdentity _identity;
         private readonly SecurityIdentifier _user;
         private readonly bool _allowTrustedOwner;
+        private readonly bool _appRemoval;
+        private readonly bool _plainInheritance = true;
 
-        internal WindowsDirectory(string path, bool allowTrustedOwner = false)
+        internal WindowsDirectory(string path, bool allowTrustedOwner = false, string? appRoot = null)
         {
             using var user = WindowsIdentity.GetCurrent();
             _user = user.User ?? throw new UnauthorizedAccessException();
             _allowTrustedOwner = allowTrustedOwner;
+            _appRemoval = appRoot is not null;
             try
             {
+                if (appRoot is not null)
+                {
+                    if (Path.GetPathRoot(appRoot) is not { Length: 3 } volume ||
+                        !string.Equals(new DriveInfo(volume).DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+                        throw new BoundaryException("로컬 NTFS 앱 폴더에서 다시 시도하세요.");
+                    var folders = new Stack<string>();
+                    for (var folder = path; !Paths.Equals(folder, appRoot); folder = Path.GetDirectoryName(folder)!)
+                        folders.Push(folder);
+                    var rootHandle = _lease.PinDirectoryForOwnerCheck(appRoot);
+                    _ = RequireAppOwner(rootHandle, _user);
+                    var volumeId = WindowsPathLease.ReadIdentity(rootHandle).Volume;
+                    _identity = WindowsPathLease.ReadIdentity(rootHandle);
+                    while (folders.TryPop(out var folder))
+                    {
+                        var handle = _lease.PinDirectoryForOwnerCheck(folder);
+                        var descriptor = RequireAppOwner(handle, _user);
+                        _plainInheritance &= InheritsAppPermissions(descriptor);
+                        _identity = WindowsPathLease.ReadIdentity(handle);
+                        if (_identity.Volume != volumeId) throw new BoundaryException("별도 볼륨의 폴더를 남깁니다.");
+                    }
+                    return;
+                }
                 _lease.PinDirectory(path);
                 WindowsPortableStorage.ValidateUpdateDirectory(path, _user.Value);
                 var acl = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner);
@@ -243,6 +275,21 @@ internal static partial class LogFileCleanup
 
         internal override Item Read(string path, SafeFileHandle file)
         {
+            if (_appRemoval)
+            {
+                var appDescriptor = RequireAppOwner(file, _user);
+                var proof = WindowsPathLease.ReadFileStamp(file);
+                if (proof.Identity.Volume != _identity.Volume) throw new BoundaryException("별도 볼륨의 파일을 남깁니다.");
+                var sharedWriters = SharedWriterSids(appDescriptor, _user);
+                return new(path, _identity, proof, proof.Identity, proof.Length, DateTimeOffset.FromFileTime(proof.LastWrite), Generation(path))
+                {
+                    SharedWrite = sharedWriters != "",
+                    PlainInheritance = _plainInheritance && InheritsAppPermissions(appDescriptor),
+                    SharedWriterSids = sharedWriters,
+                    WriteDeleteSids = WriteDeleteSids(appDescriptor),
+                    PrivateAppAccess = HasPrivateAppAccess(appDescriptor, _user)
+                };
+            }
             var acl = new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
             var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
             if (!AllowsOwner(descriptor.Owner) || descriptor.DiscretionaryAcl is null ||
@@ -268,6 +315,70 @@ internal static partial class LogFileCleanup
 
         public override void Dispose() => _lease.Dispose();
     }
+
+    [SupportedOSPlatform("windows")]
+    internal static RawSecurityDescriptor RequireAppOwner(SafeFileHandle handle, SecurityIdentifier? user = null)
+    {
+        using var identity = user is null ? WindowsIdentity.GetCurrent() : null;
+        var descriptor = WindowsPathLease.ReadOwnerAndAcl(handle);
+        var current = user ?? identity!.User;
+        if (current is null || !WindowsPortableStorage.IsAppRemovalOwner(descriptor.Owner, current))
+            throw new AppRemovalOwnerException();
+        return descriptor;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool InheritsAppPermissions(RawSecurityDescriptor descriptor) =>
+        (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 && descriptor.DiscretionaryAcl is { } acl &&
+        acl.OfType<QualifiedAce>().Any(ace => ace.IsInherited && ace.AceQualifier == AceQualifier.AccessAllowed) &&
+        !acl.OfType<QualifiedAce>().Any(ace => !ace.IsInherited && ace.AceQualifier == AceQualifier.AccessDenied);
+
+    [SupportedOSPlatform("windows")]
+    private static string? SharedWriterSids(RawSecurityDescriptor descriptor, SecurityIdentifier user)
+    {
+        if (descriptor.DiscretionaryAcl is not { } acl || acl.Cast<GenericAce>().Any(ace => IsEffectiveAce(ace) && ace is not QualifiedAce))
+            return null;
+        var grants = WindowsPortableStorage.BlockingUpdateGrants(acl, user).Where(IsEffectiveAce).ToArray();
+        return grants.All(ace => ace is CommonAce { IsCallback: false })
+            ? JoinSids(grants.Select(ace => ace.SecurityIdentifier.Value)) : null;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string? WriteDeleteSids(RawSecurityDescriptor descriptor)
+    {
+        const int genericAll = 0x10000000, genericWrite = 0x40000000;
+        const int write = (int)FileSystemRights.WriteData | genericWrite | genericAll;
+        const int delete = (int)FileSystemRights.Delete | genericAll;
+        if (descriptor.DiscretionaryAcl is not { } acl || acl.Cast<GenericAce>().Any(ace => IsEffectiveAce(ace) && ace is not QualifiedAce))
+            return null;
+        var entries = acl.OfType<QualifiedAce>().Where(IsEffectiveAce).ToArray();
+        if (entries.Any(ace => ace.AceQualifier == AceQualifier.AccessDenied && (ace.AccessMask & (write | delete)) != 0))
+            return null;
+        var grants = entries.OfType<CommonAce>().Where(ace => !ace.IsCallback && ace.AceQualifier == AceQualifier.AccessAllowed)
+            .GroupBy(ace => ace.SecurityIdentifier.Value)
+            .Where(group => group.Any(ace => (ace.AccessMask & write) != 0) && group.Any(ace => (ace.AccessMask & delete) != 0));
+        return JoinSids(grants.Select(group => group.Key));
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool IsEffectiveAce(GenericAce ace) => (ace.AceFlags & AceFlags.InheritOnly) == 0;
+
+    [SupportedOSPlatform("windows")]
+    private static bool HasPrivateAppAccess(RawSecurityDescriptor descriptor, SecurityIdentifier user)
+    {
+        const int genericRead = unchecked((int)0x80000000);
+        const int sensitive = WindowsPortableStorage.UpdateWriteMask | (int)FileSystemRights.ReadData | genericRead;
+        if (descriptor.DiscretionaryAcl is not { } acl) return false;
+        var entries = acl.Cast<GenericAce>().Where(IsEffectiveAce).ToArray();
+        return entries.Length != 0 && entries.All(ace =>
+            ace is CommonAce { AceQualifier: AceQualifier.AccessAllowed, IsCallback: false } allow &&
+            ((allow.AccessMask & sensitive) == 0 || WindowsPortableStorage.IsAppRemovalOwner(allow.SecurityIdentifier, user)));
+    }
+
+    private static string JoinSids(IEnumerable<string> sids) => string.Join('|', sids.Distinct().Order(StringComparer.Ordinal));
+
+    internal sealed class AppRemovalOwnerException() : UnauthorizedAccessException(
+        "다른 Windows 계정이 소유한 앱 파일 또는 폴더입니다. 소유자를 확인해 주세요.");
 
     [SupportedOSPlatform("linux")]
     private sealed class LinuxDirectory : DirectoryBinding

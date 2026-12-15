@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -10,7 +11,7 @@ internal sealed class WindowsPathLease : IDisposable
 {
     private readonly Dictionary<string, SafeFileHandle> _directories = new(SafePath.FileSystemComparer);
 
-    internal void PinDirectory(string path, bool create = false)
+    internal void PinDirectory(string path, bool create = false, bool readSecurity = false)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var parent = Path.GetDirectoryName(path);
@@ -28,7 +29,7 @@ internal sealed class WindowsPathLease : IDisposable
         }
         // Attribute-only handles do not deny renames through Windows share access.
         const uint traverseAndReadAttributes = 0xA0;
-        var handle = Open(path, readAccess: traverseAndReadAttributes, share: FileShare.ReadWrite);
+        var handle = Open(path, readAccess: traverseAndReadAttributes | (readSecurity ? 0x20000u : 0), share: FileShare.ReadWrite);
         try
         {
             RequireDirectory(handle);
@@ -40,6 +41,38 @@ internal sealed class WindowsPathLease : IDisposable
             throw;
         }
     }
+
+    internal SafeFileHandle PinDirectoryForOwnerCheck(string path)
+    {
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        PinDirectory(path, readSecurity: true);
+        return _directories[path];
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static RawSecurityDescriptor ReadOwnerAndAcl(SafeFileHandle handle)
+    {
+        const uint ownerAndDacl = 0x5;
+        var result = GetSecurityInfo(handle, 1, ownerAndDacl, out _, IntPtr.Zero, out _, IntPtr.Zero, out var descriptor);
+        if (result != 0) throw NativeFailure((int)result);
+        try
+        {
+            var bytes = new byte[GetSecurityDescriptorLength(descriptor)];
+            Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+            return new RawSecurityDescriptor(bytes, 0);
+        }
+        finally { _ = LocalFree(descriptor); }
+    }
+
+    [DllImport("advapi32.dll")]
+    private static extern uint GetSecurityInfo(SafeFileHandle handle, uint objectType, uint securityInfo,
+        out IntPtr owner, IntPtr group, out IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
+
+    [DllImport("advapi32.dll")]
+    private static extern int GetSecurityDescriptorLength(IntPtr descriptor);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
 
     internal void PinExisting(string path)
     {
@@ -91,13 +124,14 @@ internal sealed class WindowsPathLease : IDisposable
         return !directoryOnly || Info(handle).Attributes.HasFlag(FileAttributes.Directory) ? ReadIdentity(handle) : null;
     }
 
-    internal SafeFileHandle OpenDirectoryForMutation(string path, FileIdentity expected, Action? afterRelease = null)
+    internal SafeFileHandle OpenDirectoryForMutation(string path, FileIdentity expected, Action? afterRelease = null,
+        bool readSecurity = false)
     {
         PinDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         ReleaseDirectory(path);
         afterRelease?.Invoke();
         const uint deleteTraverseAndReadAttributes = 0x100A0;
-        var handle = Open(path, readAccess: deleteTraverseAndReadAttributes, share: FileShare.ReadWrite);
+        var handle = Open(path, readAccess: deleteTraverseAndReadAttributes | (readSecurity ? 0x20000u : 0), share: FileShare.ReadWrite);
         try
         {
             RequireDirectory(handle);

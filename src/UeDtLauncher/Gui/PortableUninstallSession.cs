@@ -30,7 +30,8 @@ internal sealed record UninstallSummary(
 
 internal sealed class PortableUninstallSession(
     Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot> reader,
-    Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome> executor)
+    Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome> executor,
+    Func<UninstallPlan, CancellationToken, UninstallPlanSnapshot>? approvalReader = null)
 {
     private CancellationTokenSource? _active;
     private long _generation;
@@ -130,7 +131,7 @@ internal sealed class PortableUninstallSession(
 
         try
         {
-            var fresh = await Task.Run(() => reader(approved.Options, token), token);
+            var fresh = await Task.Run(() => approvalReader is null ? reader(approved.Options, token) : approvalReader(approved, token), token);
             if (fresh.Issue is not null || fresh.Plan is null || fresh.Plan.Blocks.Length != 0 ||
                 !string.Equals(fresh.Plan.Confirmation, approved.Confirmation, StringComparison.Ordinal))
             {
@@ -141,7 +142,7 @@ internal sealed class PortableUninstallSession(
                 return null;
             }
 
-            return await Task.Run(() => executor(approved, token), token);
+            return await Task.Run(() => executor(fresh.Plan, token), token);
         }
         catch (OperationCanceledException)
         {
@@ -171,7 +172,7 @@ internal sealed class PortableUninstallSession(
 
     internal static UninstallPlanSnapshot ReadSnapshot(string configuration, string executable, UninstallOptions options,
         CancellationToken token, WindowsUninstallAccount? windowsAccount = null, string? runningExecutable = null,
-        Func<string?>? extraBlockProvider = null, bool checkExternalLocks = true)
+        Func<string?>? extraBlockProvider = null, bool checkExternalLocks = true, UninstallPlan? approved = null)
     {
         var fullConfig = Path.GetFullPath(configuration);
         var fullExecutable = Path.GetFullPath(executable);
@@ -207,7 +208,8 @@ internal sealed class PortableUninstallSession(
             return new(null, null, new(UninstallTargetIssueKind.Managed, "관리형 설치는 이 화면에서 제거할 수 없습니다.",
                 "선택한 등록은 관리형 배포입니다.", "제거가 필요하면 PC 관리자에게 문의하세요.", fullConfig));
 
-        var plan = new PortableUninstall(fullConfig, fullExecutable, options, windowsAccount).Read(token);
+        var legacyRecheck = approved is null ? null : new LegacyRecheck(approved.LegacyChecks);
+        var plan = new PortableUninstall(fullConfig, fullExecutable, options, windowsAccount).Read(token, legacyRecheck);
         var apps = InstalledAppInventory.Read(fullConfig, token);
 
         var blocks = plan.Blocks.ToList();

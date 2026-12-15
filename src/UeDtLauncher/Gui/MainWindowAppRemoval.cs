@@ -106,6 +106,11 @@ public sealed partial class MainWindow
         var items = plan.Targets.SelectMany(target => target.Items).ToArray();
         void Update()
         {
+            if (plan.Targets.All(target => target.Block is not null))
+            {
+                summary.Text = "비워질 용량을 확인할 수 없습니다.";
+                return;
+            }
             var includeData = option.IsChecked == true;
             var remove = items.Where(item => item.Selected(includeData)).ToArray();
             var kept = items.Where(item => !item.Selected(includeData)).ToArray();
@@ -182,7 +187,7 @@ public sealed partial class MainWindow
         {
             await Task.Run(() =>
             {
-                _ = PortableUninstallFiles.DirectoryIdentity(folder);
+                _ = PortableUninstallFiles.DirectoryIdentity(folder, appDataRoot: OperatingSystem.IsWindows() ? folder : null);
                 using var process = Process.Start(InstalledAppFolderStartInfo(folder));
             });
         }

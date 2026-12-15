@@ -171,6 +171,9 @@ internal static class WindowsPortableStorage
     internal static bool IsUninstallOwner(SecurityIdentifier? owner, SecurityIdentifier user) =>
         owner is not null && TrustedUpdater(owner, user);
 
+    internal static bool IsAppRemovalOwner(SecurityIdentifier? owner, SecurityIdentifier user) =>
+        owner is not null && (owner.Equals(user) || owner.Equals(Administrators) || owner.Equals(SystemAccount));
+
     private static void ValidateRegistrationPermissions(string path, RawSecurityDescriptor descriptor,
         SecurityIdentifier user, int mask, bool trustedOwner, bool isDirectory)
     {

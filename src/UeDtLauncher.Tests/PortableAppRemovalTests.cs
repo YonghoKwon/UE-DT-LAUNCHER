@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -11,6 +13,33 @@ namespace UeDtLauncher.Tests;
 [Collection(ProcessAndStorageCollection.Name)]
 public sealed class PortableAppRemovalTests
 {
+    [Fact]
+    public async Task CurrentUsersAppOnInheritedModifyAclCanBeRemoved()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var install = Directory.CreateDirectory(fixture.Settings().InstallDir);
+        var security = install.GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            FileSystemRights.Modify, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        install.SetAccessControl(security);
+        var payload = await fixture.AddApp();
+        var app = Path.GetDirectoryName(payload)!;
+        PortableUninstallTests.Fixture.SetCurrentOwner(app, payload);
+        var inheritedModify = false;
+        foreach (FileSystemAccessRule rule in new DirectoryInfo(app).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            inheritedModify |= rule.IsInherited && rule.IdentityReference is SecurityIdentifier sid &&
+                sid.IsWellKnown(WellKnownSidType.AuthenticatedUserSid) &&
+                (rule.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify;
+        Assert.True(inheritedModify);
+        var strict = Assert.Throws<LauncherUpdateDirectoryAccessException>(() => PortableUninstallFiles.DirectoryIdentity(app));
+        Assert.Equal("Untrusted write access.", strict.InnerException?.Message);
+        var target = Assert.Single(Reader(fixture).ReadAppRemoval("fixture", app, default).Targets);
+        Assert.True(target.Block is null, $"Removal: {target.Block}\nStrict directory probe: {strict}");
+        Assert.True(Assert.Single(target.Items, item => item.Path == payload).Selected(false));
+    }
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -90,13 +119,16 @@ public sealed class PortableAppRemovalTests
         Assert.True(InstalledAppRemovalState.Reinstalling(config));
     }
 
-    [Fact]
-    public async Task PreviousSimpleRemovalKeepsCurrentAndReinstallCollisionNamesItsFile()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreviousSimpleRemovalKeepsCurrentAndReinstallCollisionNamesItsFile(bool inheritedModify)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new PortableUninstallTests.Fixture();
         await fixture.Register();
-        var layout = await fixture.ConfigureSimpleApp("fixture-pc", "dev");
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc", "dev",
+            inheritedModify ? Path.Combine(AppRemovalAclTests.InstallParentWithInheritedModify(fixture.Path), "simple-app") : null);
         _ = fixture.InstallSimpleApp(layout, "1.0.0", "dev");
         var payload = fixture.InstallSimpleApp(layout, "1.1.0", "dev");
         var config = await JsonFiles.ReadAsync<LauncherConfig>(fixture.Configuration);
@@ -181,6 +213,12 @@ public sealed class PortableAppRemovalTests
         Assert.Equal(original, await File.ReadAllBytesAsync(payload));
         Assert.Equal("preserve in place", File.ReadAllText(user));
         Assert.Equal(selection, layout.ReadInstallation(layout.Root)?.Release);
+        if (inheritedModify)
+        {
+            var removeAll = Reader(fixture).ReadAppRemoval("fixture", selectedPath: null, default);
+            Assert.False(Reader(fixture).ApplyAppRemoval(removeAll, includeData: true).Incomplete);
+            Assert.False(Directory.Exists(layout.Root));
+        }
     }
 
     [Fact]

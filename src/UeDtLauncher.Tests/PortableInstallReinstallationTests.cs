@@ -87,6 +87,7 @@ public sealed class PortableInstallReinstallationTests
     [InlineData(null, true, true, true, "profile", true)]
     [InlineData(null, true, true, true, "streaming", true)]
     [InlineData("short-install", true, false, true, "profile", true)]
+    [InlineData("short-install-removal", true, false, true, "profile", true)]
     [InlineData("short-install-default-root", true, false, true, "profile", true)]
     [InlineData("short-install-simple", true, false, true, "profile", true)]
     [InlineData("short-install-runtime", true, false, true, "profile", true)]
@@ -98,7 +99,7 @@ public sealed class PortableInstallReinstallationTests
         bool update, bool simpleSelection, string? windowsLayout = null, bool verifyLongRelocation = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
-        var shortInstall = interruptAt is "short-install" or "short-install-default-root" or "short-install-simple" or "short-install-runtime" or
+        var shortInstall = interruptAt is "short-install" or "short-install-removal" or "short-install-default-root" or "short-install-simple" or "short-install-runtime" or
             "short-install-occupied" or "short-install-unplaced-conflict" or "short-install-replaced-conflict" or "recommendation-changed";
         var launchShortInstall = interruptAt == "short-install-runtime";
         if (shortInstall && !OperatingSystem.IsWindows()) return;
@@ -335,7 +336,7 @@ public sealed class PortableInstallReinstallationTests
                 var sentinel = Path.Combine(old, "keep.txt");
                 await File.WriteAllTextAsync(sentinel, "previous launcher and app");
                 Assert.Throws<IOException>(() => edit.PrepareShortInstall(source, verified, old));
-                var readOnly = Directory.CreateDirectory(Path.Combine(root, "denied"));
+                var readOnly = Directory.CreateDirectory(Path.Combine(root, "d"));
                 using (var identity = WindowsIdentity.GetCurrent())
                 {
                     var originalAcl = readOnly.GetAccessControl();
@@ -345,7 +346,15 @@ public sealed class PortableInstallReinstallationTests
                     try { Assert.Throws<UnauthorizedAccessException>(() => edit.PrepareShortInstall(source, verified, readOnly.FullName)); }
                     finally { readOnly.SetAccessControl(originalAcl); }
                 }
-                var proposal = edit.PrepareShortInstall(source, verified, Path.Combine(root, "v"));
+                var removalFixture = interruptAt == "short-install-removal";
+                var destination = Path.Combine(root, "v");
+                if (removalFixture)
+                {
+                    // Keep the fixture as short as the neighboring relocation case, even with CI's deep TEMP.
+                    var parent = AppRemovalAclTests.InstallParentWithInheritedModify(root, "p");
+                    destination = Assert.Single(PortableInstallLocation.ShortInstallRoots(null, [parent]));
+                }
+                var proposal = edit.PrepareShortInstall(source, verified, destination);
                 Assert.False(Directory.Exists(proposal.Destination.Root));
                 Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(proposal.Destination, _ => 0, allowNewRoot: true));
                 if (interruptAt == "recommendation-changed")
@@ -430,6 +439,34 @@ public sealed class PortableInstallReinstallationTests
                     Assert.Equal(proposal.Destination.InstallDirectory, target.InstallDir);
                     Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(Path.Combine(target.InstallDir, asset)));
                     Assert.Equal(2, Volatile.Read(ref payloadRequests));
+                    if (removalFixture)
+                    {
+                        var removalApp = target.InstallDir;
+                        var userFile = Path.Combine(removalApp, "Saved", "Logs", "game.log");
+                        var removalRoot = Directory.CreateDirectory(Path.Combine(root, "removal-launcher")).FullName;
+                        var account = new WindowsUninstallAccount(Path.Combine(root, "removal-profile"),
+                            Path.Combine(root, "removal-receipts"), "general", "", "", "");
+                        PortableUninstall Removal() => new(configPath, Path.Combine(removalRoot, "UeDtLauncher.exe"), new(true, false), account);
+                        Directory.CreateDirectory(Path.GetDirectoryName(userFile)!);
+                        await File.WriteAllTextAsync(userFile, "test execution log");
+                        var single = Removal().ReadAppRemoval("demo", removalApp, default);
+                        Assert.Null(Assert.Single(single.Targets).Block);
+                        Assert.False(Removal().ApplyAppRemoval(single, includeData: false).Incomplete);
+                        Assert.False(File.Exists(Path.Combine(removalApp, "game.exe")));
+                        Assert.Equal("test execution log", await File.ReadAllTextAsync(userFile));
+                        await AssertFixtureCliAsync(0, "run", "--no-launch", "--config", configPath);
+                        Assert.True(File.Exists(Path.Combine(removalApp, "game.exe")));
+                        Assert.Equal("test execution log", await File.ReadAllTextAsync(userFile));
+                        var checkedSingle = Removal().ReadAppRemoval("demo", removalApp, default);
+                        Assert.False(Removal().ApplyAppRemoval(checkedSingle, includeData: true).Incomplete);
+                        Assert.False(Directory.Exists(removalApp));
+                        await AssertFixtureCliAsync(0, "run", "--no-launch", "--config", configPath);
+                        Assert.True(File.Exists(Path.Combine(removalApp, "game.exe")));
+                        var all = Removal().ReadAppRemoval("demo", selectedPath: null, default);
+                        Assert.False(Removal().ApplyAppRemoval(all, includeData: true).Incomplete);
+                        Assert.False(Directory.Exists(removalApp));
+                        return;
+                    }
                     if (launchShortInstall)
                     {
                         var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);

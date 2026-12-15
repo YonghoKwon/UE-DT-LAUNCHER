@@ -360,7 +360,7 @@ public static class CatalogTrustManager
         using var lease = await AcquireAsync(config, path, TimeProvider.System, cancellationToken);
         using var deadline = new CancellationTokenSource(SecureHttpClientFactory.RequestTimeout(config));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        try { await ValidateAndRecordUnderLockAsync(config, catalog, path, linked.Token); }
+        try { await ValidateTrustAsync(config, catalog, path, linked.Token); }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
             throw new CatalogTimeoutException("Catalog 신뢰 기록을 확인하거나 저장하는 시간이 초과됐습니다.", error);
@@ -417,8 +417,9 @@ public static class CatalogTrustManager
         }
     }
 
-    internal static async Task ValidateAndRecordUnderLockAsync(LauncherConfig config, DistributionCatalog catalog, string path,
-        CancellationToken cancellationToken)
+    // Callers hold the trust lock when recording. Read-only consumers check the atomic snapshot.
+    internal static async Task ValidateTrustAsync(LauncherConfig config, DistributionCatalog catalog, string path,
+        CancellationToken cancellationToken, bool record = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (catalog.SchemaVersion != 2) throw new InvalidDataException("schemaVersion 2 client requires catalog schemaVersion 2.");
@@ -444,7 +445,7 @@ public static class CatalogTrustManager
         var catalogKey = new Uri(config.CatalogUrl!, UriKind.Absolute).GetLeftPart(UriPartial.Path);
         if (state.HighestSequenceByCatalog.TryGetValue(catalogKey, out var highest) && catalog.Sequence < highest)
             throw new InvalidDataException($"Catalog replay detected: sequence {catalog.Sequence} is older than accepted sequence {highest}.");
-        if (catalog.Sequence > highest)
+        if (record && catalog.Sequence > highest)
         {
             cancellationToken.ThrowIfCancellationRequested();
             state.HighestSequenceByCatalog[catalogKey] = catalog.Sequence;

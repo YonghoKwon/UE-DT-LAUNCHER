@@ -46,7 +46,8 @@ public static class CatalogResolver
         Action<string, string, double?>? log = null,
         CancellationToken cancellationToken = default,
         Action<CatalogReadPhase>? onPhase = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        bool recordTrust = true)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -60,13 +61,13 @@ public static class CatalogResolver
         // same trust file is still in flight. Hold the cross-process lease through verification.
         var clock = timeProvider ?? TimeProvider.System;
         var trustPath = CatalogTrustManager.TrustPath(config);
-        using var trustLease = trustPath is null ? null :
+        using var trustLease = trustPath is null || !recordTrust ? null :
             await CatalogTrustManager.AcquireAsync(config, trustPath, clock, cancellationToken);
         using var deadline = new CancellationTokenSource(CatalogTrustManager.ReadBudget(config), clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            return await ReadCatalogAsync(config, httpClient, trustPath, log, onPhase, clock, linked.Token);
+            return await ReadCatalogAsync(config, httpClient, trustPath, log, onPhase, clock, linked.Token, recordTrust);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -77,7 +78,7 @@ public static class CatalogResolver
 
     private static async Task<DistributionCatalog> ReadCatalogAsync(LauncherConfig config, HttpClient httpClient,
         string? trustPath, Action<string, string, double?>? log, Action<CatalogReadPhase>? onPhase, TimeProvider clock,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool recordTrust)
     {
         var bodyTimeout = SecureHttpClientFactory.RequestTimeout(config);
         using var response = await httpClient.GetAsync(CatalogRecommendation.RequestUrl(config), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
@@ -129,7 +130,7 @@ public static class CatalogResolver
         CatalogRecommendation.Validate(catalog.SelectionPolicy);
         onPhase?.Invoke(CatalogReadPhase.Freshness);
         if (trustPath is not null)
-            await CatalogTrustManager.ValidateAndRecordUnderLockAsync(config, catalog, trustPath, cancellationToken);
+            await CatalogTrustManager.ValidateTrustAsync(config, catalog, trustPath, cancellationToken, recordTrust);
         cancellationToken.ThrowIfCancellationRequested();
         config.CatalogAuthenticated = signatureVerified;
         config.AuthenticatedCatalog = signatureVerified ? catalog : null;
