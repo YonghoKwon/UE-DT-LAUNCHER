@@ -120,7 +120,8 @@ public static class RuntimeStore
             {
                 var legacy = File.Exists(config.AppPidPath) || File.Exists(config.InstalledManifestPath) || File.Exists(config.InstallStatePath) ||
                     (Directory.Exists(config.InstallDir) && Directory.EnumerateFileSystemEntries(config.InstallDir).Any());
-                return legacy ? Unknown("legacy-runtime") : new(RuntimeState.Quiescent, "new-install", "No prior installation runtime is recorded.");
+                return legacy && !InstalledAppRemovalState.Reinstalling(config) ? Unknown("legacy-runtime") :
+                    new(RuntimeState.Quiescent, "new-install", "No prior installation runtime is recorded.");
             }
             if (record.State == RuntimeState.Quiescent) return new(record.State, "quiescent", "프로그램이 종료되어 변경할 수 있습니다.", record.AttemptId);
             if (record.State == RuntimeState.Running && record.Host is not null && RuntimeIdentities.StillMatches(record.Host))
@@ -151,6 +152,7 @@ public static class RuntimeStore
     internal static RuntimeLaunchTicket BeginUnderServiceLock(LauncherConfig config, RuntimeIdentity requester, string hostExecutable)
     {
         using var lease = InstallationMutationLease.Acquire(config);
+        InstalledAppRemovalState.RequireFinished(config);
         if (File.Exists(UpdateTransactionManager.JournalPath(config)))
             throw new RuntimeBlockedException(new(RuntimeState.Unknown, "installation-recovery-required", "중단된 설치를 먼저 복구한 뒤 실행해 주세요."));
         if (config.SimpleLayout is { } simple && simple.ReadInstallation(simple.Root)?.Release != config.SelectedRelease)

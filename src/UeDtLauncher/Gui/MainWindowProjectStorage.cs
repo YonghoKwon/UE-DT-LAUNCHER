@@ -83,6 +83,11 @@ public sealed partial class MainWindow
         var configPath = ConfigPath;
         bool Current() => !_windowClosed && ReferenceEquals(_projectStorage, snapshot) && ReferenceEquals(_config, config) &&
             ConfigPath == configPath && _selectedProject.ProjectId == project && !ShowsProjectCards;
+        if (locations.Length != 0)
+            panel.Children.Add(EnterpriseButton("모두 삭제", "project-storage-delete-all", async (_, _) =>
+            {
+                if (Current()) await RemoveProjectAppsAsync(project, null, feedback);
+            }, tracked: false));
         foreach (var (folder, index) in locations.Select((item, index) => (item, index)))
         {
             var path = Muted(MiddleTrimInstallPath(folder.Path), LauncherVisualTokens.FontCaption);
@@ -106,10 +111,18 @@ public sealed partial class MainWindow
                 if (Current()) await CopySupportTextAsync(PresentationWindow.Clipboard, feedback, folder.Path, "경로를");
             }, tracked: false);
             copy.Margin = new Thickness(LauncherVisualTokens.SpaceSm, 0, 0, 0);
-            panel.Children.Add(Txt(folder.Previous ? "이전 버전 보관" : "설치 위치 · " + folder.Version,
+            var delete = EnterpriseButton("삭제", $"project-storage-delete-{index}", async (_, _) =>
+            {
+                if (Current()) await RemoveProjectAppsAsync(project, folder.Path, feedback);
+            }, tracked: false);
+            delete.Margin = copy.Margin;
+            var active = !folder.Previous && !folder.RemovalPending && _selectedRuntimeConfig is { } runtime &&
+                _viewModel.ProjectStatus is { IsInstalled: true } installed &&
+                installed.InstalledVersion == folder.Version && SafePath.FileSystemComparer.Equals(runtime.InstallDir, folder.Path);
+            panel.Children.Add(Txt((folder.Previous ? "이전 버전 보관" : active ? "현재 버전" : "설치 위치") + " · " + folder.Version,
                 LauncherVisualTokens.FontCaption, true));
             panel.Children.Add(path);
-            panel.Children.Add(new WrapPanel { Children = { open, copy } });
+            panel.Children.Add(new WrapPanel { Children = { open, copy, delete } });
         }
         panel.Children.Add(feedback);
         return Card(panel);
@@ -125,7 +138,7 @@ public sealed partial class MainWindow
         var locations = entries.Where(folder => folder.RecordConfirmed && folder.Status != InstalledAppStatus.FolderMissing)
             .DistinctBy(folder => folder.Path, SafePath.FileSystemComparer).ToArray();
         var measured = locations.Where(folder => folder.Bytes.HasValue).ToArray();
-        var incomplete = inventory.BlockedPaths.Count != 0 || entries.Any(folder => folder.Status != InstalledAppStatus.Confirmed &&
+        var incomplete = inventory.BlockedPaths.Count != 0 || entries.Any(folder => !folder.RemovalComplete && folder.Status != InstalledAppStatus.Confirmed &&
             (folder.Status != InstalledAppStatus.FolderMissing || folder.RecordConfirmed || folder.BlockedPaths.Count != 0));
         if (measured.Length == 0)
             return (incomplete || locations.Length != 0 ? "설치 정보 읽기 실패" : "설치 안 됨", locations, null, incomplete);

@@ -28,6 +28,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
 {
     private static StringComparer Paths => SafePath.FileSystemComparer;
     private const string Unverified = "파일 소유 또는 참조 경로를 확인할 수 없습니다.";
+    private const string ModifiedFileReason = "제품 기록과 내용이 달라 보존합니다.";
     private readonly string root = Path.GetDirectoryName(executable)!;
     private readonly Dictionary<string, UninstallEntry> entries = new(Paths);
     private readonly SortedSet<string> blocks = new(Paths);
@@ -37,6 +38,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
     private readonly Dictionary<string, (string Identity, string? MountRoot)> cleanupIdentities = new(Paths);
     private readonly UninstallRegistrations registrations = new(configuration, Path.GetDirectoryName(executable)!, windowsAccount);
     private LauncherConfig config = null!;
+    private LauncherManifest? projectRemovalManifest;
     private LegacyLinuxUpdate? legacyUpdate;
 
     internal UninstallPlan Read(CancellationToken token)
@@ -191,8 +193,10 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         ReadAppResumeCaches(inventory, resumeLocations, token);
     }
 
-    private void ReadApplication(InstalledAppFolder app, bool ownsJournal)
+    private void ReadApplication(InstalledAppFolder app, bool ownsJournal, bool projectRemoval = false)
     {
+        if (app.RemovalPending && !projectRemoval)
+            throw new Refused("3D 앱 삭제를 먼저 완료해 주세요. " + app.Path);
         var metadata = app.Metadata ?? throw new InvalidDataException();
         if (app.BlockedPaths.Any(path => Path.GetFileName(path) == "transaction.json" ||
                 ownsJournal && Paths.Equals(path, app.SwapJournal)))
@@ -212,10 +216,9 @@ internal sealed partial class PortableUninstall(string configuration, string exe
                 lockPaths.Add(app.Simple ? SingleInstanceLock.LockPathFor(app.Path) : Path.Combine(metadata, "update.lock"));
             }
         }
-        var shared = registrations.Unknown.Count != 0 || registrations.Shares(app.Path) ||
-            registrations.Shares(metadata) || registrations.Shares(Resolve(config.StateRootDir)) ||
-            registrations.Shares(Resolve(config.InstallDir));
-        if (!options.RemoveApps || shared || app.Status != InstalledAppStatus.Confirmed ||
+        var shared = AppIsShared(app);
+        if (!options.RemoveApps || shared || (!projectRemoval && app.Status != InstalledAppStatus.Confirmed) ||
+            (projectRemoval && !app.RecordConfirmed) ||
             Paths.Equals(root, app.Path) || SafePath.IsInside(app.Path, root, SafePath.FileSystemComparison) ||
             OverlapsRuntimeData(app.Path))
         {
@@ -231,6 +234,46 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             return;
         }
 
+        var manifest = ReadAppManifest(app, projectRemoval);
+        if (projectRemoval) projectRemovalManifest = manifest;
+        if (manifest is null) return;
+        foreach (var managed in manifest.Files)
+        {
+            var path = SafePath.ResolveInside(app.Path, managed.Path);
+            if ((!LogFileCleanup.HasProtectedComponent(path) || projectRemoval) && !OverlapsRuntimeData(path))
+                FileEntry(path, "3D 앱의 manifest 관리 파일", digest: managed.Sha256, cleanupRoot: app.Path,
+                    launcherFiles: false, appDataRoot: projectRemoval ? app.Path : null);
+        }
+        foreach (var path in AppRecordPaths(app))
+            FileEntry(path, AppRecordReason(app, path), order: 40, cleanupRoot: Path.GetDirectoryName(path), launcherFiles: false);
+        if (!projectRemoval) RecordUnmanagedAppFiles(app.Path);
+    }
+
+    private bool AppIsShared(InstalledAppFolder app) => registrations.Unknown.Count != 0 || registrations.Shares(app.Path) ||
+        registrations.Shares(app.Metadata!) || registrations.Shares(Resolve(config.StateRootDir)) ||
+        registrations.Shares(Resolve(config.InstallDir));
+
+    private static string AppRecordReason(InstalledAppFolder app, string path) => Paths.Equals(path, app.SwapJournal)
+        ? "완료된 설치 교체 기록"
+        : Paths.Equals(Path.GetDirectoryName(path), app.Metadata) && Path.GetFileName(path) is
+            "installed-manifest.json" or "install-state.json" or "identity.json"
+            ? "선택한 3D 앱의 설치 기록" : "선택한 3D 앱의 설치·실행 기록";
+
+    private static IEnumerable<string> AppRecordPaths(InstalledAppFolder app)
+    {
+        var metadata = app.Metadata!;
+        foreach (var name in new[] { "installed-manifest.json", "install-state.json", "identity.json" })
+            yield return Path.Combine(metadata, name);
+        if (app.Previous) yield break;
+        var stateDirectory = app.SwapJournal is null ? metadata : Path.GetDirectoryName(app.SwapJournal)!;
+        foreach (var name in new[] { "transaction.json", "runtime-state.json", "app.pid" })
+            yield return Path.Combine(stateDirectory, name);
+        if (app.SwapJournal is { } swap) yield return swap;
+    }
+
+    private LauncherManifest? ReadAppManifest(InstalledAppFolder app, bool projectRemoval)
+    {
+        var metadata = app.Metadata!;
         var manifestPath = Path.Combine(metadata, "installed-manifest.json");
         var statePath = Path.Combine(metadata, "install-state.json");
         UninstallFile manifestEvidence;
@@ -244,12 +287,14 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         {
             Keep(app.Path, "설치 목록 또는 상태 파일의 소유자나 권한을 확인할 수 없어 앱을 남깁니다. " + metadata, app.Bytes);
             Keep(metadata, "3D 앱 설치·실행 기록");
-            return;
+            return null;
         }
         using var stateInput = UninstallRegistrations.Open(statePath);
         var state = JsonSerializer.Deserialize<InstallState>(stateInput, JsonFiles.Options);
         if (state?.ManifestSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit))
             throw new InvalidDataException("설치 기록의 파일 목록이 일치하지 않습니다.");
+        if (projectRemoval && !string.Equals(hash, manifestEvidence.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new Refused("설치 목록의 SHA-256이 설치 기록과 일치하지 않습니다.");
         if (app.Simple)
         {
             using var markerInput = UninstallRegistrations.Open(Path.Combine(metadata, "identity.json"));
@@ -265,31 +310,15 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         {
             Keep(app.Path, "설치 목록의 프로젝트가 일치하지 않아 앱과 기록을 남깁니다.", app.Bytes);
             Keep(metadata, "3D 앱 설치·실행 기록");
-            return;
+            return null;
         }
         if (manifest.Version != state.Version || manifest.Channel != state.Channel || manifest.Platform != state.Platform)
             throw new InvalidDataException("설치 버전과 관리 파일 목록이 일치하지 않습니다.");
-        foreach (var managed in manifest.Files)
-        {
-            var path = SafePath.ResolveInside(app.Path, managed.Path);
-            if (!LogFileCleanup.HasProtectedComponent(path) && !OverlapsRuntimeData(path))
-                FileEntry(path, "3D 앱의 manifest 관리 파일", digest: managed.Sha256, cleanupRoot: app.Path, launcherFiles: false);
-        }
-        foreach (var path in new[] { manifestPath, statePath, Path.Combine(metadata, "identity.json") })
-            FileEntry(path, "선택한 3D 앱의 설치 기록", order: 40, cleanupRoot: metadata, launcherFiles: false);
-        if (!app.Previous)
-        {
-            var stateDirectory = app.SwapJournal is null ? metadata : Path.GetDirectoryName(app.SwapJournal)!;
-            foreach (var name in new[] { "transaction.json", "runtime-state.json", "app.pid" })
-                FileEntry(Path.Combine(stateDirectory, name), "선택한 3D 앱의 설치·실행 기록", order: 40,
-                    cleanupRoot: stateDirectory, launcherFiles: false);
-            if (app.SwapJournal is { } swap)
-                FileEntry(swap, "완료된 설치 교체 기록", order: 40, cleanupRoot: stateDirectory, launcherFiles: false);
-        }
-        RecordUnmanagedAppFiles(app.Path);
+        return manifest;
     }
 
-    private static bool RequireAppStopped(InstalledAppFolder app, string metadata, string stateDirectory)
+    private static bool RequireAppStopped(InstalledAppFolder app, string metadata, string stateDirectory,
+        bool recordsRetiring = false)
     {
         var manifest = Path.Combine(metadata, "installed-manifest.json");
         var userFilesOnly = PortableUninstallFiles.Attributes(manifest) is null;
@@ -299,10 +328,10 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             if (!app.Previous)
                 residualRecords = [.. residualRecords, Path.Combine(stateDirectory, "transaction.json"),
                     Path.Combine(stateDirectory, "runtime-state.json"), Path.Combine(stateDirectory, "app.pid"), app.SwapJournal];
-            if (residualRecords.OfType<string>().Any(path => PortableUninstallFiles.Attributes(path).HasValue))
+            if (!recordsRetiring && residualRecords.OfType<string>().Any(path => PortableUninstallFiles.Attributes(path).HasValue))
                 throw new Refused("앱 설치 기록이 일부만 남아 있거나 작업이 끝나지 않았습니다. " + app.Path);
         }
-        else if (!app.Previous && PortableUninstallFiles.Attributes(Path.Combine(metadata, "install-state.json")) is null)
+        else if (!recordsRetiring && !app.Previous && PortableUninstallFiles.Attributes(Path.Combine(metadata, "install-state.json")) is null)
             throw new Refused("앱 설치 기록이 일부만 남아 있습니다. " + app.Path);
         if (!app.Previous)
         {
@@ -382,7 +411,8 @@ internal sealed partial class PortableUninstall(string configuration, string exe
     private string Resolve(string path) => LauncherPaths.ResolveConfigRelative(configuration, path);
 
     private void FileEntry(string path, string reason, int order = 0, string? digest = null, string? cleanupRoot = null,
-        bool verifiedSlot = false, bool currentOwnerOnly = false, bool launcherFiles = true, bool legacyUpdateFile = false)
+        bool verifiedSlot = false, bool currentOwnerOnly = false, bool launcherFiles = true, bool legacyUpdateFile = false,
+        string? appDataRoot = null)
     {
         try
         {
@@ -395,10 +425,10 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             var mountRoot = MountRootFor(path, cleanupRoot);
             var file = OperatingSystem.IsLinux() && legacyUpdateFile && legacyUpdate is not null
                 ? LogFileCleanup.ReadLegacyUninstallFile(path, verifiedSlot, mountRoot!, legacyUpdate.Directories)
-                : LogFileCleanup.ReadUninstallFile(path, verifiedSlot, mountRoot, currentOwnerOnly);
+                : LogFileCleanup.ReadUninstallFile(path, verifiedSlot, mountRoot, currentOwnerOnly, appDataRoot);
             if (digest is not null && !string.Equals(digest, file.Sha256, StringComparison.OrdinalIgnoreCase))
             {
-                Keep(path, "제품 기록과 내용이 달라 보존합니다.", file.Bytes, needsLauncherFileReview: launcherFiles);
+                Keep(path, ModifiedFileReason, file.Bytes, needsLauncherFileReview: launcherFiles);
                 return;
             }
             if (OperatingSystem.IsLinux() && legacyUpdateFile) legacyUpdate?.RecordFile(path, file);

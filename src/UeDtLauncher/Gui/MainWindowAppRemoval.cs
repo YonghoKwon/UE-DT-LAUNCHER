@@ -1,0 +1,179 @@
+using System.Diagnostics;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+
+namespace UeDtLauncher.Gui;
+
+public sealed partial class MainWindow
+{
+    private bool _removingProjectApps;
+
+    private async Task RemoveProjectAppsAsync(string project, string? selectedPath, TextBlock feedback)
+    {
+        if (_running || _removingProjectApps || _trayExitPending)
+        {
+            feedback.Text = "진행 중인 작업이 끝난 뒤 다시 시도하세요.";
+            return;
+        }
+        if (!OperatingSystem.IsWindows() || _config.IsManagedDeployment)
+        {
+            feedback.Text = "관리형 설치입니다. 관리자에게 문의하세요.";
+            return;
+        }
+        var owner = PresentationWindow;
+        var path = ConfigPath;
+        var name = _selectedProject.DisplayName;
+        var executable = Environment.ProcessPath is { } process ? LauncherSlotPaths.BootstrapExecutable(process) :
+            Path.Combine(LauncherUpdateStartup.BaseDirectory, "UeDtLauncher.exe");
+        PortableUninstall Removal() => new(path, executable, new(RemoveApps: true, RemoveSupportLogs: false));
+        _removingProjectApps = true;
+        try
+        {
+            feedback.Text = "삭제할 파일과 용량을 확인하고 있습니다.";
+            var plan = await Task.Run(() => Removal().ReadAppRemoval(project, selectedPath, CancellationToken.None));
+            if (_windowClosed || !owner.IsVisible || _running || _trayExitPending || ConfigPath != path || _selectedProject.ProjectId != project) return;
+            feedback.Text = "";
+            var (confirmation, choice) = CreateAppRemovalConfirmation(owner, name, plan);
+            await confirmation.ShowDialog(owner);
+            if (choice() is not { } includeData || _running || _windowClosed || _trayExitPending || ConfigPath != path ||
+                _selectedProject.ProjectId != project) return;
+
+            _running = true;
+            SetBusy(true);
+            PortableUninstall.AppRemovalResult result;
+            var progress = AccessibleDialog(owner, "3D 앱 삭제 중", AppRemovalText("확인한 파일을 삭제하고 있습니다."),
+                SecondaryButton("닫기", (_, _) => { }, 40));
+            var canClose = false;
+            progress.Closing += (_, args) => args.Cancel = !canClose;
+            var shown = progress.ShowDialog(owner);
+            try { result = await Task.Run(() => Removal().ApplyAppRemoval(plan, includeData)); }
+            finally
+            {
+                canClose = true;
+                progress.Close();
+                FinishUiOperation();
+                RefreshProjectStorage();
+            }
+            await shown;
+            await RefreshInstallStatusAsync(suppressDialog: true);
+            if (!_windowClosed && owner.IsVisible) await CreateAppRemovalResult(owner, result).ShowDialog(owner);
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        {
+            var message = error is PortableUninstall.Refused refused ? refused.Message :
+                "파일과 설치 위치를 확인할 수 없습니다. 설치 정보를 다시 확인하세요.";
+            feedback.Text = message;
+            if (!_windowClosed && owner.IsVisible)
+            {
+                Window? dialog = null;
+                dialog = AccessibleDialog(owner, "3D 앱 삭제 확인", AppRemovalText(message),
+                    SecondaryButton("닫기", (_, _) => dialog!.Close(), 40));
+                await dialog.ShowDialog(owner);
+            }
+        }
+        finally { _removingProjectApps = false; }
+    }
+
+    internal (Window Dialog, Func<bool?> Choice) CreateAppRemovalConfirmation(Window owner, string projectName,
+        PortableUninstall.AppRemovalPlan plan)
+    {
+        var title = plan.SelectedPath is null ? "3D 앱 모두 삭제" : "3D 앱 삭제";
+        var summary = Identify(AppRemovalText(""), "app-removal-size", "삭제할 용량과 남는 파일");
+        var optionLabel = "앱이 만든 설정·로그·저장 파일도 삭제";
+        var option = Identify(new CheckBox { Content = AppRemovalText(optionLabel), IsChecked = false },
+            "app-removal-data", optionLabel);
+        var body = SettingsPanel(AppRemovalText(projectName), summary, option,
+            AppRemovalText("되돌릴 수 없습니다. 다시 쓰려면 내려받아야 합니다."));
+        foreach (var target in plan.Targets)
+        {
+            var app = target.App;
+            body.Children.Add(DialogCard(SettingsPanel(
+                AppRemovalText($"{app.Environment}/{app.Channel} · {app.Version ?? "버전 확인 불가"}" +
+                    (app.Previous ? " · 이전 버전 보관" : "")), AppRemovalText(app.Path),
+                AppRemovalText(target.Block ?? (app.Previous ? "삭제하면 이 버전으로 바로 되돌릴 수 없습니다." : "")))));
+        }
+        var items = plan.Targets.SelectMany(target => target.Items).ToArray();
+        void Update()
+        {
+            var includeData = option.IsChecked == true;
+            var remove = items.Where(item => item.Selected(includeData)).ToArray();
+            var kept = items.Where(item => !item.Selected(includeData)).ToArray();
+            var changed = kept.Count(item => item.Changed);
+            var appFiles = kept.Count(item => item.Optional && !item.Changed && item.File is not null);
+            summary.Text = $"비워질 용량 {DiskSpace.FormatBytes(remove.Sum(item => item.Bytes ?? 0))} · " +
+                $"남는 항목 {kept.Length}개 / {DiskSpace.FormatBytes(kept.Sum(item => item.Bytes ?? 0))}\n" +
+                $"앱이 만든 파일 {appFiles}개 · 내용이 바뀐 설치 파일 {changed}개" +
+                (changed > 0 ? "\n내용이 바뀐 파일은 다시 설치할 때 경로가 겹칠 수 있습니다." : "") +
+                (remove.Concat(kept).Any(item => item.Bytes is null) ? "\n크기를 확인하지 못한 항목이 있습니다." : "");
+        }
+        option.IsCheckedChanged += (_, _) => Update();
+        Update();
+        Window? dialog = null;
+        bool? chosen = null;
+        var cancel = Identify(SecondaryButton("취소", (_, _) => dialog!.Close(), 40), "app-removal-cancel", "취소");
+        var approve = Identify(PrimaryButton(title == "3D 앱 삭제" ? "삭제" : "모두 삭제", (_, _) =>
+        {
+            chosen = option.IsChecked == true;
+            dialog!.Close();
+        }, 40), "app-removal-confirm", title);
+        approve.IsEnabled = plan.Targets.Any(target => target.Block is null);
+        option.IsEnabled = approve.IsEnabled;
+        dialog = AccessibleDialog(owner, title, body, cancel, approve);
+        return (dialog, () => chosen);
+    }
+
+    internal Window CreateAppRemovalResult(Window owner, PortableUninstall.AppRemovalResult result)
+    {
+        var changed = result.Remaining.Count(item => item.Changed);
+        var appFiles = result.Remaining.Count(item => item.Optional && !item.Changed && item.File is not null);
+        var title = result.Incomplete ? "3D 앱 삭제 · 일부 남음" : "3D 앱 삭제 완료";
+        var body = SettingsPanel(AppRemovalText($"지운 용량 {DiskSpace.FormatBytes(result.RemovedBytes)}"),
+            AppRemovalText($"남은 항목 {result.Remaining.Length}개 · 앱이 만든 파일 {appFiles}개 · 내용이 바뀐 설치 파일 {changed}개"));
+        if (changed > 0) body.Children.Add(AppRemovalText("내용이 바뀐 파일은 다시 설치할 때 경로가 겹칠 수 있습니다."));
+        if (result.Incomplete) body.Children.Add(AppRemovalText("파일을 쓰는 프로그램을 닫고 같은 삭제 버튼을 눌러 이어서 진행하세요."));
+        var feedback = AppRemovalText("");
+        foreach (var folder in result.Folders)
+            body.Children.Add(SettingsPanel(AppRemovalText(folder), AppRemovalOpenButton(folder, feedback)));
+        foreach (var item in result.Remaining.Take(30))
+            body.Children.Add(AppRemovalText($"{item.Reason}\n{item.Path}"));
+        if (result.Remaining.Length > 30) body.Children.Add(AppRemovalText($"외 {result.Remaining.Length - 30}개"));
+        Window? dialog = null;
+        dialog = AccessibleDialog(owner, title, body, feedback, SecondaryButton("닫기", (_, _) => dialog!.Close(), 40));
+        return dialog;
+    }
+
+    private async Task ShowRetainedAppFilesConflictAsync(RetainedAppFilesConflict conflict)
+    {
+        var feedback = AppRemovalText("");
+        var body = SettingsPanel(AppRemovalText(conflict.Message), AppRemovalOpenButton(conflict.Folder, feedback));
+        foreach (var path in conflict.Paths) body.Children.Add(AppRemovalText(path));
+        if (conflict.Count > conflict.Paths.Count)
+            body.Children.Add(AppRemovalText($"외 {conflict.Count - conflict.Paths.Count}개"));
+        Window? dialog = null;
+        dialog = AccessibleDialog(PresentationWindow, "남긴 파일과 새 설치 경로가 겹칩니다", body, feedback,
+            SecondaryButton("닫기", (_, _) => dialog!.Close(), 40));
+        await dialog.ShowDialog(PresentationWindow);
+    }
+
+    private TextBlock AppRemovalText(string value)
+    {
+        var text = Txt(value, LauncherVisualTokens.FontBody, false);
+        text.TextWrapping = TextWrapping.Wrap;
+        return text;
+    }
+
+    private Button AppRemovalOpenButton(string folder, TextBlock feedback) => SecondaryButton("폴더 열기", async (_, _) =>
+    {
+        try
+        {
+            await Task.Run(() =>
+            {
+                _ = PortableUninstallFiles.DirectoryIdentity(folder);
+                using var process = Process.Start(InstalledAppFolderStartInfo(folder));
+            });
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        { feedback.Text = "폴더를 열 수 없습니다. 위 경로를 확인하세요."; }
+    }, 40);
+}

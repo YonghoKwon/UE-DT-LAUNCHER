@@ -309,6 +309,13 @@ public sealed partial class MainWindow : Window
             else FinishHistoryForObservation(history, result.Runtime, launch ? "실행" : null);
             if (ready) Build();
         }
+        catch (RetainedAppFilesConflict conflict)
+        {
+            RecordTrayWorkResult(TrayWorkResult.Failed);
+            history?.Finish(LauncherHistoryResult.Failed);
+            _presentation.Complete(conflict.Message, showCompletion: false);
+            await ShowRetainedAppFilesConflictAsync(conflict);
+        }
         catch (LauncherUiCancelledException cancelled) { RecordTrayWorkResult(TrayWorkResult.Cancelled); history?.Finish(LauncherHistoryResult.Cancelled); RecordCancelledOperation(cancelled.Operation,cancelled.RetainedPartialDownload,recommendation); }
         catch (OperationCanceledException error)
         {

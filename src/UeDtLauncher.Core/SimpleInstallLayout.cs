@@ -158,6 +158,8 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
     {
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(folder)!, folder);
         var metadata = Path.Combine(folder, Metadata);
+        if (InstalledAppRemovalState.Read(InstalledAppRemovalState.Marker(folder, metadata, JournalPath,
+            !SafePath.FileSystemComparer.Equals(folder, Root)), folder) is { Complete: false }) return null;
         if (!Directory.Exists(metadata) && !File.Exists(metadata)) return null;
         var marker = SafePath.ResolveInsideChecked(folder, $"{Metadata}/identity.json");
         if (!File.Exists(marker) || new FileInfo(marker).Length > 8192)

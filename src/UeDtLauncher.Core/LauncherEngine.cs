@@ -90,6 +90,7 @@ public sealed partial class LauncherEngine : IDisposable
         var instanceLock = InstallationMutationLease.Acquire(_config);
         try
         {
+            InstalledAppRemovalState.RequireFinished(_config);
             var saved = _ownedSimpleWork is null ? PortableInstallLocations.NewInstallOverride(_config) : null;
             if (_config.ExpectedNewInstallDirectory is { } intended &&
                 !SafePath.FileSystemComparer.Equals(intended, saved?.InstallDirectory))
@@ -134,6 +135,7 @@ public sealed partial class LauncherEngine : IDisposable
             if (saved is not null && !manifestDocument.SignatureVerified)
                 throw new InvalidDataException("저장한 새 설치 위치에는 서명 검증이 완료된 배포만 설치할 수 있습니다.");
             var remoteManifest = manifestDocument.Manifest;
+            await InstalledAppRemovalState.CheckReinstallFilesAsync(_config, remoteManifest, cancellationToken);
             if (_ownedSimpleWork is null) InstallPathLength.CheckBeforeDownload(_config, manifestDocument);
             if (!_config.IsManagedDeployment && _ownedSimpleWork is null)
                 InstallPathLength.CheckWindowsFiles(_config.InstallDir, remoteManifest.Files.Select(file => file.Path));
@@ -236,6 +238,7 @@ public sealed partial class LauncherEngine : IDisposable
             throw;
         }
         using var lease = InstallationMutationLease.Acquire(_config);
+        InstalledAppRemovalState.RequireFinished(_config);
         var sourceMatch = _config.SimpleSourceMatch;
         if (sourceMatch is (SimpleInstallSourceMatch.Exact or SimpleInstallSourceMatch.SameTrack) &&
             File.Exists(layout.JournalPath))
@@ -255,6 +258,8 @@ public sealed partial class LauncherEngine : IDisposable
         var manifest = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: token);
         if (!manifest.SignatureVerified) throw new InvalidDataException("단순 폴더의 배포 서명을 확인할 수 없습니다.");
         SimpleInstallLayout.RejectMetadataPaths(manifest.Manifest);
+        var reinstall = live is null && InstalledAppRemovalState.Reinstalling(_config);
+        if (reinstall) await InstalledAppRemovalState.CheckReinstallFilesAsync(_config, manifest.Manifest, token);
         ManifestSha256 = ResumeCache.Digest(manifest.Json);
         if (_config.ExpectedResumeManifestSha256 is { } resumed && resumed != ManifestSha256)
             throw new InvalidDataException("서명 배포가 바뀌었습니다. 새 작업을 시작해 주세요.");
@@ -272,7 +277,7 @@ public sealed partial class LauncherEngine : IDisposable
         }
 
         SimpleFolderSwap.ValidatePaths(layout.Root);
-        var approved = await layout.ReviewFilesAsync(_config, live, token);
+        var approved = reinstall ? null : await layout.ReviewFilesAsync(_config, live, token);
         var attempt = Guid.NewGuid().ToString("N");
         var stagedConfig = layout.CreateDetachedStage(_config, attempt);
         PortableInstallTopology.CheckBound(_config, layout, stagedConfig.InstallDir);
@@ -307,7 +312,7 @@ public sealed partial class LauncherEngine : IDisposable
             if (!authorized.SignatureVerified || ResumeCache.Digest(authorized.Json) != ManifestSha256)
                 throw new InvalidDataException("전환 전에 서명 배포나 권한이 바뀌었습니다.");
             lease.Validate(_config);
-            if (layout.ReadInstallation(layout.Root) != live ||
+            if (layout.ReadInstallation(layout.Root) != live || approved is not null &&
                 layout.Inventory(layout.Root, live, _config.Security.MaxManifestFiles).Fingerprint != approved.Fingerprint)
                 throw new IOException("파일 목록이 바뀌었습니다. 설치 폴더를 다시 확인해 주세요.");
             var stagedInstallation = layout.ReadInstallation(stagedConfig.InstallDir);
@@ -316,7 +321,11 @@ public sealed partial class LauncherEngine : IDisposable
             token.ThrowIfCancellationRequested();
             Log("Apply", "검증한 파일을 적용하고 이전 설치를 보관합니다.", 80);
             var applying = Stopwatch.GetTimestamp();
-            try { SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, token, message => Log("Recovery", message), _config); }
+            try
+            {
+                if (reinstall) await PublishSimpleReinstallAsync(layout, stagedConfig.InstallDir, manifest.Manifest, token);
+                else SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, token, message => Log("Recovery", message), _config);
+            }
             finally { _performance.AddApply(applying); }
             InstallationCommitted = true;
             if (staged._resume is { } cache && !cache.ClearCompleted(_config.StateRootDir, manifest.Manifest.Files))
@@ -336,6 +345,30 @@ public sealed partial class LauncherEngine : IDisposable
                 Log("Recovery", $"별도 준비 기록을 보존했습니다. {work}");
             ReportPerformance();
         }
+    }
+
+    private async Task PublishSimpleReinstallAsync(SimpleInstallLayout layout, string stage, LauncherManifest manifest, CancellationToken token)
+    {
+        await InstalledAppRemovalState.CheckReinstallFilesAsync(_config, manifest, token);
+        CreateInstallationDirectory(layout.Root);
+        foreach (var file in manifest.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            var destination = SafePath.ResolveInsideChecked(layout.Root, file.Path);
+            if (File.Exists(destination))
+            {
+                if (new FileInfo(destination).Length != file.Size || !await Hashing.Sha256MatchesAsync(destination, file.Sha256, token))
+                    throw new RetainedAppFilesConflict(layout.Root, [destination], 1);
+                continue;
+            }
+            CreateInstallationDirectory(Path.GetDirectoryName(destination)!);
+            File.Move(SafePath.ResolveInsideChecked(stage, file.Path), destination);
+        }
+        if (!await VerifySimplePayloadAsync(layout.Root, manifest, token))
+            throw new IOException("다시 설치할 파일이 바뀌었습니다. 설치 폴더를 확인해 주세요.");
+        token.ThrowIfCancellationRequested();
+        Directory.Move(SafePath.ResolveInsideChecked(stage, SimpleInstallLayout.Metadata),
+            SafePath.ResolveInsideChecked(layout.Root, SimpleInstallLayout.Metadata));
     }
 
     private void MaterializeSimpleStage(PreparedLauncherUpdate prepared, Dictionary<string, string> ownedFiles, CancellationToken token)
@@ -379,6 +412,7 @@ public sealed partial class LauncherEngine : IDisposable
     {
         prepared.ThrowIfDisposed();
         prepared.Lease.Validate(_config);
+        await InstalledAppRemovalState.CheckReinstallFilesAsync(_config, prepared.RemoteManifest, cancellationToken);
         if (_ownedSimpleWork is null && PortableInstallLocations.NewInstallOverride(_config) is { } saved)
         {
             SavedNewInstall.CheckPath(_config, saved);
@@ -397,6 +431,8 @@ public sealed partial class LauncherEngine : IDisposable
                     prepared.PackageHashes,
                     prepared.Packages.SkippedOptionalPackages,
                     cancellationToken);
+                if (!File.Exists(_config.InstalledManifestPath))
+                    await JsonFiles.WritePrivateAsync(_config.InstalledManifestPath, prepared.RemoteManifest, cancellationToken);
             }
             InstallationCommitted=true;
             return null;
@@ -582,6 +618,7 @@ public sealed partial class LauncherEngine : IDisposable
     private async Task<UpdatePlan> BuildPlanAsync(LauncherManifest remote, LauncherManifest? local, CancellationToken cancellationToken)
     {
         var plan = new UpdatePlan();
+        var reinstalling = InstalledAppRemovalState.Reinstalling(_config);
         var localByPath = local?.Files.ToDictionary(file => file.Path, SafePath.FileSystemComparer)
                           ?? new Dictionary<string, ManifestFile>(SafePath.FileSystemComparer);
 
@@ -591,7 +628,7 @@ public sealed partial class LauncherEngine : IDisposable
             var remoteFile = remote.Files[index];
             token.ThrowIfCancellationRequested();
             var installedPath = SafePath.ResolveInsideChecked(_config.InstallDir, remoteFile.Path);
-            var shouldDownload = _config.RepairMode || !File.Exists(installedPath);
+            var shouldDownload = _config.RepairMode && !reinstalling || !File.Exists(installedPath);
 
             if (!shouldDownload && localByPath.TryGetValue(remoteFile.Path, out var localFile))
             {
@@ -1043,7 +1080,7 @@ public sealed partial class LauncherEngine : IDisposable
     {
         var backupRoot = BackupManager.CreateBackupRoot(_config.BackupDir);
         var protectedFirstInstall = localManifest is null && _ownedSimpleWork is null &&
-            PortableInstallLocations.NewInstallOverride(_config) is not null;
+            (PortableInstallLocations.NewInstallOverride(_config) is not null || InstalledAppRemovalState.Reinstalling(_config));
         var addedPaths = plan.DownloadOrRepair
             .Where(file => protectedFirstInstall || !File.Exists(SafePath.ResolveInsideChecked(_config.InstallDir, file.Path)))
             .Select(file => file.Path)

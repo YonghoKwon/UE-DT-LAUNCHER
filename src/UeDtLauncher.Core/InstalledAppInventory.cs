@@ -14,6 +14,8 @@ public sealed record InstalledAppFolder(string Project, string? Environment, str
     [JsonIgnore] internal string? Metadata { get; init; }
     [JsonIgnore] internal string? SwapJournal { get; init; }
     [JsonIgnore] internal bool Simple { get; init; }
+    [JsonIgnore] internal bool RemovalPending { get; init; }
+    [JsonIgnore] internal bool RemovalComplete { get; init; }
 }
 
 public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Folders, IReadOnlyList<string> BlockedPaths,
@@ -316,8 +318,12 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var statePath = Path.Combine(metadata, "install-state.json");
             var recordPath = statePath;
             var recordUnreadable = false;
+            InstalledAppRemovalState.Record? removal = null;
             try
             {
+                recordPath = InstalledAppRemovalState.Marker(candidate.Path, metadata, candidate.SwapJournal, candidate.Previous);
+                removal = InstalledAppRemovalState.Read(recordPath, candidate.Path);
+                if (removal is { Complete: false }) release = removal.Release;
                 if (candidate.SwapJournal is { } swap)
                 {
                     recordPath = swap;
@@ -328,7 +334,8 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                     }
                 }
                 recordPath = statePath;
-                var state = ReadFile<InstallState>(statePath, 64 * 1024, metadataRoot);
+                var state = removal is { Records: not null, Complete: false } ? null :
+                    ReadFile<InstallState>(statePath, 64 * 1024, metadataRoot);
                 if (candidate.Previous && state is null)
                 {
                     recordPath = candidate.Path;
@@ -429,7 +436,9 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 AllowedRoot = candidate.AllowedRoot,
                 Metadata = metadata,
                 SwapJournal = candidate.SwapJournal,
-                Simple = candidate.Simple
+                Simple = candidate.Simple,
+                RemovalPending = removal is { Complete: false },
+                RemovalComplete = removal is { Complete: true } && release is null
             };
         }
 
