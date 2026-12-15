@@ -403,7 +403,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return false; }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is HttpRequestException or
-            CryptographicException or FormatException) { return false; }
+            CryptographicException or FormatException or TimeoutException) { return false; }
     }
 
     private LauncherManifest? CheckAppManifest(InstalledAppFolder app, LauncherManifest manifest, InstallState state)
