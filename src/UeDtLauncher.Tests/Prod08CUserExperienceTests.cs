@@ -558,7 +558,7 @@ public sealed class Prod08CUserExperienceTests
             ProjectId = "demo",
             InstallDir = Path.Combine(Root, "app"),
             LogDir = logPath ?? LogPath,
-            Projects = [new() { ProjectId = "demo", DisplayName = "제철소 DT" }]
+            Projects = [new() { ProjectId = "demo", DisplayName = "데모존 DT" }]
         });
 
         public MainWindow Start()
@@ -587,13 +587,13 @@ public sealed class Prod08CUserExperienceTests
                     ManifestUrl = "https://user:fixture-secret@portable.example:8443/manifest?token=fixture-secret",
                     InstallDir = Path.Combine(Root, "app"),
                     LogDir = LogPath,
-                    Projects = [new() { ProjectId = "demo", DisplayName = "제철소 DT" }]
+                    Projects = [new() { ProjectId = "demo", DisplayName = "데모존 DT" }]
                 }
             };
             if (catalog)
                 model.Catalog = new CatalogSnapshot
                 {
-                    Projects = [new() { ProjectId = "demo", DisplayName = "제철소 DT" }],
+                    Projects = [new() { ProjectId = "demo", DisplayName = "데모존 DT" }],
                     Releases =
                     [
                         Release("2.0.0", "# 지금\n- 변경", latest: true),
