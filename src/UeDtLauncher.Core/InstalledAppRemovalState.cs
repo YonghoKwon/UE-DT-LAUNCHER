@@ -19,7 +19,10 @@ internal static class InstalledAppRemovalState
 
     internal static Record? Read(string marker, string app)
     {
-        if (!OperatingSystem.IsWindows() || PortableUninstallFiles.Attributes(marker) is null) return null;
+        if (!OperatingSystem.IsWindows()) return null;
+        try { _ = File.GetAttributes(marker); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        if (PortableUninstallFiles.Attributes(marker) is null) return null;
         using var input = File.OpenRead(marker);
         if (input.Length > 128 * 1024) throw new InvalidDataException("삭제 기록이 너무 큽니다.");
         var record = JsonSerializer.Deserialize<Record>(input, JsonFiles.Options);

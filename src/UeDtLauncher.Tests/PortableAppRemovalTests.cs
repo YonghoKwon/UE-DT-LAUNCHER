@@ -1,4 +1,9 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -91,16 +96,16 @@ public sealed class PortableAppRemovalTests
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new PortableUninstallTests.Fixture();
         await fixture.Register();
-        var layout = await fixture.ConfigureSimpleApp("fixture-pc");
-        _ = fixture.InstallSimpleApp(layout, "1.0.0");
-        var payload = fixture.InstallSimpleApp(layout, "1.1.0");
-        var config = fixture.Settings();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc", "dev");
+        _ = fixture.InstallSimpleApp(layout, "1.0.0", "dev");
+        var payload = fixture.InstallSimpleApp(layout, "1.1.0", "dev");
+        var config = await JsonFiles.ReadAsync<LauncherConfig>(fixture.Configuration);
         config.SimpleLayout = layout;
         config.InstallDir = layout.Root;
         config.InstallStatePath = SimpleInstallLayout.StatePath(layout.Root);
         config.InstalledManifestPath = SimpleInstallLayout.ManifestPath(layout.Root);
         var manifest = await JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath);
-        var selection = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", "1.1.0");
+        var selection = new ReleaseSelection("fixture", "dev", "stable", "windows-x64", "1.1.0");
         config.SelectedRelease = selection;
 
         var previous = Reader(fixture).ReadAppRemoval("fixture", layout.Previous, default);
@@ -119,10 +124,53 @@ public sealed class PortableAppRemovalTests
         var conflict = await Assert.ThrowsAsync<RetainedAppFilesConflict>(() =>
             InstalledAppRemovalState.CheckReinstallFilesAsync(config, manifest, default));
         Assert.Equal(payload, Assert.Single(conflict.Paths));
+
+        // Exercise the real launcher engine with a signed response and count payload requests.
+        config = await JsonFiles.ReadAsync<LauncherConfig>(fixture.Configuration);
+        LauncherPaths.ResolveInPlace(config, fixture.Configuration);
+        VersionedReleasePaths.Bind(config, selection);
+        config.CatalogAuthenticated = true;
+        config.LaunchAfterUpdate = false;
+        config.Security.RequireHttps = false;
+        config.Security.CredentialName = null;
+        config.ManifestPublicKeyPath = Path.Combine(fixture.Path, "verify.pem");
+        config.RequireSignedManifests = true;
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        await using var server = builder.Build();
+        server.Urls.Add("http://127.0.0.1:0");
+        var signed = "";
+        var signature = "";
+        var downloads = 0;
+        server.MapGet("/manifest", () => signed);
+        server.MapGet("/signature", () => signature);
+        server.MapGet("/isolated-app-fixture.exe", () =>
+        {
+            Interlocked.Increment(ref downloads);
+            return Results.Bytes(original);
+        });
+        await server.StartAsync();
+        manifest.BaseUrl = server.Urls.Single() + "/";
+        config.ManifestUrl = manifest.BaseUrl + "manifest";
+        config.ManifestSignatureUrl = manifest.BaseUrl + "signature";
+        signed = JsonSerializer.Serialize(manifest, JsonFiles.Options);
+        using var signing = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        File.WriteAllText(config.ManifestPublicKeyPath, signing.ExportSubjectPublicKeyInfoPem());
+        signature = ManifestSignatureVerifier.Sign(signed, signing.ExportPkcs8PrivateKeyPem());
+        using var engine = new LauncherEngine(config, echoToConsole: false);
+        var beforeDownload = await Assert.ThrowsAsync<RetainedAppFilesConflict>(() => engine.RunAsync());
+        Assert.Equal(payload, Assert.Single(beforeDownload.Paths));
+        Assert.Equal(0, Volatile.Read(ref downloads));
         await File.WriteAllBytesAsync(payload, original);
         await InstalledAppRemovalState.CheckReinstallFilesAsync(config, manifest, default);
         File.Delete(payload);
-        await InstalledAppRemovalState.CheckReinstallFilesAsync(config, manifest, default);
+        var user = Path.Combine(Directory.CreateDirectory(Path.Combine(layout.Root, "Saved")).FullName, "notes.log");
+        File.WriteAllText(user, "preserve in place");
+        await engine.RunAsync();
+        Assert.Equal(1, Volatile.Read(ref downloads));
+        Assert.Equal(original, await File.ReadAllBytesAsync(payload));
+        Assert.Equal("preserve in place", File.ReadAllText(user));
+        Assert.Equal(selection, layout.ReadInstallation(layout.Root)?.Release);
     }
 
     [Fact]
@@ -153,6 +201,77 @@ public sealed class PortableAppRemovalTests
         Assert.True(File.Exists(other));
     }
 
+    [Fact]
+    public async Task JunctionTargetIsKeptAndRunningAppIsRefused()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var payload = await fixture.AddApp(executableSource: Path.Combine(Environment.SystemDirectory, "cmd.exe"));
+        var root = Path.GetDirectoryName(payload)!;
+        var outside = Directory.CreateDirectory(Path.Combine(fixture.Path, "outside")).FullName;
+        var retained = Path.Combine(outside, "retained.txt");
+        File.WriteAllText(retained, "outside this app");
+        var junction = Path.Combine(root, "Saved");
+        using (var link = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /j \"{junction}\" \"{outside}\"")
+        { UseShellExecute = false, CreateNoWindow = true })!)
+        {
+            await link.WaitForExitAsync();
+            Assert.Equal(0, link.ExitCode);
+        }
+        try
+        {
+            using (var process = Process.Start(new ProcessStartInfo(payload, "/d /c ping.exe -n 20 127.0.0.1")
+            { UseShellExecute = false, CreateNoWindow = true })!)
+            {
+                try
+                {
+                    var running = Reader(fixture).ReadAppRemoval("fixture", root, default);
+                    Assert.Contains("종료", Assert.Single(running.Targets).Block);
+                }
+                finally
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+            }
+            var plan = Reader(fixture).ReadAppRemoval("fixture", root, default);
+            Assert.Null(Assert.Single(plan.Targets).Block);
+            var result = Reader(fixture).ApplyAppRemoval(plan, includeData: true);
+            Assert.Contains(result.Remaining, item => item.Path == junction && item.Reason.Contains("링크"));
+            Assert.Equal("outside this app", File.ReadAllText(retained));
+            Assert.False(File.Exists(payload));
+        }
+        finally { Directory.Delete(junction); }
+    }
+
+    [Fact]
+    public async Task InterruptedRecordRetirementCanContinueWithPartlyMissingMetadata()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var payload = await fixture.AddApp();
+        var root = Path.GetDirectoryName(payload)!;
+        var plan = Reader(fixture).ReadAppRemoval("fixture", root, default);
+        var writes = 0;
+        RuntimeStatePersistence.Boundary.Value = (path, phase) =>
+        {
+            if (Path.GetFileName(path) == "app-removal.json" && phase == "write" && ++writes == 3)
+                throw new IOException("synthetic interruption before completion");
+        };
+        try { Assert.True(Reader(fixture).ApplyAppRemoval(plan, includeData: false).Incomplete); }
+        finally { RuntimeStatePersistence.Boundary.Value = null; }
+
+        var rediscovered = Assert.Single(InstalledAppInventory.Read(fixture.Configuration).Folders);
+        Assert.True(rediscovered.RemovalPending);
+        Assert.False(File.Exists(payload));
+        Assert.False(File.Exists(Path.Combine(fixture.Metadata, "installed-manifest.json")));
+        var retry = Reader(fixture).ReadAppRemoval("fixture", root, default);
+        Assert.False(Reader(fixture).ApplyAppRemoval(retry, includeData: false).Incomplete);
+        Assert.False(Directory.Exists(root));
+    }
+
     private static async Task<string> AddVersion(PortableUninstallTests.Fixture fixture, string project,
         string environment, string channel, string version)
     {
@@ -178,4 +297,5 @@ public sealed class PortableAppRemovalTests
 
     private static PortableUninstall Reader(PortableUninstallTests.Fixture fixture) =>
         new(fixture.Configuration, fixture.Executable, new(true, false), fixture.Account);
+
 }

@@ -76,7 +76,11 @@ public sealed partial class MainWindow
     {
         var project = _selectedProject.ProjectId;
         var (status, locations, _, _) = ProjectStorageFor(project);
-        var panel = SettingsPanel(Identify(Txt(status, LauncherVisualTokens.FontBody, true), "project-storage-size", status));
+        var size = Identify(Txt(status, LauncherVisualTokens.FontBody, true), "project-storage-size", status);
+        var header = new WrapPanel { Children = { size } };
+        size.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
+        size.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, 0);
+        var panel = SettingsPanel(header);
         var feedback = CopyFeedback("project-storage-feedback");
         var snapshot = _projectStorage;
         var config = _config;
@@ -84,7 +88,7 @@ public sealed partial class MainWindow
         bool Current() => !_windowClosed && ReferenceEquals(_projectStorage, snapshot) && ReferenceEquals(_config, config) &&
             ConfigPath == configPath && _selectedProject.ProjectId == project && !ShowsProjectCards;
         if (locations.Length != 0)
-            panel.Children.Add(EnterpriseButton("모두 삭제", "project-storage-delete-all", async (_, _) =>
+            header.Children.Add(EnterpriseButton("모두 삭제", "project-storage-delete-all", async (_, _) =>
             {
                 if (Current()) await RemoveProjectAppsAsync(project, null, feedback);
             }, tracked: false));

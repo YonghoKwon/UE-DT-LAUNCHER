@@ -170,6 +170,9 @@ internal sealed partial class PortableUninstall
 
     private bool ConfiguredLocationOverlaps(InstalledAppFolder app)
     {
+        if (string.IsNullOrWhiteSpace(config.DistributionServerUrl) && config.Projects.Any(project =>
+            !Paths.Equals(project.ProjectId, app.Project) &&
+            UninstallRegistrations.Overlap(app.Path, Resolve(project.InstallPath ?? config.InstallDir)))) return true;
         var locations = config.PortableInstallLocations;
         if (locations is null) return false;
         var exact = 0;
