@@ -91,7 +91,9 @@ try {
     const metrics = evaluation.result.value;
     const externalRequests = requests.filter(url => /^https?:/i.test(url));
     if (externalRequests.length) throw Error('External request while rendering ' + name);
-    if (metrics.cut.length || metrics.smallestTextPx < 12) throw Error("Text outside its frame: " + JSON.stringify({name,...metrics}));
+    if (metrics.cut.length || metrics.readmeTextPx < 12 ||
+        (metrics.readmeTitlePx !== undefined && metrics.readmeTitlePx < 14))
+      throw Error("Text outside its frame: " + JSON.stringify({name,...metrics}));
     const clip = {x:0, y:metrics.top, width:metrics.width, height:metrics.height, scale:1};
     const frame = await call('Page.captureScreenshot', {format:'png', clip, captureBeyondViewport:true});
     const png = Buffer.from(frame.data, 'base64');
@@ -123,6 +125,8 @@ function checkLayout() {
   }
   const viewport = svg.getBoundingClientRect();
   const scale = viewport.width / svg.viewBox.baseVal.width;
+  const readmeWidth = viewport.width > 360 ? 838 : 326;
+  const readmeScale = readmeWidth / viewport.width;
   const cut = [];
   let smallest = Infinity;
   let smallestTitle = Infinity;
@@ -138,7 +142,7 @@ function checkLayout() {
     }
     const original = Number.parseFloat(getComputedStyle(text).fontSize);
     const title = text.matches("[data-node-id] text.t-primary");
-    const size = Math.max(original, (title ? 14.05 : 12.05) / renderedScale);
+    const size = Math.max(original, (title ? 14.05 : 12.05) / (renderedScale * readmeScale));
     text.style.fontSize = size + "px";
     smallest = Math.min(smallest, size * renderedScale);
     if (title) smallestTitle = Math.min(smallestTitle, size * renderedScale);
@@ -210,5 +214,9 @@ function checkLayout() {
   const captureHeight = Math.floor(totalHeight) - Number(overview) - cropTop;
   return {width:Math.ceil(viewport.width), height:captureHeight, top:cropTop,
           smallestTextPx:Number(smallest.toFixed(2)),
-          ...(Number.isFinite(smallestTitle) && {smallestTitlePx:Number(smallestTitle.toFixed(2))}), cut};
+          readmeWidth, readmeTextPx:Number((smallest * readmeScale).toFixed(2)),
+          ...(Number.isFinite(smallestTitle) && {
+            smallestTitlePx:Number(smallestTitle.toFixed(2)),
+            readmeTitlePx:Number((smallestTitle * readmeScale).toFixed(2))
+          }), cut};
 }

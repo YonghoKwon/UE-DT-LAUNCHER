@@ -295,7 +295,7 @@
       "wraps": [
         "pack"
       ],
-      "pad": 24
+      "pad": 26
     },
     {
       "kind": "region",
@@ -306,7 +306,7 @@
         "store",
         "auth"
       ],
-      "pad": 24
+      "pad": 26
     },
     {
       "kind": "region",
@@ -316,7 +316,7 @@
         "windows",
         "linux"
       ],
-      "pad": 24
+      "pad": 26
     }
   ]
 }

@@ -25,8 +25,9 @@ svg rect:has(+ text[data-boundary-label]) {
     fill: var(--doc-page) !important;
     stroke: var(--doc-border) !important;
 }
+svg[data-doc-overview] rect[data-composition-frame-kind="region"] { transform: translateY(-9px); }
 svg[data-doc-overview] g[data-graph-role="structural-frame-label"][data-composition-frame-kind="region"] {
-    transform: translateX(8px);
+    transform: translate(8px, -6px);
 }
 svg[data-doc-overview] rect[data-graph-role="structural-frame-label-mask"] { visibility: hidden; }
 svg .a-default { stroke: var(--doc-navy) !important; }

@@ -20,6 +20,8 @@
 3. 설명용 HTML도 만들려면 `--html-output <저장소 밖 HTML 폴더>`를 추가합니다. 도구는 업데이트 조회를 끈 상태에서 `finalize --quality showcase`와 로컬 SVG 내보내기, 오프라인 PNG 렌더를 수행합니다. [그림의 색과 배경](theme.css)은 HTML과 PNG에 함께 적용합니다.
 4. 밝은 화면, 어두운 화면, 세로판과 역할 문서의 대체 텍스트를 확인합니다. HTML을 생성했다면 출력 폴더에서 브라우저로 엽니다.
 
+텍스트 크기는 GitHub 브랜치 페이지에서 측정한 본문 폭인 데스크톱 838px과 휴대폰 326px에서 제목 14px, 설명 12px 이상을 기준으로 확인합니다.
+
 [제3자 고지](NOTICE.md)
 
 글꼴은 Noto Sans KR의 한국어 문자를 포함한 로컬 부분 글꼴입니다. 원본은 Google Fonts 커밋 `b38c5c93af322c45f633e17ac440ec1e6c94d489`의 `ofl/notosanskr`에 있습니다. 글꼴을 재생성하려면 정의 파일, Archify의 `ko.json`과 `capture.mjs`에서 사용한 문자를 모아 `fontTools subset`의 `--text-file`과 `--flavor=woff2`로 저장합니다. 이 글꼴은 HTML에 포함됩니다.
