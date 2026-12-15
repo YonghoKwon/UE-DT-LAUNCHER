@@ -886,10 +886,13 @@ def main():
             finally:
                 kernel.CloseHandle(handle)
 
-        for failures in (failure, [dict(failure, slot=dict(candidate, manifestHash="bad"))],
-                         [dict(failure, slot=dict(candidate, origin="https://other.example"))]):
-            write(state_file, dict(original, failures=failures))
-            invalid = state_file.read_bytes()
+        invalid_states = [json.dumps(dict(original, failures=failures)).encode() for failures in
+                          (failure, [dict(failure, slot=dict(candidate, manifestHash="bad"))],
+                           [dict(failure, slot=dict(candidate, origin="https://other.example"))])]
+        invalid_states += [json.dumps({key: value for key, value in original.items() if key != "schema"}).encode(),
+                           original_bytes.replace(b'"schema": 1', b'"schema": 1, "Schema": 0')]
+        for invalid in invalid_states:
+            state_file.write_bytes(invalid)
             assert "관리자" in attempt("undo", 1)
             refusals_leave_snapshot(invalid)
 
@@ -905,7 +908,7 @@ exit $LASTEXITCODE
         backup, = state_file.parent.glob("*.undo.bak")
         assert backup.read_bytes() == original_bytes
         final = state_file.read_bytes()
-        assert not final.startswith(b"\xef\xbb\xbf") and state()["failures"] == [other_failure]
+        assert not final.startswith(b"\xef\xbb\xbf") and state()["failures"] == [dict(other_failure, attempt=None)]
         assert "없습니다" in attempt("undo", 1, "--config", config)
         assert state_file.read_bytes() == final and list(state_file.parent.glob("*.undo.bak")) == [backup]
         assert hash_files(stay) == before

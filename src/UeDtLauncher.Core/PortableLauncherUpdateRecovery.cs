@@ -36,12 +36,48 @@ internal sealed partial class PortableLauncherUpdate
 
     internal static string RecoveryBinding(LauncherUpdateRecovery receipt) => Digest(JsonSerializer.Serialize(receipt, JsonFiles.Options));
 
+    internal LauncherUpdateState ReadRecoveryState() => ReadRecoveryState(out _);
+
+    private LauncherUpdateState ReadRecoveryState(out string? original)
+    {
+        string? snapshot = null;
+        var state = ReadState((_, maximum) =>
+        {
+            snapshot = ReadBounded(StatePath, maximum);
+            using var document = JsonDocument.Parse(snapshot);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.Number ||
+                !schema.TryGetInt32(out var version) || version != 1)
+                throw new InvalidDataException("Launcher recovery state has no supported schema.");
+            RejectDuplicateRecoveryProperties(document.RootElement);
+            return snapshot;
+        });
+        original = snapshot;
+        return state;
+    }
+
+    private static void RejectDuplicateRecoveryProperties(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray()) RejectDuplicateRecoveryProperties(item);
+        }
+        else if (element.ValueKind == JsonValueKind.Object)
+        {
+            var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var field in element.EnumerateObject())
+            {
+                if (!fields.Add(field.Name)) throw new InvalidDataException("Launcher recovery state has duplicate fields.");
+                RejectDuplicateRecoveryProperties(field.Value);
+            }
+        }
+    }
+
     // The caller holds the profile update and session leases. Leave the slot on disk for an explicit re-apply.
     internal string RollBackFailure(LauncherUpdateFailure failure, string configPath, CancellationToken token,
         bool legacyFirstUpdate = false)
     {
-        string? original = null;
-        var state = ReadState((_, maximum) => original = ReadBounded(StatePath, maximum));
+        var state = ReadRecoveryState(out var original);
         if (!CanRollBackFailure(state, failure)) throw new InvalidDataException("The launcher failure changed.");
         if (legacyFirstUpdate && (state.Pending is not null || state.Trial is not null || state.Recovery is not null ||
             state.Active is { } active && Version.Parse(active.Version) >= new Version(1, 2, 4) ||
@@ -87,7 +123,7 @@ internal sealed partial class PortableLauncherUpdate
     // The controller queues the candidate only once the previous process has exited and the leases are acquired.
     internal LauncherUpdateState QueueRecovery(LauncherUpdateRecovery receipt, string configPath, string attempt, CancellationToken token)
     {
-        var state = ReadState();
+        var state = ReadRecoveryState();
         if (!CanQueueRecovery(state, receipt, configPath) || !Guid.TryParseExact(attempt, "N", out _))
             throw new InvalidDataException("The launcher recovery changed.");
         token.ThrowIfCancellationRequested();

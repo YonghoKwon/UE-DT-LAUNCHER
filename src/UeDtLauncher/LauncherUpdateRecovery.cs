@@ -44,7 +44,7 @@ internal static partial class LauncherUpdateStartup
             using var developer = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherEdition.Developer);
             if (general is null || developer is null || !update.TryLock(out var lease)) return (1, RecoveryBusy);
             using var updateLease = lease;
-            var state = update.ReadState();
+            var state = update.ReadRecoveryState();
             if (state.Trial is not null || state.Pending is not null) return (1, RecoveryBusy);
             if (state.Recovery is not null || state.Active is { } active && Version.Parse(active.Version) >= RecoveryControllerMinimum)
                 return (1, "실행 중인 정상 런처의 업데이트 확인에서 복구 상태를 확인해 주세요.");
@@ -104,7 +104,7 @@ internal static partial class LauncherUpdateStartup
             if (!update.TryLock(out var lease)) return new(RecoveryBusy, Recheck: true);
             using (lease)
             {
-                var state = update.ReadState();
+                var state = update.ReadRecoveryState();
                 var running = LauncherBuildInfo.Version.Split('+', 2)[0];
                 var failure = update.LatestRecoveryFailure(config, state, running);
                 var receipt = state.Recovery is { } saved &&
@@ -283,7 +283,7 @@ internal static partial class LauncherUpdateStartup
                         if (!update.TryLock(out var lease)) throw new IOException(RecoveryBusy);
                         using (lease)
                         {
-                            state = update.ReadState();
+                            state = update.ReadRecoveryState();
                             if (state.Active != fallback || state.Recovery is not { } receipt ||
                                 PortableLauncherUpdate.RecoveryBinding(receipt) != args[3] ||
                                 !update.CanQueueRecovery(state, receipt, configPath) || !CanRestartWithLocalRuntime(config))
