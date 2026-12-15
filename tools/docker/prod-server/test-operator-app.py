@@ -316,10 +316,12 @@ def interrupt(boundary):
             return original(fd, destination, notice)
 
         operator.stage.__globals__["transfer"] = transfer
-    elif boundary in ("intake", "approve"):
+    elif boundary in ("intake", "intake-saved", "approve"):
         original = operator.app
 
         def server_call(self, *args, **kwargs):
+            if boundary == "intake-saved" and args[0] == "approve":
+                stop()
             result = original(self, *args, **kwargs)
             if args[0] == boundary:
                 stop()
@@ -356,6 +358,36 @@ def review_retry():
     assert "✅ app add 완료" in app("add", answers=(PICK, YES))
     rows = json.loads(run("operator-app", "status"))["releases"]
     assert len(rows) == 1 and not archive.exists() and not sidecar.exists()
+
+
+def review_rejected_resume():
+    archive, sidecar = package("1.0.0")
+    text = terminal([sys.executable, __file__, "--interrupt", "intake-saved"], (PICK, YES), ok=False)
+    assert "STOP intake-saved" in text
+    record, = (Path.home() / ".uedt-app-add").glob("*.json")
+    state = json.loads(record.read_text())
+    assert state["phase"] == "approve"
+    job = state["job"]
+    assert json.loads(run("inspect", job))["state"] == "pending"
+    run("reject", job)
+    assert json.loads(run("inspect", job))["state"] == "rejected"
+
+    text = app("add", answers=(PICK, YES), ok=False)
+    state = json.loads(record.read_text())
+    assert (state["phase"], state["job"], state.get("intakeFailure")) == ("failed", job, "rejected"), text
+    assert job in text and "다시 올리세요" in text and "app add 재개" not in app("status")
+    assert archive.exists() and sidecar.exists()
+
+    with ZipFile(archive, "w") as corrected:
+        corrected.writestr("Demo.sh", "corrected content after rejection")
+    metadata = json.loads(sidecar.read_text())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    sidecar.write_text(json.dumps(dict(metadata, packageSize=archive.stat().st_size, packageSha256=digest)))
+    app("add", answers=(PICK, YES))
+    rows = json.loads(run("operator-app", "status"))["releases"]
+    assert len(rows) == 1 and rows[0]["releaseId"] == state["row"]["release"] and rows[0]["jobId"] != job
+    receipt = json.loads(run("operator-app", "verify", rows[0]["releaseId"]))
+    assert receipt["packageSha256"] == digest and not archive.exists() and not sidecar.exists()
 
 
 def review_copy():
@@ -487,7 +519,7 @@ def review_payload_and_folder():
 def review(case):
     policy = setup()
     policy.write_text('{"clients":[]}')
-    operations = {"retry": review_retry, "copy": review_copy, "space": review_space,
+    operations = {"retry": review_retry, "rejected-resume": review_rejected_resume, "copy": review_copy, "space": review_space,
                   "grant": lambda: review_grant(policy), "payload": review_payload_and_folder}
     operations[case]()
     print("PASS review " + case, flush=True)

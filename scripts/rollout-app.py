@@ -434,7 +434,16 @@ class Operator:
             persist(path, state)
         if state["phase"] == "approve":
             self.say("게시 · " + row["release"])
-            receipt = self.app("approve", state["job"], row["release"], row["metadata"])
+            try:
+                receipt = self.app("approve", state["job"], row["release"], row["metadata"])
+            except DeliveryError as error:
+                try:
+                    job = self.app("intake-job", tag)["job"]
+                except DeliveryError:
+                    raise error from None
+                if job and job["id"] == state["job"] and job["state"] in ("failed", "rejected"):
+                    self.record_intake_failure(path, state, job["id"], job["state"], job.get("snapshot") or job.get("source"))
+                raise
             self.check_receipt(receipt, row, state["job"])
             state["phase"] = "cleanup"
             persist(path, state)
