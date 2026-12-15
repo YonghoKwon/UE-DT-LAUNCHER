@@ -279,18 +279,9 @@ internal static partial class LauncherUpdateStartup
             }
             if (activePath)
             {
-                var state = update.ReadState();
-                if (state.Active is null && update.HasNoSlotHistory())
-                {
-                    Console.Error.WriteLine("launcher-slot-absent");
-                    exit = 8;
-                    return true;
-                }
-                var slot = update.ConfirmedSlots(state).FirstOrDefault(candidate => candidate == state.Active)
-                    ?? throw new InvalidDataException("활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다.");
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                update.VerifySlotAsync(config, slot, deadline.Token).GetAwaiter().GetResult();
-                Program.MachineStdout().WriteLine(update.Executable(slot));
+                exit = WriteActiveLauncherPathAsync(update, config, Program.MachineStdout(), Console.Error, deadline.Token)
+                    .GetAwaiter().GetResult();
                 return true;
             }
 
@@ -413,6 +404,24 @@ internal static partial class LauncherUpdateStartup
             exit = 1;
             return true;
         }
+    }
+
+    internal static async Task<int> WriteActiveLauncherPathAsync(PortableLauncherUpdate update, LauncherConfig config,
+        TextWriter output, TextWriter error, CancellationToken token)
+    {
+        var state = update.ReadState();
+        if (state.Active is null)
+        {
+            if (!update.HasNoSlotHistory() && !await update.VerifyFirstPendingSlotAsync(config, state, token).ConfigureAwait(false))
+                throw new InvalidDataException("활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다.");
+            error.WriteLine("launcher-slot-absent");
+            return 8;
+        }
+        var slot = update.ConfirmedSlots(state).FirstOrDefault(candidate => candidate == state.Active)
+            ?? throw new InvalidDataException("활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다.");
+        await update.VerifySlotAsync(config, slot, token).ConfigureAwait(false);
+        output.WriteLine(update.Executable(slot));
+        return 0;
     }
 
     private static bool IsRecordedSlot(LauncherSlotPaths.Location location, string executable, string[] args, string? dispatchMode)

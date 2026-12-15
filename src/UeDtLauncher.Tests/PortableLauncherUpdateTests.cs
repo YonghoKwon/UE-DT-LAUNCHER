@@ -21,6 +21,139 @@ public sealed class PortableLauncherUpdateTests
     private const string Version = "2.0.0";
 
     [Theory]
+    [InlineData("linux-x64")]
+    [InlineData("windows-x64")]
+    public async Task ActiveLauncherPathKeepsBaseForSignedPendingSlot(string platform)
+    {
+        using var fixture = new Fixture(platform);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline, "1.2.4");
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await fixture.Update.StageAsync(fixture.Config, "1.2.3", deadline.Token, client));
+        var before = fixture.Update.ReadState();
+        Assert.Null(before.Active);
+        Assert.NotNull(before.Pending);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        Assert.Equal(8, await LauncherUpdateStartup.WriteActiveLauncherPathAsync(
+            fixture.Update, fixture.Config, output, error, deadline.Token));
+        Assert.Equal("", output.ToString());
+        Assert.Equal("launcher-slot-absent", error.ToString().TrimEnd());
+        Assert.Equal(before, fixture.Update.ReadState());
+        if (platform == LauncherBuildInfo.Platform)
+            await AssertDoctorPendingAsync(fixture, expected: true);
+    }
+
+    [Theory]
+    [InlineData("linux-x64")]
+    [InlineData("windows-x64")]
+    public async Task ActiveLauncherPathKeepsConfirmedSlotUntilPendingTrialCommits(string platform)
+    {
+        using var fixture = new Fixture(platform);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var update = fixture.Update;
+        using (var client = fixture.Client(null, deadline, "1.2.3"))
+            Assert.Equal(LauncherUpdateReason.Ready, await update.StageAsync(fixture.Config, "1.2.2", deadline.Token, client));
+        var staged = update.ReadState();
+        var active = Assert.IsType<LauncherUpdateSlot>(staged.Pending);
+        var attempt = Guid.NewGuid().ToString("N");
+        update.Save(staged with { Trial = active, TrialAttempt = attempt });
+        fixture.WriteCandidateProof(active, attempt);
+        fixture.ConfirmAndCommit(active, attempt);
+        using (var client = fixture.Client(null, deadline, "1.2.4"))
+            Assert.Equal(LauncherUpdateReason.Ready, await update.StageAsync(fixture.Config, "1.2.3", deadline.Token, client));
+
+        var pending = update.ReadState();
+        Assert.Equal("1.2.4", pending.Pending?.Version);
+        await AssertCurrentPath();
+        if (platform == LauncherBuildInfo.Platform)
+            await AssertDoctorPendingAsync(fixture, expected: false);
+        update.Save(pending with { Trial = pending.Pending, TrialAttempt = Guid.NewGuid().ToString("N") });
+        await AssertCurrentPath();
+        update.Reject(update.ReadState(), pending.Pending!, "candidate-exited");
+        await AssertCurrentPath();
+        File.Delete(Path.Combine(fixture.Root, "launcher-update-state", attempt + ".confirmed"));
+        await Assert.ThrowsAsync<InvalidDataException>(AssertCurrentPath);
+
+        async Task AssertCurrentPath()
+        {
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(0, await LauncherUpdateStartup.WriteActiveLauncherPathAsync(
+                update, fixture.Config, output, error, deadline.Token));
+            Assert.Equal(update.Executable(active), output.ToString().TrimEnd());
+            Assert.Equal("", error.ToString());
+        }
+    }
+
+    [Theory]
+    [InlineData("signature")]
+    [InlineData("payload")]
+    [InlineData("missing-file")]
+    [InlineData("origin")]
+    [InlineData("lost-state")]
+    [InlineData("rejected")]
+    [InlineData("trial")]
+    [InlineData("confirmation-without-active")]
+    public async Task ActiveLauncherPathRejectsUnverifiedFirstUpdate(string scenario)
+    {
+        using var fixture = new Fixture(LauncherBuildInfo.Platform);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var update = fixture.Update;
+        Assert.Equal(LauncherUpdateReason.Ready, await update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        var state = update.ReadState();
+        var pending = Assert.IsType<LauncherUpdateSlot>(state.Pending);
+        var binary = update.Executable(pending);
+        switch (scenario)
+        {
+            case "signature": File.WriteAllText(Path.Combine(Path.GetDirectoryName(binary)!, "manifest.sig"), "invalid"); break;
+            case "payload": File.WriteAllBytes(binary, [42]); break;
+            case "missing-file": File.Delete(binary); break;
+            case "origin": fixture.Config.DistributionServerUrl = "https://127.0.0.1"; break;
+            case "lost-state": File.Delete(Path.Combine(fixture.Root, "launcher-update-state", "general.json")); break;
+            case "rejected": update.Reject(state, pending, "candidate-exited"); break;
+            case "trial": update.Save(state with { Trial = pending, TrialAttempt = Guid.NewGuid().ToString("N") }); break;
+            case "confirmation-without-active":
+                var attempt = Guid.NewGuid().ToString("N");
+                update.Save(state with { Trial = pending, TrialAttempt = attempt });
+                fixture.WriteCandidateProof(pending, attempt);
+                update.ConfirmCandidate(pending, attempt, Environment.ProcessId);
+                update.Save(state);
+                break;
+        }
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Task Query() => LauncherUpdateStartup.WriteActiveLauncherPathAsync(update, fixture.Config, output, error, deadline.Token);
+        if (scenario is "signature" or "payload")
+            await Assert.ThrowsAsync<CryptographicException>(Query);
+        else if (scenario == "missing-file")
+            await Assert.ThrowsAsync<LauncherUpdateSlotInventoryException>(Query);
+        else
+            await Assert.ThrowsAsync<InvalidDataException>(Query);
+        Assert.Equal("", output.ToString());
+        Assert.Equal("", error.ToString());
+        await AssertDoctorPendingAsync(fixture, expected: false);
+    }
+
+    private static async Task AssertDoctorPendingAsync(Fixture fixture, bool expected)
+    {
+        fixture.Config.TargetPlatform = LauncherBuildInfo.Platform;
+        fixture.Config.Security.EnforceCatalogFreshness = true;
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        await JsonFiles.WriteAsync(configPath, fixture.Config);
+        var statePath = Path.Combine(fixture.Root, "launcher-update-state", "general.json");
+        var before = File.Exists(statePath) ? File.ReadAllText(statePath) : null;
+        var original = await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath);
+        var (check, verified) = await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath, verifyFirstPending: true);
+        Assert.Equal(expected, verified);
+        Assert.Equal(original, check);
+        Assert.Equal(before, File.Exists(statePath) ? File.ReadAllText(statePath) : null);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("no-recommendation")]
     [InlineData("version-not-published")]

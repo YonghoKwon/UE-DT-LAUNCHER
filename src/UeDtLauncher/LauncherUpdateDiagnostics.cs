@@ -119,18 +119,27 @@ internal static class LauncherUpdateDiagnostics
     }
 
     internal static async Task<LauncherUpdateCheck> ReadForDoctorAsync(string root, string configPath,
+        CancellationToken cancellationToken = default) =>
+        (await ReadForDoctorAsync(root, configPath, verifyFirstPending: false, cancellationToken)).Check;
+
+    internal static async Task<(LauncherUpdateCheck Check, bool FirstPendingVerified)> ReadForDoctorAsync(
+        string root, string configPath, bool verifyFirstPending,
         CancellationToken cancellationToken = default)
     {
         var saved = Read(root, configPath);
         try
         {
-            if (LauncherUpdateStartup.IsManagedRoot(root)) return saved;
+            if (LauncherUpdateStartup.IsManagedRoot(root)) return (saved, false);
             var config = await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken, readOnly: true,
                 validateDisplay: OperatingSystem.IsWindows()
                     ? LauncherBuildInfo.RequireGuiRegistration : LauncherBuildInfo.RequireClientRegistration);
             if (config.TargetPlatform == LauncherBuildInfo.Platform && PortableLauncherUpdate.Eligible(config))
-                new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile)
-                    .CheckProtectedPaths(config, configPath, reportFileCollisions: true);
+            {
+                var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+                update.CheckProtectedPaths(config, configPath, reportFileCollisions: true);
+                if (verifyFirstPending)
+                    return (saved, await TryVerifyFirstPendingAsync(update, config, configPath, cancellationToken));
+            }
         }
         catch (LauncherUpdatePathException error)
         {
@@ -138,10 +147,25 @@ internal static class LauncherUpdateDiagnostics
             // Doctor can still report the failure by validating the current paths without writing.
             var current = Result(LauncherUpdateReason.ProtectedPath, error);
             if (current.PathFailure?.FormatText() != saved.PathFailure?.FormatText())
-                return current with { CurrentPathCheck = true };
+                return (current with { CurrentPathCheck = true }, false);
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested && LauncherUpdateStartup.Expected(error)) { }
-        return saved;
+        return (saved, false);
+    }
+
+    private static async Task<bool> TryVerifyFirstPendingAsync(PortableLauncherUpdate update, LauncherConfig config,
+        string configPath, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            LauncherBuildInfo.RequireClientRegistration(config);
+            using var paths = update.BindProtectedPaths(config, configPath);
+            return await update.VerifyFirstPendingSlotAsync(config, update.ReadState(), deadline.Token);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested && LauncherUpdateStartup.Expected(error))
+        { return false; }
     }
 
     private static string MaskPath(string? path) => path is null ? "unavailable" : "masked-" + Hash(path)[..12];
