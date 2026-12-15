@@ -216,25 +216,26 @@ uedt-linux update
 
 정상 화면 · `OK active={{VERSION}} doctor=ok log=...`
 
+<!-- credential-recovery-1.2.4:begin -->
 ### [선택] 인증키 권한 오류
 
 [장비 · 계정] Linux PC Bash · `demo-linux-user`
 
-1.2.3의 첫 `uedt-linux update`가 `credential-access-denied`로 멈춘 경우에만 `su - demo-linux-user`로 들어갑니다. 기본 위치는 `$HOME/.local/share`이며, `XDG_DATA_HOME`을 지정해 등록했다면 그 절대 경로를 사용합니다.
+`su - demo-linux-user`로 등록 계정에 들어갑니다. 1.2.3의 첫 `uedt-linux update`가 `credential-access-denied`로 멈췄다면 회사 PC의 기본 위치인 `~/.local/share`를 확인합니다. `XDG_DATA_HOME`을 지정해 등록했거나 경로에 링크·마운트·다른 소유자·setgid/sticky 권한이 있으면 관리자에게 문의합니다.
 
 ```bash
-d=${XDG_DATA_HOME:-"$HOME/.local/share"}; stat -c '%a %U %F %n' -- "${d%/*}" "$d"
+ls -ld ~/.local ~/.local/share ~/.local/share/'UE-DT Launcher'/credentials
 ```
 
-정상 화면 · 경로별 권한·소유자·파일 종류, 예를 들어 데이터 폴더의 `775`
+정상 화면 · 세 폴더의 모드와 소유자가 표시됩니다.
 
-같은 Bash 창에서 본인 소유의 실제 폴더에 그룹·기타 쓰기만 남아 있을 때 아래 줄을 실행합니다. 부모 폴더도 같은 문제라면 그 경로를 `d`에 지정해 한 곳씩 적용합니다. 링크·마운트·홈 자체·setgid/sticky 폴더이거나 키 파일의 권한이 다르면 관리자에게 문의합니다.
+세 줄이 모두 `d`로 시작하고 소유자가 이 등록 계정이며 `credentials`가 보일 때만 아래 줄을 실행합니다.
 
 ```bash
-[[ -O $d && -d $d && ! $d -ef $HOME && $(realpath -e "$d") = "$d" ]] && chmod go-w -- "$d"
+chmod -v go-w ~/.local ~/.local/share
 ```
 
-정상 화면 · 출력 없이 완료. 확인 줄을 다시 실행하면 `775`가 `755`로 표시됩니다.
+정상 화면 · 변경은 `mode of '...' changed from 0775 (...) to 0755 (...)`, 유지는 `mode of '...' retained as 0700 (...)` 또는 `'...'의 모드를 0700(...)으로 유지하였습니다`. 오류가 나오면 멈추고 관리자에게 문의합니다.
 
 ```bash
 uedt-linux update
@@ -243,6 +244,7 @@ uedt-linux update
 정상 화면 · `OK active={{VERSION}} doctor=ok log=...`
 
 1.2.4부터는 런처가 정리할 경로를 표시하고 `y`로 확인받습니다.
+<!-- credential-recovery-1.2.4:end -->
 
 
 

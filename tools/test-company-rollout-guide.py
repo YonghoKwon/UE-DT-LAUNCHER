@@ -961,6 +961,11 @@ def check_next_release_version(base, commit):
     assert f"{version} 버전으로" in next_guide and f"{version}으로" not in next_guide
     start = next_guide.split("## 시작 버전과 바뀐 점\n", 1)[1].split("\n## ", 1)[0]
     assert "승인된 릴리스의 적용 범위를 확인" in start and "1.2.3" not in start
+    for path in (public / guide.guide_name(version), staging / name):
+        future = path.read_text(encoding="utf-8")
+        assert "인증키 권한 오류" not in future and "chmod -v go-w ~/.local ~/.local/share" not in future
+        assert "1.2.3의 첫 `uedt-linux update`" not in future
+        assert "[제거] Windows 3D 앱" in future
     shutil.copyfile(staging / name, private / name)
     write_json(root / "environment.json", {})
     checksums.write_manifest(public)
@@ -1992,8 +1997,12 @@ def guide_124_tests(base):
     credential_step = linux_steps["[선택] 인증키 권한 오류"]
     inspect, repair, retry = [block[3].strip() for block in short.FENCE.finditer(credential_step)]
     assert all("\n" not in command and len(command) <= 100 for command in (inspect, repair, retry))
-    assert 'XDG_DATA_HOME:-"$HOME/.local/share"' in inspect and "stat -c" in inspect
-    assert '&& chmod go-w -- "$d"' in repair and "-O $d" in repair and retry == "uedt-linux update"
+    assert inspect == "ls -ld ~/.local ~/.local/share ~/.local/share/'UE-DT Launcher'/credentials"
+    assert repair == "chmod -v go-w ~/.local ~/.local/share" and retry == "uedt-linux update"
+    assert "세 줄이 모두 `d`로 시작하고 소유자가 이 등록 계정이며 `credentials`가 보일 때만" in credential_step
+    assert "`XDG_DATA_HOME`을 지정해 등록했거나 경로에 링크·마운트·다른 소유자" in credential_step
+    assert all(result in credential_step for result in ("changed from 0775", "retained as 0700", "유지하였습니다"))
+    assert "오류가 나오면 멈추고 관리자에게 문의합니다." in credential_step
     assert "credential-access-denied" in credential_step and "1.2.4부터" in credential_step
     assert f"{version} 버전으로" in public and f"{version}으로" not in public
     pair_check = app["2/7 결과 파일 두 개 확인"]
