@@ -29,7 +29,7 @@ Windows 등록 화면입니다. 합성 프로젝트와 시험용 주소를 사�
   <img width="900" src="docs/diagrams/overview-light.png" alt="개발자 PC, 배포 서버와 등록 PC의 권한·서명 연결">
 </picture>
 
-개발자는 ZIP과 배포 정보를 올립니다. 서버가 파일을 검사한 뒤 운영자가 게시를 승인합니다. 운영자가 권장 버전을 지정하면 사용자는 등록한 PC에서 설치합니다.
+개발자는 `pack`으로 만든 ZIP과 `.release.json`을 FTP에 올립니다. 운영자는 `uedt-server app add`로 게시하고 검증 PC에서 설치·실행을 확인한 뒤 `app promote --select`로 권장판을 지정합니다. `app status`에서 권장판을 확인합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/deploy-phone-dark.png">
@@ -44,6 +44,8 @@ Windows 등록 화면입니다. 합성 프로젝트와 시험용 주소를 사�
 |---|---|---|
 | 배포 서버 · 사용자 systemd | `uedt-server status` | 서버·런처 권장판·등록 PC·용량 조회 |
 | 배포 서버 · 사용자 systemd | `uedt-server check` | 준비한 파일과 설정 사전 확인 |
+| 배포 서버 · 운영 계정 | `uedt-server update --code <코드>` | 승인된 서버와 런처 권장판 반영 |
+| Linux PC · 등록 계정 | `uedt-linux update` | 런처 적용과 온라인 점검 |
 | Linux PC · 등록 계정 | `uedt-linux status` | 현재 런처와 온라인 연결 조회 |
 | Linux PC · 등록 계정 | `uedt-linux disk status` | 설치된 앱의 위치·버전·용량 조회 |
 | Linux PC · 등록 계정 | `uedt-linux run` | 필요한 앱 설치·업데이트 후 실행 |
@@ -56,6 +58,6 @@ Windows 등록 화면입니다. 합성 프로젝트와 시험용 주소를 사�
 
 - Windows x64는 일반·개발자 portable 런처를 제공합니다. MSI나 RPM으로 설치하는 PC는 [관리형 안내](docs/clients/managed.md)를 사용합니다.
 - Linux x86-64 배포 서버 번들은 RHEL 8.4 계열, 로컬 XFS, nginx 환경을 대상으로 합니다. Linux portable은 glibc 2.28 이상과 로컬 사용자 소유 폴더가 필요합니다.
-- 이 문서는 **1.2.3** 기준입니다. 게시 자산은 [GitHub Releases](https://github.com/YonghoKwon/UE-DT-LAUNCHER/releases)에서 확인하세요. [변경 내역](docs/changelog.md) · [운영 인수](docs/operations/operational-acceptance.md)
+- 이 문서는 **1.2.4** 기준입니다. 게시 자산은 [GitHub Releases](https://github.com/YonghoKwon/UE-DT-LAUNCHER/releases)에서 확인하세요. [변경 내역](docs/changelog.md) · [운영 인수](docs/operations/operational-acceptance.md)
 
 [전체 문서](docs/README.md) · [문제 해결](docs/troubleshooting.md) · [용어](docs/reference/glossary.md)

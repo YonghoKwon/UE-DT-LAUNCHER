@@ -34,10 +34,10 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
 . {
     # 이 PC에 맞게 바꿀 값
     $approvedCommit = '<승인된-전체-SHA>'
-    $version = '1.2.3'
-    $tag = 'v1.2.3'
-    $checkout = 'D:\DT\source-1.2.3-candidate-01'
-    $candidate = 'D:\Private\release-1.2.3-candidate-01'
+    $version = '1.2.4'
+    $tag = 'v1.2.4'
+    $checkout = 'D:\DT\source-1.2.4-candidate-01'
+    $candidate = 'D:\Private\release-1.2.4-candidate-01'
     $wslDistribution = 'Ubuntu'
     $siteValuesPath = ''
 
@@ -119,10 +119,10 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
 2. 가이드가 링크하는 해당 커밋의 `Convert-CompanyRollout.ps1`을 공개 가이드와 같은 폴더에 내려받습니다. 그 폴더에서 Windows PowerShell로 실행합니다.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GUIDE-1.2.3.md
+powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GUIDE-1.2.4.md
 ```
 
-- **정상 결과** — `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout`에 `COMPANY-UPDATE-1.2.3.md`와 다음 판에서 재사용할 `site-values.json`이 생성됩니다. 승인된 사내 위치에 보관합니다.
+- **정상 결과** — `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout`에 `COMPANY-UPDATE-1.2.4.md`와 다음 판에서 재사용할 `site-values.json`이 생성됩니다. 승인된 사내 위치에 보관합니다.
 - **안 되면** — 파일명과 가이드 제목의 버전, 원본의 마지막 확인 줄과 표 입력을 대조합니다. 회사 값 열 외의 내용이 바뀌었다면 승인된 공개 원본에서 다시 시작합니다.
 
 1.2.3 이상 `site-values.json`은 중첩 섹션이나 `schemaVersion`이 없는 평면 JSON입니다. 일반 Windows PC는 로그인한 실제 사용자의 기본 경로를 씁니다. 공용 PC를 쓰면 해당 작업의 계정과 폴더 한 쌍을 지정합니다. 공용 PC를 쓰지 않는 경우에도 해당 두 항목에 양식의 예시 값을 채웁니다.
@@ -245,7 +245,7 @@ Invoke-CompanyReleaseStage Latest
 
 ```bash
 # 이 PC에 맞게 바꿀 값
-received=/mnt/d/DT/received-1.2.3
+received=/mnt/d/DT/received-1.2.4
 
 cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 ```
