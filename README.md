@@ -62,7 +62,7 @@
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/enrollment-phone-dark.png">
   <source media="(max-width: 560px)" srcset="docs/diagrams/enrollment-phone.png">
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/enrollment-dark.png">
-  <img width="900" src="docs/diagrams/enrollment-light.png" alt="사용자가 등록 프로필을 고릅니다. 런처가 서버에서 접속 주소 증명을 받아 공개 요청 파일을 만듭니다. 운영자는 받은 요청의 프로젝트·채널 권한을 승인합니다. 승인 뒤 사용자가 등록을 확인하면 런처가 요청에 서명하고 첫 배포 목록을 받습니다.">
+  <img width="900" src="docs/diagrams/enrollment-light.png" alt="사용자가 등록 프로필을 고릅니다. 접속 주소 확인에 성공하면 런처가 서버의 주소 증명을 공개 요청에 담습니다. 주소 확인이 안 되면 운영자가 PC의 IP를 확인합니다. 운영자가 공개 요청의 프로젝트·채널 권한을 승인한 뒤, 사용자가 등록을 확인하면 런처가 서명한 요청으로 첫 배포 목록을 받습니다.">
 </picture>
 
 [PC 등록과 승인 안내](docs/clients/windows.md#등록과-승인-순서)
@@ -82,7 +82,7 @@
 
 ## 화면으로 보기
 
-아래 화면과 상단 대표 화면에는 합성 프로젝트와 경로를 사용했습니다.
+아래 화면과 상단 대표 화면은 Windows portable 런처에서 합성 프로젝트와 경로를 사용한 예시입니다.
 
 ### 프로젝트 설치 위치
 

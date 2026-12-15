@@ -111,7 +111,7 @@
       "id": "undo",
       "type": "external",
       "label": "업데이트 전으로 되돌리기",
-      "sublabel": "Windows · 복구 가능한 실패",
+      "sublabel": "Windows portable · 복구 가능 시",
       "pos": [
         99,
         389

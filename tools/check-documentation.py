@@ -45,7 +45,7 @@ for folder, entries in expected.items():
         assert all((directory / name).is_file() for name in entries if name.endswith(".md"))
 
 diagram_folder = docs / "diagrams"
-diagram_names = ("overview", "deploy", "enrollment", "launcher-update", "server-update")
+diagram_names = ("overview", "deploy", "enrollment", "delivery-checks", "launcher-update", "server-update")
 diagram_modes = ("light", "dark", "phone", "phone-dark")
 for name in diagram_names:
     assert (diagram_folder / f"{name}.json").is_file(), f"Missing source definition for {name}"

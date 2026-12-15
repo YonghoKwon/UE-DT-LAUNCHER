@@ -103,6 +103,7 @@
       "from": "prior",
       "to": "retry",
       "label": "업데이트 전으로 되돌리기",
+      "note": "Windows portable · 복구 가능 시",
       "variant": "dashed"
     },
     {
