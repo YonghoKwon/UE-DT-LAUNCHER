@@ -7,6 +7,9 @@ namespace UeDtLauncher;
 internal sealed partial class PortableUninstall
 {
     private string? pcName;
+    private bool credentialDataHomeMismatch;
+    private const string CredentialDataHomeNotice =
+        "등록할 때와 인증키 저장 위치가 다릅니다. 두 위치의 키를 보존합니다. 등록할 때의 XDG_DATA_HOME 환경에서 제거를 다시 실행하세요.";
 
     private bool ReadRegistrationFiles(UninstallFile? binary)
     {
@@ -41,6 +44,12 @@ internal sealed partial class PortableUninstall
             }
             pcName = body.GetProperty("pcName").GetString();
             if (config.Security.CredentialName is { } name && !Paths.Equals(pcName, name)) return false;
+            if (body.TryGetProperty("dataHome", out var dataHome) &&
+                (dataHome.ValueKind != JsonValueKind.String || !Paths.Equals(dataHome.GetString(), LinuxUserData.DataHome())))
+            {
+                credentialDataHomeMismatch = true;
+                Block(receipt, CredentialDataHomeNotice);
+            }
             requests = body.GetProperty("requests").GetString();
             var digest = Convert.ToHexString(SHA256.HashData(body.GetProperty("profile").GetBytesFromBase64()));
             FileEntry(profile, "설치 폴더에 보관한 등록 프로필 사본", digest: digest);
@@ -91,7 +100,7 @@ internal sealed partial class PortableUninstall
                         var trustHash = Convert.ToHexString(SHA256.HashData(
                             System.Text.Encoding.UTF8.GetBytes(record.Profile.PublicKeyPem.Trim() + "\n")));
                         FileEntry(trust, "이 등록의 서명 공개키 사본", order: 95, digest: trustHash);
-                        if (record.PendingId is { } pending)
+                        if (!credentialDataHomeMismatch && record.PendingId is { } pending)
                         {
                             var name = EnrollmentWizard.PendingName(session, pending);
                             var keyPath = DeviceCredentials.PathFor(name, windowsAccount?.CredentialLayout ?? DeviceCredentials.StorageLayout("portable"));

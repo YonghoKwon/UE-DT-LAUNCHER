@@ -325,9 +325,19 @@ def verify_guided_h3_m1_m2(assets, upload, home, root, server, settings,
         perm_cmd = [*driver, str(perm_upload), str(perm_install), str(perm_config), str(perm_request), "perm-pc"]
         env_data = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
                         XDG_DATA_HOME=str(perm_data), PYTHONIOENCODING="ascii:strict")
+        intake_before = snapshot_tree([perm_upload])
+        for overlap in (perm_upload, perm_upload / "inside", perm_upload.parent):
+            result = subprocess.run(perm_cmd, cwd=root, env=dict(env_data, XDG_DATA_HOME=str(overlap)),
+                                    stdin=subprocess.DEVNULL, capture_output=True)
+            assert result.returncode == 1 and "데이터 폴더가 겹칩니다" in result.stderr.decode("utf-8")
+            assert snapshot_tree([perm_upload]) == intake_before and not perm_install.exists()
         declined = subprocess.run(perm_cmd, cwd=root, env=env_data, stdin=subprocess.DEVNULL, capture_output=True)
         declined_out = (declined.stdout + declined.stderr).decode("utf-8")
-        assert declined.returncode == 1 and "chmod go-w -- " in declined_out, declined_out
+        assert declined.returncode == 1 and "chmod go-w -- " in declined_out and str(perm_data) in declined_out, declined_out
+        share = operator_error(declined_out[declined_out.index(HEADER):], "enroll-prepare", 1)
+        raw = share.with_name(share.name.removesuffix(".share.log"))
+        for log in (raw, share, *perm_install.glob("**/crash-*.json")):
+            assert str(perm_data) not in log.read_text(encoding="utf-8-sig"), log
         assert stat.S_IMODE(perm_data.lstat().st_mode) == 0o775
         master, slave = pty.openpty()
         try:

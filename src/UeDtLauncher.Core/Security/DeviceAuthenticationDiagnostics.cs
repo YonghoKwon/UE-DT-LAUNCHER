@@ -42,8 +42,9 @@ internal static class DeviceAuthenticationDiagnostics
             if (matchingName is not null)
                 throw new DeviceAuthenticationException("credential-name-mismatch", new(name, name, matchingName));
             if (OperatingSystem.IsLinux() && layout is not null && FindLegacyKey(name) is { } legacy)
-                throw new CredentialPathAdvice("credential-missing", $"예전 위치에서 이 계정의 인증키를 찾았습니다. {legacy}",
-                    "이 경로를 관리자에게 알려 기존 등록의 인증키 복구를 요청하세요.");
+                throw new CredentialPathAdvice("credential-missing", "예전 위치에서 이 계정의 인증키를 찾았습니다.",
+                    "이 경로를 관리자에게 알려 기존 등록의 인증키 복구를 요청하세요.",
+                    $"예전 위치에서 이 계정의 인증키를 찾았습니다. {legacy}");
             throw new DeviceAuthenticationException("credential-missing");
         }
         catch (CredentialPathAdvice) { throw; }

@@ -7,10 +7,8 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
     internal static LauncherGuidance For(Exception error, bool includeLocalPath)
     {
         var code = LauncherFailure.Code(error);
-        if (includeLocalPath)
-            for (Exception? current = error; current is not null; current = current.InnerException)
-                if (current is CredentialPathAdvice advice)
-                    return new(LocalCredentialText(advice.Message), LocalCredentialText(advice.NextAction), "user");
+        if (includeLocalPath && CredentialPathAdvice.From(error) is { } advice)
+            return new(LocalCredentialText(advice.LocalMessage), LocalCredentialText(advice.NextAction), "user");
         if (code is "install-path-too-long" or "install-path-conflict")
         {
             for (Exception? current = error; current is not null; current = current.InnerException)

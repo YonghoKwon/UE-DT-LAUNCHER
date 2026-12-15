@@ -117,7 +117,8 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         {
             var key = DeviceCredentials.PathFor(credential,
                 windowsAccount?.CredentialLayout ?? DeviceCredentials.StorageLayout(config));
-            if (registrations.Unknown.Count == 0 && !registrations.SharesCredential(credential))
+            if (credentialDataHomeMismatch) Keep(key, CredentialDataHomeNotice);
+            else if (registrations.Unknown.Count == 0 && !registrations.SharesCredential(credential))
                 FileEntry(key, "이 등록만 쓰는 장치 키", order: 80);
             else Keep(key, "공유 키이거나 공유 여부를 확인할 수 없습니다.");
         }

@@ -3,11 +3,19 @@ using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher;
 
-internal sealed class CredentialPathAdvice(string code, string message, string nextAction)
+internal sealed class CredentialPathAdvice(string code, string message, string nextAction, string? localMessage = null)
     : UnauthorizedAccessException(message)
 {
     internal string Code { get; } = code;
+    internal string LocalMessage { get; } = localMessage ?? message;
     internal string NextAction { get; } = nextAction;
+
+    internal static CredentialPathAdvice? From(Exception error)
+    {
+        for (Exception? current = error; current is not null; current = current.InnerException)
+            if (current is CredentialPathAdvice advice) return advice;
+        return null;
+    }
 }
 
 [SupportedOSPlatform("linux")]
@@ -110,7 +118,8 @@ internal static class LinuxCredentialDirectories
     }
 
     private static CredentialPathAdvice Denied(string path, string advice) =>
-        new("credential-access-denied", $"인증키 경로 권한을 확인할 수 없습니다. {path}", advice);
+        new("credential-access-denied", "인증키 경로 권한을 확인할 수 없습니다.", advice,
+            $"인증키 경로 권한을 확인할 수 없습니다. {path}");
 
     private static string Mode(uint mode) => Convert.ToString(mode & 0xfff, 8).PadLeft(4, '0');
     private static string ShellQuote(string path) => "'" + path.Replace("'", "'\\''", StringComparison.Ordinal) + "'";

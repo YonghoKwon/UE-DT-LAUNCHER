@@ -398,15 +398,18 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
 def invoke(stage, launcher, args, unconfirmed=None, stdin_data=None):
     fd, log = tempfile.mkstemp(prefix="uedt-" + stage + "-", suffix=".log", dir="/tmp")
     try:
-        env = dict(os.environ, UEDT_OPERATOR_PARENT="1")
+        display_fd = sys.stderr.fileno()
+        # Use a descriptor above stdout/stderr so that the child can keep advice out of the captured log.
         with os.fdopen(fd, "wb") as stream:
+            display_fd = os.dup(display_fd)
             command = [sys.executable, "-I", "-B", str(INSTALLER), "--run", str(launcher), *args]
-            if stdin_data is None:
-                result = subprocess.call(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
-            else:
-                completed = subprocess.run(command, input=stdin_data, env=env,
-                                           stdout=stream, stderr=subprocess.STDOUT)
+            try:
+                env = dict(os.environ, UEDT_OPERATOR_PARENT="1", UEDT_CREDENTIAL_ADVICE_FD=str(display_fd))
+                completed = subprocess.run(command, input=stdin_data, env=env, stdout=stream,
+                                           stderr=subprocess.STDOUT, pass_fds=(display_fd,))
                 result = completed.returncode
+            finally:
+                os.close(display_fd)
         with open(log, "rb") as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer)
             sys.stdout.buffer.flush()
@@ -572,6 +575,11 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
     archive = Path(archive_dir) / "launcher-linux-x64.tar.gz"
     upload, install, config, request = map(Path, (upload, install, config, request))
     data_home = linux_data_home()
+    intake_location = upload.resolve(strict=False)
+    data_location = data_home.resolve(strict=False)
+    if (intake_location == data_location or intake_location in data_location.parents or
+            data_location in intake_location.parents):
+        raise InstallError("반입 폴더와 인증키 데이터 폴더가 겹칩니다. 서로 다른 위치를 지정한 뒤 다시 실행하세요.")
     if (config == install or request == install or request in install.parents or
             request == config or request in config.parents or config in request.parents or
             (install in config.parents and config.parent != install) or

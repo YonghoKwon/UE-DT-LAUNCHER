@@ -368,6 +368,49 @@ def test_linux_behavior():
         bad_dir.chmod(0o700)
         print("PASS unsafe 0775 parent reports exact path, mode, and chmod command")
 
+        data = root / "portable-data"
+        credentials = data / "UE-DT Launcher/credentials"
+        credentials.parent.mkdir(mode=0o700, parents=True)
+        credentials.mkdir(mode=0o700)
+        (credentials / "probe.keycred").touch(mode=0o600)
+        install = data / "ue-dt-launcher"
+        install.mkdir(mode=0o700)
+        marker = root / "launcher-was-run"
+        binary = install / "UeDtLauncher"
+        binary.write_text("#!/bin/sh\nprintf ran > " + shlex.quote(str(marker)) + "\n", encoding="utf-8")
+        binary.chmod(0o700)
+        settings = install / "launcher.config.json"
+        settings.write_text("{}\n", encoding="utf-8")
+        settings.chmod(0o664)
+        data.chmod(0o775)
+        env = dict(os.environ, HOME=str(root), XDG_DATA_HOME=str(data))
+        env.pop("UE_DT_AGENT_DATA_ROOT", None)
+        for action in ("run", "update"):
+            command = [sys.executable, str(SCRIPT), action, "--launcher", str(binary), "--config", str(settings)]
+            declined = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            assert declined.returncode == 4 and "chmod go-w -- " in declined.stderr, declined.stderr
+            assert not marker.exists() and stat.S_IMODE(settings.stat().st_mode) == 0o664
+            assert stat.S_IMODE(data.stat().st_mode) == 0o775
+        import pty
+        master, slave = pty.openpty()
+        try:
+            os.write(master, b"n\n")
+            refused = subprocess.run(command, env=env, stdin=slave, capture_output=True, text=True, timeout=30)
+            assert refused.returncode == 4 and "계속하려면 y를 입력하세요:" in refused.stderr, refused.stderr
+            assert not marker.exists() and stat.S_IMODE(settings.stat().st_mode) == 0o664
+            assert stat.S_IMODE(data.stat().st_mode) == 0o775
+            settings.chmod(0o600)
+            os.write(master, b"y\n")
+            allowed = subprocess.run([*command[:2], "run", *command[3:]], env=env, stdin=slave,
+                                     capture_output=True, text=True, timeout=30)
+            assert allowed.returncode == 0 and marker.exists(), allowed.stderr
+            assert allowed.stderr.count("계속하려면 y를 입력하세요:") == 1
+            assert stat.S_IMODE(data.stat().st_mode) == 0o755
+        finally:
+            os.close(master)
+            os.close(slave)
+        print("PASS credential preflight precedes launcher validation and settings changes")
+
         # Blocker #2: Real 1.2.0~1.2.2 ~/uedt-linux-values.json schema + no /dt/uedt in standard_candidate_dirs
         import importlib.machinery, importlib.util, pwd
         loader = importlib.machinery.SourceFileLoader("uedt_linux_mod", str(SCRIPT))
