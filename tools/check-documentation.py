@@ -32,7 +32,9 @@ expected = {
     "operations": {"server.md", "release.md", "operational-acceptance.md",
                    "company-update-guide.md", "client-registration-admin.md", "linux-commands.md"},
     "development": {"build-test-release.md", "company-release.md", "engineering-contracts.md", "windows-lab.md"},
-    "images": {"windows-enrollment.png"},
+    "images": {"launcher-icon.png", "windows-app-removal.png", "windows-enrollment.png", "windows-my-apps.png",
+               "windows-project-storage.png", "windows-short-install.png",
+               "windows-update-reapply.png", "windows-update-recovery.png"},
 }
 for folder, entries in expected.items():
     directory = docs / folder
@@ -43,7 +45,7 @@ for folder, entries in expected.items():
         assert all((directory / name).is_file() for name in entries if name.endswith(".md"))
 
 diagram_folder = docs / "diagrams"
-diagram_names = ("overview", "deploy", "enrollment", "launcher-update", "server-update")
+diagram_names = ("overview", "deploy", "enrollment", "delivery-checks", "launcher-update", "server-update")
 diagram_modes = ("light", "dark", "phone", "phone-dark")
 for name in diagram_names:
     assert (diagram_folder / f"{name}.json").is_file(), f"Missing source definition for {name}"

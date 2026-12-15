@@ -40,23 +40,7 @@
       "viewer.lens.copy": "유형 비교 링크 복사"
     },
     "legend": {
-      "entries": {
-        "frontend": {
-          "label": "사람이 하는 일"
-        },
-        "backend": {
-          "label": "서버 처리"
-        },
-        "external": {
-          "label": "복구 작업"
-        },
-        "security": {
-          "label": "확인과 승인"
-        },
-        "database": {
-          "label": "보관한 상태"
-        }
-      }
+      "mode": "hidden"
     }
   },
   "lanes": [
@@ -79,18 +63,20 @@
       "lane": "operator",
       "col": 0,
       "type": "frontend",
-      "label": "파일 6개 준비",
-      "sublabel": "한 폴더에 전송",
-      "width": 152
+      "label": "파일 6개 올리기",
+      "sublabel": "같은 폴더에 전송",
+      "width": 176,
+      "height": 60
     },
     {
       "id": "plan",
       "lane": "operator",
       "col": 1,
       "type": "security",
-      "label": "확인 코드 · 계획",
-      "sublabel": "uedt-server update",
-      "width": 152
+      "label": "반영 전 검사",
+      "sublabel": "승인 코드 · 계획 확인",
+      "width": 176,
+      "height": 60
     },
     {
       "id": "confirm",
@@ -99,117 +85,92 @@
       "type": "frontend",
       "label": "반영 승인",
       "sublabel": "키 백업 암호 입력",
-      "width": 152
+      "width": 176,
+      "height": 60
     },
     {
       "id": "apply",
       "lane": "server",
-      "col": 3,
+      "col": 0,
       "type": "backend",
-      "label": "반영",
-      "sublabel": "서버 · 권장판",
-      "width": 152
+      "label": "서버 전환",
+      "sublabel": "설정과 권장판 적용",
+      "width": 176,
+      "height": 60
     },
     {
       "id": "verify",
       "lane": "server",
-      "col": 4,
+      "col": 1,
       "type": "security",
-      "label": "결과 확인",
-      "sublabel": "현재판과 직전판 보존",
-      "width": 152
+      "label": "전환 결과 확인",
+      "sublabel": "현재판 · 직전판 보존",
+      "width": 176,
+      "height": 60
     },
     {
       "id": "otherRetry",
       "lane": "recovery",
-      "col": 3,
+      "col": 0,
       "type": "external",
       "label": "중단 후 이어가기",
-      "sublabel": "같은 update 재실행",
-      "width": 152
+      "sublabel": "같은 update 다시 실행",
+      "width": 176,
+      "height": 60
     },
     {
       "id": "otherRestore",
       "lane": "recovery",
-      "col": 4,
+      "col": 1,
       "type": "external",
-      "label": "이전 서버 복구",
+      "label": "이전 버전으로",
       "sublabel": "uedt-server rollback",
-      "width": 152
-    },
-    {
-      "id": "otherKeep",
-      "lane": "recovery",
-      "col": 5,
-      "type": "database",
-      "label": "현장 PC 유지",
-      "sublabel": "이미 받은 런처 유지",
-      "width": 152
-    },
-    {
-      "id": "done",
-      "lane": "server",
-      "col": 5,
-      "type": "backend",
-      "label": "반영 완료",
-      "sublabel": "현재판 확인",
-      "width": 152
+      "width": 176,
+      "height": 60
     }
   ],
   "edges": [
     {
-      "id": "upload-plan",
       "from": "upload",
-      "to": "plan"
+      "to": "plan",
+      "fromSide": "right",
+      "toSide": "left"
     },
     {
-      "id": "plan-confirm",
       "from": "plan",
-      "to": "confirm"
+      "to": "confirm",
+      "fromSide": "right",
+      "toSide": "left"
     },
     {
-      "id": "confirm-apply",
       "from": "confirm",
-      "to": "apply"
+      "to": "apply",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "drop"
     },
     {
-      "id": "apply-verify",
       "from": "apply",
-      "to": "verify"
+      "to": "verify",
+      "fromSide": "right",
+      "toSide": "left"
     },
     {
-      "id": "apply-otherRetry",
       "from": "apply",
       "to": "otherRetry",
-      "label": "작업 중단",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "중단",
       "variant": "dashed"
     },
     {
-      "id": "verify-otherRestore",
       "from": "verify",
       "to": "otherRestore",
-      "label": "문제가 있으면 복구",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "문제가 있으면",
       "variant": "security"
-    },
-    {
-      "id": "otherRestore-otherKeep",
-      "from": "otherRestore",
-      "to": "otherKeep"
-    },
-    {
-      "id": "verify-done",
-      "from": "verify",
-      "to": "done",
-      "variant": "emphasis"
     }
-  ],
-  "mainPath": [
-    "upload",
-    "plan",
-    "confirm",
-    "apply",
-    "verify",
-    "done"
   ],
   "cards": [
     {

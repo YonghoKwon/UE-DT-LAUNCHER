@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "배포 확인 과정",
+    "output": "delivery-checks-phone.html",
+    "locale": "ko",
+    "animation": "none",
+    "feedback_links": false,
+    "quality_profile": "showcase",
+    "visual_preset": "signal-flow",
+    "legend": {
+      "mode": "hidden"
+    },
+    "translations": {
+      "viewer.owner.lens": "유형 비교",
+      "viewer.owner.focus": "요소 선택",
+      "viewer.export.reachRequired": "그림을 저장하려면 먼저 관련 연결을 확인하세요.",
+      "viewer.export.direction.upstream": "이 요소로 들어오는 연결",
+      "viewer.export.error.reachState": "관련 연결을 저장하지 못했습니다.",
+      "viewer.guide.inspecting": "구성 요소 확인 중",
+      "viewer.guide.route.hint": "두 요소가 어떻게 연결되는지 확인합니다.",
+      "viewer.guide.map.hint": "전체 그림과 현재 위치를 봅니다.",
+      "viewer.guide.lens": "요소 유형 비교",
+      "viewer.guide.fact.node.one": "구성 요소 {count}개",
+      "viewer.guide.fact.node.other": "구성 요소 {count}개",
+      "viewer.passport.eyebrow": "선택한 요소",
+      "viewer.passport.reach": "관련 연결",
+      "viewer.passport.reach.trace": "관련 연결 보기",
+      "viewer.passport.upstream": "들어오는 연결",
+      "viewer.passport.upstream.trace": "이 요소로 들어오는 연결 보기",
+      "viewer.passport.close": "요소 설명 닫기",
+      "viewer.passport.reach.upstream.one": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.upstream.other": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.noUpstream": "들어오는 요소가 없습니다",
+      "viewer.route.pickTwo": "그림에서 요소 두 개를 선택하세요",
+      "viewer.route.pickOne": "그림에서 요소 하나를 선택하세요",
+      "viewer.route.distinct": "경로를 보려면 서로 다른 요소 두 개를 선택하세요.",
+      "viewer.lens.eyebrow": "요소 유형 비교",
+      "viewer.lens.close": "유형 비교 닫기",
+      "viewer.lens.instruction": "요소의 유형을 두 개까지 골라 관련 연결을 확인합니다.",
+      "viewer.lens.kinds": "요소 유형",
+      "viewer.lens.copy": "유형 비교 링크 복사"
+    },
+    "viewBox": [
+      360,
+      538
+    ]
+  },
+  "layout": {
+    "mode": "grid"
+  },
+  "components": [
+    {
+      "id": "request",
+      "type": "security",
+      "label": "요청 서명 검사",
+      "sublabel": "서명 오류면 거부",
+      "pos": [
+        47,
+        30
+      ],
+      "size": [
+        266,
+        64
+      ],
+      "explanation": "서버가 등록 PC의 공개키로 요청의 서명을 검증합니다."
+    },
+    {
+      "id": "access",
+      "type": "security",
+      "label": "PC 권한 확인",
+      "sublabel": "권한 없으면 받지 못함",
+      "pos": [
+        47,
+        129
+      ],
+      "size": [
+        266,
+        64
+      ],
+      "explanation": "서버가 등록 PC에 허용된 프로젝트와 환경·채널을 확인합니다."
+    },
+    {
+      "id": "signature",
+      "type": "frontend",
+      "label": "목록·배포 서명",
+      "sublabel": "서명 오류면 중단",
+      "pos": [
+        47,
+        228
+      ],
+      "size": [
+        266,
+        64
+      ],
+      "explanation": "런처가 배포 목록과 배포 정보의 서명을 신뢰 키로 확인합니다."
+    },
+    {
+      "id": "hash",
+      "type": "frontend",
+      "label": "파일 해시 대조",
+      "sublabel": "불일치하면 중단",
+      "pos": [
+        47,
+        327
+      ],
+      "size": [
+        266,
+        64
+      ],
+      "explanation": "내려받은 파일의 SHA-256을 배포 정보에 적힌 값과 대조합니다."
+    },
+    {
+      "id": "install",
+      "type": "backend",
+      "label": "파일 설치",
+      "sublabel": "검증한 파일 적용",
+      "pos": [
+        47,
+        426
+      ],
+      "size": [
+        266,
+        64
+      ],
+      "explanation": "필수 검증을 통과한 파일을 설치에 사용합니다."
+    }
+  ],
+  "connections": [
+    {
+      "from": "request",
+      "to": "access",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "access",
+      "to": "signature",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "signature",
+      "to": "hash",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "hash",
+      "to": "install",
+      "fromSide": "bottom",
+      "toSide": "top"
+    }
+  ]
+}
