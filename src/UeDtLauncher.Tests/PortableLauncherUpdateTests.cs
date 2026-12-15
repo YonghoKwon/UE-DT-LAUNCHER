@@ -279,7 +279,7 @@ public sealed class PortableLauncherUpdateTests
         Assert.Equal(before.Previous, rolledBack.Previous);
         Assert.Equal(before.AcceptedAttempt, rolledBack.AcceptedAttempt);
         Assert.Equal(before.PreviousAcceptedAttempt, rolledBack.PreviousAcceptedAttempt);
-        Assert.Equal([otherOrigin, otherVersion], rolledBack.Failures!);
+        Assert.Equal([otherOrigin, otherVersion, new LauncherUpdateFailure(next, PortableLauncherUpdate.ManualRecoveryHold)], rolledBack.Failures!);
         Assert.Equal(otherOrigin, Assert.Single(other.ReadState().Failures!));
         Assert.Equal(activeBytes, File.ReadAllBytes(update.Executable(active)));
         Assert.Equal(previousBytes, File.ReadAllBytes(update.Executable(previous)));
@@ -364,6 +364,57 @@ public sealed class PortableLauncherUpdateTests
             Assert.Null(recovered.Trial);
             Assert.Null(recovered.Recovery);
         }
+    }
+
+    [Theory]
+    [InlineData("startup-verification-failed", true)]
+    [InlineData("manifest-verification", false)]
+    public async Task NewFailureTakesPriorityOverRolledBackCandidate(string reason, bool recoverable)
+    {
+        using var fixture = new Fixture();
+        var old = new LauncherUpdateSlot("1.2.5", new string('a', 64), Origin);
+        var newer = new LauncherUpdateSlot("1.2.6", new string('b', 64), Origin);
+        var path = Path.Combine(fixture.Root, "launcher.config.json");
+        var receipt = PortableLauncherUpdate.RecoveryFor(old, path);
+        var failure = new LauncherUpdateFailure(newer, reason);
+        var state = new LauncherUpdateState(Recovery: receipt, Failures: [failure]);
+        Assert.Equal(recoverable, fixture.Update.CanRollBackFailure(state, failure));
+        Assert.False(fixture.Update.CanQueueRecovery(state, receipt, path));
+        if (!recoverable) return;
+        fixture.Update.Save(state);
+        fixture.Update.RollBackFailure(failure, path, CancellationToken.None);
+        var newerReceipt = fixture.Update.ReadState().Recovery;
+        Assert.Equal(newer, newerReceipt?.Slot);
+        // A 1.2.3 writer preserves the failure array and omits the new receipt field.
+        fixture.Update.Save(fixture.Update.ReadState() with { Recovery = null });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var distribution = fixture.Client(null, timeout, old.Version);
+        Assert.Equal(LauncherUpdateReason.CandidateRejected, await fixture.Update.StageAsync(fixture.Config, "1.2.4", timeout.Token, distribution));
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Fact]
+    public async Task RestartMustRecheckRecommendationForTheExactRolledBackCandidate()
+    {
+        using var fixture = new Fixture();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var oldCatalog = fixture.Client(null, timeout, "1.2.5");
+        Assert.Equal(LauncherUpdateReason.Ready, await fixture.Update.StageAsync(fixture.Config, "1.2.4", timeout.Token, oldCatalog));
+        var staged = fixture.Update.ReadState();
+        var candidate = staged.Pending!;
+        var rejection = fixture.Update.Reject(staged, candidate, "startup-verification-failed");
+        var path = Path.Combine(fixture.Root, "launcher.config.json");
+        fixture.Update.RollBackFailure(Assert.Single(rejection.Failures!), path, timeout.Token);
+        var before = fixture.Update.ReadState();
+        var receipt = Assert.IsType<LauncherUpdateRecovery>(before.Recovery);
+        Assert.True(await fixture.Update.AuthorizeAsync(fixture.Config, candidate, timeout.Token, oldCatalog));
+        using var newCatalog = fixture.Client(null, timeout, "1.2.6");
+        Assert.False(await fixture.Update.AuthorizeAsync(fixture.Config, candidate, timeout.Token, newCatalog));
+        var afterRestart = new PortableLauncherUpdate(fixture.Root, fixture.PlatformId, "general").ReadState();
+        Assert.Equal(receipt, afterRestart.Recovery);
+        Assert.Null(afterRestart.Pending);
+        Assert.Null(afterRestart.Trial);
+        Assert.Equal(before.Failures, afterRestart.Failures);
     }
 
     [Theory]

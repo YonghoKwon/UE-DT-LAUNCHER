@@ -7,6 +7,7 @@ internal sealed record LauncherUpdateRecovery(LauncherUpdateSlot Slot, string Co
 
 internal sealed partial class PortableLauncherUpdate
 {
+    internal const string ManualRecoveryHold = "manual-recovery-hold";
     internal PortableLauncherUpdate OtherProfile() => new(root, platform, profile == "general" ? "developer" : "general");
 
     internal static bool SameRelease(LauncherUpdateSlot left, LauncherUpdateSlot right) =>
@@ -14,12 +15,13 @@ internal sealed partial class PortableLauncherUpdate
 
     internal LauncherUpdateFailure? LatestRecoveryFailure(LauncherConfig config, LauncherUpdateState state,
         string runningVersion) => Version.TryParse(runningVersion, out var running)
-        ? state.Failures?.LastOrDefault(failure => failure.Slot.Origin == Origin(config) &&
-            Version.Parse(failure.Slot.Version) > running)
+        ? state.Failures?.Where(failure => failure.Reason != ManualRecoveryHold && failure.Slot.Origin == Origin(config) &&
+            Version.Parse(failure.Slot.Version) > running).OrderBy(failure => Version.Parse(failure.Slot.Version)).LastOrDefault()
         : null;
 
     internal bool CanRollBackFailure(LauncherUpdateState state, LauncherUpdateFailure failure) =>
-        state.Recovery is null && (state.Pending is null || state.Pending == failure.Slot) &&
+        (state.Recovery is not { } receipt || !SameRelease(receipt.Slot, failure.Slot)) &&
+        (state.Pending is null || state.Pending == failure.Slot) &&
         (state.Trial is null || state.Trial == failure.Slot && state.TrialAttempt == failure.Attempt) &&
         failure.Reason is "startup-timeout" or "candidate-exited" or "interrupted-trial" or "startup-verification-failed" &&
         IsUnconfirmedCandidate(state, failure.Slot) &&
@@ -32,25 +34,55 @@ internal sealed partial class PortableLauncherUpdate
     internal static LauncherUpdateRecovery RecoveryFor(LauncherUpdateSlot slot, string configPath) =>
         new(slot, Digest(OperatingSystem.IsWindows() ? Path.GetFullPath(configPath).ToUpperInvariant() : Path.GetFullPath(configPath)));
 
+    internal static string RecoveryBinding(LauncherUpdateRecovery receipt) => Digest(JsonSerializer.Serialize(receipt, JsonFiles.Options));
+
     // The caller holds the profile update and session leases. Leave the slot on disk for an explicit re-apply.
-    internal void RollBackFailure(LauncherUpdateFailure failure, string configPath, CancellationToken token)
+    internal string RollBackFailure(LauncherUpdateFailure failure, string configPath, CancellationToken token,
+        bool legacyFirstUpdate = false)
     {
-        var state = ReadState();
+        string? original = null;
+        var state = ReadState((_, maximum) => original = ReadBounded(StatePath, maximum));
         if (!CanRollBackFailure(state, failure)) throw new InvalidDataException("The launcher failure changed.");
+        if (legacyFirstUpdate && (state.Pending is not null || state.Trial is not null || state.Recovery is not null ||
+            state.Active is { } active && Version.Parse(active.Version) >= new Version(1, 2, 4) ||
+            failure.Slot.Version != "1.2.4"))
+            throw new InvalidDataException("The launcher state is not a first update from a legacy version.");
+        var failures = (state.Failures ?? []).Where(item => item != failure).ToList();
+        // Legacy bootstraps keep failure entries when they publish a new snapshot.
+        // Keep an automatic-retry hold in that compatible field even if the receipt is lost.
+        if (!legacyFirstUpdate)
+        {
+            if (state.Recovery is { } previous && !failures.Any(item => SameRelease(item.Slot, previous.Slot)))
+                failures.Add(new(previous.Slot, ManualRecoveryHold));
+            failures.Add(new(failure.Slot, ManualRecoveryHold));
+        }
+        if (failures.Count > 1024 || original is null) throw new InvalidDataException("The launcher recovery history is full.");
+        token.ThrowIfCancellationRequested();
+        var backupName = profile + "." + Guid.NewGuid().ToString("N") + ".undo.bak";
+        var backup = PathFor("launcher-update-state", backupName);
+        using (var guard = BindWriteParent(backup))
+        using (var output = CreateUpdateFile(backup))
+        {
+            output.Write(System.Text.Encoding.UTF8.GetBytes(original));
+            output.Flush(flushToDisk: true);
+        }
         token.ThrowIfCancellationRequested();
         Save(state with
         {
             Pending = null, Trial = null, TrialAttempt = null,
-            Failures = (state.Failures ?? []).Where(item => item != failure).ToArray(),
-            Recovery = RecoveryFor(failure.Slot, configPath)
+            Failures = failures.ToArray(),
+            Recovery = legacyFirstUpdate ? null : RecoveryFor(failure.Slot, configPath)
         });
         if (OperatingSystem.IsWindows()) RemoveFailureProofs(state, failure);
+        return backupName;
     }
 
     internal bool CanQueueRecovery(LauncherUpdateState state, LauncherUpdateRecovery receipt, string configPath) =>
         state.Recovery == receipt && receipt.ConfigHash == RecoveryFor(receipt.Slot, configPath).ConfigHash &&
         state.Pending is null && state.Trial is null && IsUnconfirmedCandidate(state, receipt.Slot) &&
-        state.Failures?.Any(failure => SameRelease(failure.Slot, receipt.Slot)) != true;
+        state.Failures?.Any(failure => (failure.Reason != ManualRecoveryHold && failure.Slot.Origin == receipt.Slot.Origin &&
+            Version.Parse(failure.Slot.Version) >= Version.Parse(receipt.Slot.Version)) ||
+            (failure.Reason == ManualRecoveryHold && SameRelease(failure.Slot, receipt.Slot) && failure.Slot != receipt.Slot)) != true;
 
     // The controller queues the candidate only once the previous process has exited and the leases are acquired.
     internal LauncherUpdateState QueueRecovery(LauncherUpdateRecovery receipt, string configPath, string attempt, CancellationToken token)
@@ -60,7 +92,8 @@ internal sealed partial class PortableLauncherUpdate
             throw new InvalidDataException("The launcher recovery changed.");
         token.ThrowIfCancellationRequested();
         // Even a legacy bootstrap rejects an interrupted trial instead of applying it on the next launch.
-        var queued = state with { Pending = receipt.Slot, Trial = receipt.Slot, TrialAttempt = attempt, Recovery = null };
+        var queued = state with { Pending = receipt.Slot, Trial = receipt.Slot, TrialAttempt = attempt, Recovery = null,
+            Failures = state.Failures?.Where(failure => failure.Slot != receipt.Slot || failure.Reason != ManualRecoveryHold).ToArray() };
         Save(queued);
         return queued;
     }

@@ -79,8 +79,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
             var state = ReadState();
             if (state.StorageLimited) return "런처 업데이트 저장 한도(4 GiB) 도달 — 관리자에게 이전 슬롯 정리 요청";
             if (state.Pending is not null) return ReadyNotice;
-            var failure = state.Failures?.LastOrDefault(failure => state.Active is null ||
-                Version.Parse(failure.Slot.Version) > Version.Parse(state.Active.Version));
+            var failure = state.Failures?.LastOrDefault(failure => failure.Reason != ManualRecoveryHold &&
+                (state.Active is null || Version.Parse(failure.Slot.Version) > Version.Parse(state.Active.Version)));
             return failure is null ? null : FailureNotice(failure);
         }
     }
@@ -542,9 +542,11 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         }
     }
 
-    internal async Task<bool> AuthorizeAsync(LauncherConfig config, LauncherUpdateSlot slot, CancellationToken token)
+    internal async Task<bool> AuthorizeAsync(LauncherConfig config, LauncherUpdateSlot slot, CancellationToken token,
+        HttpClient? testClient = null)
     {
-        using var client = SecureHttpClientFactory.Create(config);
+        using var ownedClient = testClient is null ? SecureHttpClientFactory.Create(config) : null;
+        var client = testClient ?? ownedClient!;
         var recommendation = await RecommendedAsync(config, client, token);
         if (recommendation?.Version != slot.Version || Origin(config) != slot.Origin) return false;
         var (json, _, _) = await ReadReleaseAsync(config, client, recommendation, token);
