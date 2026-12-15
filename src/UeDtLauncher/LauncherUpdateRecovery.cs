@@ -196,7 +196,7 @@ internal static partial class LauncherUpdateStartup
                 using var parent = Process.GetProcessById(pid);
                 _ = parent.SafeHandle;
                 if (parent.MainModule?.FileName is not { } image || !WindowsPathLease.SameLocalFile(executable, image)) return 1;
-                WritePhaseAsync(pipe, 1, startup.Token).GetAwaiter().GetResult();
+                WritePhaseAsync(pipe, 1, startup.Token).AsTask().GetAwaiter().GetResult();
                 ReadPhaseAsync(pipe, 2, startup.Token).GetAwaiter().GetResult();
                 if (!parent.WaitForExit(30_000)) return 1;
             }
