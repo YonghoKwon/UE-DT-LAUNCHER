@@ -58,7 +58,7 @@ CHAPTER_TITLES = (
 COMMAND_CHAPTERS = {1, 2, 3, 4, 5, 6, 8}
 REQUIRED_BLOCK_COUNTS = {1: (0, 1), 2: (1, 1, 0, 1), 3: (1,), 4: (1, 1, 1, 2),
                          5: (0,), 6: (1, 0, 1, 0), 8: (1, 1, 1, 1, 1)}
-APP_STEPS = (0, 0, 0, 1, 0, 1, 1)
+MODERN_BLOCK_COUNTS = {**REQUIRED_BLOCK_COUNTS, 2: (1, 1, 0, 1, 0), 8: (0, 0, 0, 1, 0, 1, 1)}
 GENERAL_EXE_TOKEN = "@GENERAL_EXE_SHA256@"
 FIRST_START_STEP = "[선택] 1.2.3에서 1.2.4 첫 시작에 실패한 경우"
 GUIDE_VERSION = re.compile(r"# DT 런처 (\d+\.\d+\.\d+) 반영 가이드\n")
@@ -417,7 +417,8 @@ def check_short_guide(text, approved_hashes):
                     "10장 단계별 경고 짝")
         needs_commands = int(chapter[1]) in COMMAND_CHAPTERS
         require(bool(required) == needs_commands, f"{chapter[1]}장 필수 단계")
-        expected_counts = APP_STEPS if modern and chapter[1] == "8" else REQUIRED_BLOCK_COUNTS.get(int(chapter[1]), ())
+        block_counts = MODERN_BLOCK_COUNTS if modern else REQUIRED_BLOCK_COUNTS
+        expected_counts = block_counts.get(int(chapter[1]), ())
         require(tuple(required_blocks) == expected_counts,
                 f"{chapter[1]}장 필수 단계 실행 블록")
         if modern and chapter[1] == "1":
@@ -425,6 +426,10 @@ def check_short_guide(text, approved_hashes):
                     "1장 기본 서버 업데이트 한 줄")
         if modern and chapter[1] == "3":
             require(mandatory_commands == ["uedt-linux update"], "3장 기본 Linux 업데이트 한 줄")
+        if modern and chapter[1] == "2":
+            steps = dict(split_steps(body))
+            require("(#first-server-apps)" in steps.get("5/5 첫 PC용 권장판 준비", ""),
+                    "2장 최초 권장판 필수 단계")
         if modern and chapter[1] == "7":
             if version[1] == "1.2.4":
                 require(len(first_start_blocks) == 1 and len(first_start_blocks[0].splitlines()) == 3 and
@@ -468,8 +473,17 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         'c=$2', "c='/home/demo-linux-user/config/pc.json'")
     require(help_details is not None and set(help_details) == set(HELP_COMMANDS),
             "1.2.3 가이드에는 두 도구의 실제 도움말이 필요합니다.")
+    start_version = (
+        f"1.2.3에서 {version} 버전으로 올립니다. 1장과 3장의 짧은 명령과 5장의 Windows 화면을 사용합니다. "
+        f"이미 {version} 이상이면 업데이트 장을 건너뜁니다.\n\n"
+        f"1.2.3보다 이전 버전에서 직접 올리는 경로는 {version} 최종 반영에서 확인하지 않았습니다."
+        if version == "1.2.4" else
+        f"승인된 릴리스의 적용 범위를 확인한 뒤 {version} 버전으로 올립니다. "
+        f"이미 {version} 이상이면 업데이트 장을 건너뜁니다."
+    )
     fields = {
         "VERSION": version, "TAG": tag, "COMMIT": commit, "PRIVATE_NOTICE": "",
+        "START_VERSION": start_version,
         "SERVER_BOOT": server, "SERVER_INIT": server.replace(' update --code ', ' init --code '),
         "LINUX_REPAIR": linux, "CODE": records["ue-dt-server-rhel84.tar.gz"][1][:16],
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records["launcher-win-x64.zip"][1],

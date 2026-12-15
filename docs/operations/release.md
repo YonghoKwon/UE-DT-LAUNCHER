@@ -41,7 +41,7 @@ Windows 개발자 PC에서 `Get-Location`과 `Get-Item -LiteralPath <경로>`, L
 
 ## 기본 FTP 반입과 게시
 
-**UE 패키지 개발자 / FTP 클라이언트**에서 ZIP 이름·크기·SHA-256을 `.release.json`의 `packageFile`, `packageSize`, `packageSha256`과 대조합니다. 독립 사본을 남겨 두고 `ftp-inbox` 바로 아래에 두 파일을 바이너리 모드로 직접 올립니다. 번들 배치의 서버 절대 경로는 `/dt/store/ftp-inbox`이며 FTP 화면에서는 다르게 보일 수 있습니다.
+**UE 패키지 개발자 / FTP 클라이언트**에서 확장자 앞 이름이 같은 ZIP과 `.release.json` 두 파일을 확인하고 `ftp-inbox` 바로 아래에 바이너리 모드로 올립니다. 전체 SHA-256은 서버가 게시 전에 대조합니다. FTP 폴더 밖에 독립 사본을 보관하는 것을 권장합니다. 서버의 절대 경로는 `/dt/store/ftp-inbox`이며 FTP 화면에서는 다르게 보일 수 있습니다.
 
 ## 접수와 게시 확인
 

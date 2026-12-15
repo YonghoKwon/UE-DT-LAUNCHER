@@ -128,7 +128,7 @@ uedt-linux adopt "$destination" --layout simple --confirm-stopped
 
 ## 런처 업데이트
 
-1.2.0 이상에서 1.2.4로 바로 갱신할 수 있습니다. 1.2.3에서는 등록 계정에서 `uedt-linux update`를 실행합니다. 1.2.2 이하에서 짧은 명령을 준비할 때는 [회사 반영 가이드 3장](../operations/company-update-guide.md#linux와-windows-런처-확인)의 최초 갱신 절차를 사용합니다.
+1.2.3에서 1.2.4 버전으로 올릴 때는 등록 계정에서 `uedt-linux update`를 실행합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="../diagrams/launcher-update-phone-dark.png">
@@ -138,7 +138,7 @@ uedt-linux adopt "$destination" --layout simple --confirm-stopped
 </picture>
 
 - **정상 결과** — 마지막 줄에 `OK active=… doctor=ok`가 표시되며 로그가 있으면 `log=…`가 붙습니다. `uedt-linux status`에서 승인된 활성 버전과 온라인 결과를 다시 확인할 수 있습니다.
-- **안 되면** — 업데이트 폴더 권한 오류가 나오거나 그 뒤 `~/bin/uedt-linux`를 찾지 못하면 오류 경로의 권한과 소유자를 확인합니다. `staging`이 그룹 쓰기 가능 모드 `0775`인 경우가 있습니다. 같은 설치의 경로가 맞으면 가이드 3장의 권한 복구 블록에서 `y`로 승인합니다. 나머지 오류는 직전 정상 슬롯과 연결·디스크·경로를 확인하세요.
+- **안 되면** — 업데이트 폴더 권한 경고 뒤 활성 런처 확인이 실패하면 [회사 반영 가이드 3장](../operations/company-update-guide.md#linux와-windows-런처-확인)의 권한 복구 절차를 사용합니다. `staging`이 그룹 쓰기 가능 모드 `0775`인지 확인하고, 표시된 경로가 같은 설치에 속할 때만 `y`로 승인합니다. 다른 오류는 직전 정상 슬롯과 연결·디스크·경로를 확인하세요.
 
 ## 제거와 로그 정리
 
