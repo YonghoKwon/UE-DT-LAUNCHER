@@ -79,7 +79,7 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 
 기존 고정 실행 파일의 버전은 `--version`, 검증 후 선택된 빌드는 `--build-info`로 확인하세요. 구형 고정 실행 파일에서 `status`를 지원하지 않으면 승인된 고정 실행 파일을 준비한 뒤 같은 설정으로 조회하세요. 설치 후 `--active-launcher-path`를 실행하면 활성 슬롯의 위치를 확인할 수 있습니다.
 
-설치된 슬롯이나 갱신 이력이 없으면 `--active-launcher-path`는 종료 코드 8과 표준 오류 `launcher-slot-absent`를 반환합니다. 조회나 활성 슬롯 검증에 실패하면 해당 오류를 표시합니다.
+활성 슬롯이 없고 갱신 이력도 없거나, 서명과 파일 검증을 통과한 첫 대기 후보만 있으면 `--active-launcher-path`는 종료 코드 8과 표준 오류 `launcher-slot-absent`를 반환합니다. 설치된 기본 런처가 현재 실행 기준이며 대기 후보를 시작하지 않습니다. 활성 확인 기록, 슬롯 서명 또는 파일 검증에 실패하면 오류를 반환합니다.
 
 `update-check --expect <버전> --commit <전체 SHA> --config <설정>`은 검증된 활성 portable 실행 파일로 실행합니다. 성공하면 `OK active=… doctor=ok log=…` 한 줄을 출력합니다. 실패하면 종료 코드와 오류 묶음의 조치를 확인하세요. Windows PowerShell 5.1 및 Linux Bash용 확인 명령은 [반영 가이드](../operations/company-update-guide.md#linux와-windows-런처-확인)에 있습니다.
 

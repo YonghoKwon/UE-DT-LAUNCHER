@@ -41,11 +41,14 @@ public static partial class Program
             catch (Exception error) when (outputPath is null && LauncherUpdateStartup.Expected(error)) { }
         }
         var logDirectory = DiagnosisLogDirectory(configPath, display, useEnrollmentLocation);
+        var firstUpdatePending = online && format == "text" && display is { IsManagedDeployment: false } &&
+            ReadUpdateSummary(managed: false) is { Status: "pending", ActiveVersion: null };
         await WriteDoctorReportAsync(outputPath, configPath, display, format, missingConfig, (writer, savedReportPath) =>
         {
             if (format == "text")
             {
                 writer.WriteLine(DoctorPresentation.FormatText(report));
+                if (firstUpdatePending) writer.WriteLine(PortableLauncherUpdate.ReadyNotice);
                 if (logDirectory is not null) writer.WriteLine("로그 폴더 " + logDirectory);
                 if (savedReportPath is not null) writer.WriteLine("저장한 파일 " + savedReportPath);
             }

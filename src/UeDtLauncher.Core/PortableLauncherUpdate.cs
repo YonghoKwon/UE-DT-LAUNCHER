@@ -135,6 +135,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         !HasUpdateEntries(StateDirectory, path => !IsSlotIndependentEntry(Path.GetFileName(path))) &&
         !UpdatePathExists(StatePath);
 
+    internal bool HasSlotConfirmationRecords() => HasUpdateEntries(StateDirectory, path =>
+        Path.GetExtension(path).Equals(".confirmed", StringComparison.OrdinalIgnoreCase));
+
     private bool IsSlotIndependentEntry(string name)
     {
         if (name is "general.lock" or "general.session.lock" or "developer.lock" or "developer.session.lock" or "storage.lock")
