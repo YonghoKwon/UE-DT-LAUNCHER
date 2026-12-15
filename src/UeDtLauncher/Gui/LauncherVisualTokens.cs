@@ -52,7 +52,7 @@ public static class LauncherVisualTokens
     public static readonly Color Accent = Color.Parse("#05507D");
     public static readonly Color AccentHover = Color.Parse("#043E62");
     public static readonly Color AccentSoft = Color.Parse("#E6F1F7");
-    public static readonly Color PoscoLightBlue = Color.Parse("#00A5E5");
+    public static readonly Color DarkFocusAccent = Color.Parse("#00A5E5");
 
     public static readonly Color Success = Color.Parse("#166534");
     public static readonly Color SuccessSoft = Color.Parse("#E9F8EE");
@@ -102,7 +102,7 @@ public static class LauncherVisualTokens
     internal static Color PrimaryBorderColor(bool dark, bool highContrast) =>
         highContrast || dark ? BorderColor(dark, highContrast) : Accent;
     internal static Color FocusColor(bool dark, bool highContrast) =>
-        highContrast ? Colors.Yellow : dark ? PoscoLightBlue : Accent;
+        highContrast ? Colors.Yellow : dark ? DarkFocusAccent : Accent;
     internal static Color SkeletonColor(bool dark, bool highContrast) =>
         highContrast ? ContrastSkeleton : dark ? DarkSkeleton : LightSkeleton;
 
