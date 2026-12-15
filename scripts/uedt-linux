@@ -4,6 +4,7 @@
 
 import base64
 from collections import namedtuple
+from contextlib import ExitStack
 from difflib import get_close_matches
 import hashlib
 import json
@@ -56,6 +57,114 @@ def oprint(text):
 
 def account_home():
     return Path(pwd.getpwuid(os.geteuid()).pw_dir)
+
+
+def legacy_credential_preflight(launcher, config):
+    """Prepare the established credential for the first run of a 1.2.0–1.2.3 bootstrap."""
+    if os.environ.get("UE_DT_AGENT_DATA_ROOT", "").strip() or os.geteuid() == 0:
+        return
+    home = os.environ.get("HOME", "")
+    home = Path(os.path.normpath("/" + home.lstrip("/"))) if os.path.isabs(home) else account_home()
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    data_home = Path(os.path.normpath("/" + xdg.lstrip("/"))) if os.path.isabs(xdg) else home / ".local/share"
+    directory = data_home / "UE-DT Launcher/credentials"
+    # The current launcher can prepare its own credential. Avoid an extra launch on the healthy path.
+    def needs_check(path):
+        try:
+            info = path.lstat()
+        except OSError:
+            return False
+        return info.st_mode & 0o022 and (info.st_uid != 0 or not info.st_mode & stat.S_ISVTX)
+
+    if not any(needs_check(path) for path in (directory, *directory.parents)):
+        return
+    build = read_build_info(launcher)
+    if not build or build["version"].split("+", 1)[0] not in ("1.2.0", "1.2.1", "1.2.2", "1.2.3"):
+        return
+    settings = read_safe_json(Path(config))
+    security = settings.get("security")
+    if (settings.get("schemaVersion") != 3 or settings.get("deploymentMode") != "portable" or
+            not isinstance(security, dict) or security.get("authenticationMode") != "request-signature-v1"):
+        return
+    name = security.get("credentialName")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        return
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    uid = os.geteuid()
+
+    def mount_id(fd):
+        with open("/proc/self/fdinfo/{}".format(fd), encoding="ascii") as stream:
+            mount = next((line for line in stream if line.startswith("mnt_id:")), None)
+        if mount is None:
+            raise CliError("인증키 폴더의 마운트 정보를 확인할 수 없습니다.", 4)
+        return mount
+
+    def inspect(stack):
+        def opened(path, parent=None):
+            fd = os.open(str(path), flags, dir_fd=parent)
+            stack.callback(os.close, fd)
+            return fd
+
+        current = Path("/")
+        parent = opened(current)
+        changes = []
+        for part in directory.parts[1:]:
+            current /= part
+            try:
+                fd = opened(part, parent)
+            except FileNotFoundError:
+                return [], None
+            except OSError:
+                raise CliError("인증키 경로의 실제 폴더를 확인하세요: {}".format(current), 4)
+            info = os.fstat(fd)
+            mode = stat.S_IMODE(info.st_mode)
+            if info.st_uid not in (0, uid):
+                raise CliError("인증키 폴더 소유자를 관리자에게 확인하세요: {}".format(current), 4)
+            if mode & 0o022 and not (info.st_uid == 0 and mode & stat.S_ISVTX):
+                if (info.st_uid != uid or current in (home, account_home(), directory) or
+                        mode & 0o7000 or mode & 0o700 != 0o700 or
+                        any(ord(char) < 32 or ord(char) == 127 for char in str(current)) or
+                        mount_id(fd) != mount_id(parent)):
+                    raise CliError("인증키 폴더의 소유자·권한·마운트를 관리자에게 확인하세요: {}".format(current), 4)
+                changes.append((current, fd, (info.st_dev, info.st_ino, mode)))
+            parent = fd
+        return changes, parent
+
+    with ExitStack() as stack:
+        changes, parent = inspect(stack)
+        if not changes:
+            return
+        if parent is None or stat.S_IMODE(os.fstat(parent).st_mode) != 0o700 or os.fstat(parent).st_uid != uid:
+            raise CliError("인증키 전용 폴더의 소유자와 0700 권한을 확인하세요: {}".format(directory), 4)
+        key = directory / (name + ".keycred")
+        try:
+            fd = os.open(key.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        except OSError:
+            raise CliError("기존 인증키를 확인하세요: {}".format(key), 4)
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o600:
+            raise CliError("기존 인증키의 소유자와 0600 권한을 관리자에게 확인하세요: {}".format(key), 4)
+        for path, _, (_, _, mode) in changes:
+            eprint("{} ({:04o} → {:04o})".format(path, mode, mode & ~0o022))
+        eprint("다른 계정이 인증키를 바꿔치기하지 못하도록 그룹·기타 쓰기 권한을 제거합니다.")
+        if not sys.stdin.isatty():
+            confirmed = False
+        else:
+            eprint("계속하려면 y를 입력하세요:")
+            confirmed = sys.stdin.readline().strip().lower() == "y"
+        if not confirmed:
+            raise CliError("폴더 권한을 확인한 뒤 실행하세요. chmod go-w -- " +
+                           " ".join(shlex.quote(str(path)) for path, _, _ in changes), 4)
+        for path, _, expected in changes:
+            with ExitStack() as current:
+                rescanned, _ = inspect(current)
+                match = next((item for item in rescanned if item[0] == path and item[2] == expected), None)
+                if match is None:
+                    raise CliError("폴더가 바뀌었습니다. 확인한 뒤 다시 실행하세요: {}".format(path), 4)
+                os.fchmod(match[1], expected[2] & ~0o022)
+                if stat.S_IMODE(os.fstat(match[1]).st_mode) != expected[2] & ~0o022:
+                    raise CliError("변경된 폴더 권한을 확인하세요: {}".format(path), 4)
 
 
 def state_dir():
@@ -782,6 +891,7 @@ def cmd_update(argv):
     if extra:
         raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
     launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    legacy_credential_preflight(launcher, config)
     os.umask(0o077)
     repair_legacy_update_directories(launcher, config)
 
@@ -906,6 +1016,7 @@ def cmd_run(argv):
     split = argv.index("--") if "--" in argv else len(argv)
     launcher_arg, config_arg, rest = parse_common_flags(argv[:split])
     launcher, config = resolve_target(launcher_arg, config_arg)
+    legacy_credential_preflight(launcher, config)
     res = subprocess.run([launcher, "run", "--config", config, *rest, *argv[split:]])
     return res.returncode
 

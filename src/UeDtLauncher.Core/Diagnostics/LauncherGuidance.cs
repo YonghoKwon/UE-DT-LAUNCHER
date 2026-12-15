@@ -7,6 +7,10 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
     internal static LauncherGuidance For(Exception error, bool includeLocalPath)
     {
         var code = LauncherFailure.Code(error);
+        if (includeLocalPath)
+            for (Exception? current = error; current is not null; current = current.InnerException)
+                if (current is CredentialPathAdvice advice)
+                    return new(LocalCredentialText(advice.Message), LocalCredentialText(advice.NextAction), "user");
         if (code is "install-path-too-long" or "install-path-conflict")
         {
             for (Exception? current = error; current is not null; current = current.InnerException)
@@ -40,6 +44,10 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
             ? guidance with { NextAction = $"{seconds}초 이후 다시 시도해 주세요. " + guidance.NextAction }
             : guidance;
     }
+
+    // These strings contain verified local paths. Preserve the shell quoting of the chmod command.
+    private static string LocalCredentialText(string value) =>
+        string.Concat(value.Select(character => char.IsControl(character) ? ' ' : character));
 
     public static LauncherGuidance For(string code) => code switch
     {

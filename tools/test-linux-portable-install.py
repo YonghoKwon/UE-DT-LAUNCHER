@@ -305,8 +305,7 @@ def verify_guided_h3_m1_m2(assets, upload, home, root, server, settings,
                            approved_install, approved_config, approved_request_dir, approved_snapshot):
     driver = [sys.executable, "-I", "-B", str(assets / "rollout-linux-install.py"), str(assets)]
 
-    # H3 (updated for 1.2.3): Owned 0775 upload/data_home and 0664 profile/ZIP are auto-cleaned by the installer,
-    # while foreign owner and unwritable/other unsafe paths remain blocked.
+    # H3: Intake permissions are handled by the installer, while existing data folders need approval.
     perm_upload = root / "upload with 'spaces' & chars"
     perm_upload.mkdir(mode=0o700)
     perm_profile = perm_upload / "company-enrollment.json"
@@ -326,7 +325,19 @@ def verify_guided_h3_m1_m2(assets, upload, home, root, server, settings,
         perm_cmd = [*driver, str(perm_upload), str(perm_install), str(perm_config), str(perm_request), "perm-pc"]
         env_data = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
                         XDG_DATA_HOME=str(perm_data), PYTHONIOENCODING="ascii:strict")
-        passed = subprocess.run(perm_cmd, cwd=root, env=env_data, capture_output=True)
+        declined = subprocess.run(perm_cmd, cwd=root, env=env_data, stdin=subprocess.DEVNULL, capture_output=True)
+        declined_out = (declined.stdout + declined.stderr).decode("utf-8")
+        assert declined.returncode == 1 and "chmod go-w -- " in declined_out, declined_out
+        assert stat.S_IMODE(perm_data.lstat().st_mode) == 0o775
+        master, slave = pty.openpty()
+        try:
+            os.write(master, b"y\n")
+            passed = subprocess.run(perm_cmd, cwd=root, env=env_data, stdin=slave, capture_output=True, timeout=90)
+            os.set_blocking(master, False)
+            assert os.read(master, 8192).decode("utf-8").count("계속하려면 y를 입력하세요") == 1
+        finally:
+            os.close(master)
+            os.close(slave)
         passed_out = passed.stdout.decode("utf-8") + passed.stderr.decode("utf-8")
         assert passed.returncode == 0 and "등록 요청을 운영자에게 전달" in passed_out, (passed.returncode, passed_out)
         assert (stat.S_IMODE(perm_upload.lstat().st_mode) & 0o022) == 0
