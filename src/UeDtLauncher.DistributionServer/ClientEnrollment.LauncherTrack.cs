@@ -62,7 +62,8 @@ internal static partial class ClientEnrollment
             var original = await ReadPolicyAsync(path);
             if (RequirePendingPolicy(pending, original) == pending.Before)
             {
-                if (appTrack is not null && !HasPublishedTrack(store, appTrack))
+                if (appTrack is not null && (!HasPublishedTrack(store, appTrack) ||
+                    pending.AuthBefore is { } expectedAuth && store.Authority.ReadSnapshot().Head.Sha256["auth"] != expectedAuth))
                 {
                     RetireJournal();
                     throw PreviewChanged();
@@ -79,7 +80,8 @@ internal static partial class ClientEnrollment
             var updated = Rewrite(current.Original, current.Edits);
             var clients = current.Edits.Keys.ToArray();
             pending = new(Guid.NewGuid(), clients[0], action, null, HashPath(path),
-                AuthorityDocuments.Hash(current.Original), AuthorityDocuments.Hash(updated), track, clients);
+                AuthorityDocuments.Hash(current.Original), AuthorityDocuments.Hash(updated), track, clients,
+                appTrack is null ? null : current.AuthDigest);
             AuthorityDisk.Write(journal, JsonSerializer.SerializeToUtf8Bytes(pending, JsonFiles.Options));
             await ApplyAsync(new([], current.Original, updated), path, store.Credentials, writer, null);
         }
@@ -164,7 +166,7 @@ internal static partial class ClientEnrollment
                 Policy = policy, Auth = auth, Track = track, Rows = planRows
             };
             var fingerprint = AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(binding, JsonFiles.Options));
-            return new(original, rows, edits, before, fingerprint);
+            return new(original, rows, edits, before, fingerprint, auth);
         }
     }
 
@@ -228,5 +230,5 @@ internal static partial class ClientEnrollment
 
     private sealed record LauncherTrackPlan(byte[] Original, List<(string Id, string Status)> Rows,
         Dictionary<string, (ClientPolicyEdit Edit, ClientPolicyState After)> Edits,
-        Dictionary<string, ClientPolicyState> Before, string Fingerprint);
+        Dictionary<string, ClientPolicyState> Before, string Fingerprint, string AuthDigest);
 }

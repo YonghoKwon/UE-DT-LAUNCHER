@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
@@ -13,7 +14,8 @@ internal static partial class ClientEnrollment
     private const string ClientPolicyJournal = ".client-policy-change.json";
 
     private sealed record ClientPolicyChange(Guid Id, string ClientId, string Action, string? Address,
-        string PolicyPathHash, string Before, string After, string? Track = null, string[]? BatchClients = null)
+        string PolicyPathHash, string Before, string After, string? Track = null, string[]? BatchClients = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AuthBefore = null)
     {
         internal ClientPolicyEdit Edit => new(ClientId, Action, Address, Track);
         internal bool IsTrackBatch => Action is LauncherBatchAction or AppBatchAction;
@@ -68,6 +70,7 @@ internal static partial class ClientEnrollment
         var pending = JsonSerializer.Deserialize<ClientPolicyChange>(await ReadPolicyAsync(path), JsonFiles.Options);
         if (pending is null || pending.Id == Guid.Empty || string.IsNullOrWhiteSpace(pending.ClientId) ||
             !Digest(pending.PolicyPathHash) || !Digest(pending.Before) || !Digest(pending.After) ||
+            pending.AuthBefore is not null && (pending.Action != AppBatchAction || !Digest(pending.AuthBefore)) ||
             !ValidJournalEdit(pending))
             throw new InvalidDataException("Invalid client policy journal.");
         return pending;

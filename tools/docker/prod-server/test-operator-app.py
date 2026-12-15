@@ -422,9 +422,11 @@ def review_grant(policy):
 
     def stage_policy(operation, applied):
         policy.write_bytes(after if applied else before)
+        authority = json.loads((INBOX.parent / "authority/HEAD").read_text())
         journal.write_text(json.dumps({"id": operation, "clientId": "pc-a", "action": "add-app-track",
                                        "policyPathHash": bytes_hash(str(policy).encode()), "before": bytes_hash(before),
-                                       "after": bytes_hash(after), "track": track, "batchClients": ["pc-a"]}))
+                                       "after": bytes_hash(after), "track": track, "batchClients": ["pc-a"],
+                                       "authBefore": authority["sha256"]["auth"]}))
 
     recovery = (("기존 작업을 먼저 완료할까요?", "y"),)
     for attempt in range(50):
@@ -435,6 +437,10 @@ def review_grant(policy):
         time.sleep(0.1)
     # Interrupted before replacing policy: an expired PC must not gain a new grant.
     stage_policy("11111111-1111-1111-1111-111111111111", False)
+    app("grants", "--track", track, answers=recovery, ok=False)
+    assert not journal.exists() and policy.read_bytes() == before
+    stage_policy("33333333-3333-3333-3333-333333333333", False)
+    run("token-issue", "pc-a")
     app("grants", "--track", track, answers=recovery, ok=False)
     assert not journal.exists() and policy.read_bytes() == before
     plan = Path.home() / "archive-grant.json"
@@ -449,6 +455,7 @@ def review_grant(policy):
     audit = (INBOX.parent / "authority/audit.jsonl").read_text()
     assert audit.count("22222222222222222222222222222222") == 1
     assert "11111111111111111111111111111111" not in audit
+    assert "33333333333333333333333333333333" not in audit
 
 
 def review_payload_and_folder():
