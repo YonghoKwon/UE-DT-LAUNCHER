@@ -36,6 +36,7 @@ public sealed partial class MainWindow
                 LauncherVisualTokens.FontCaption), "auto-apply-first-launch-pending", "런처 업데이트 자동 적용 보류 안내"));
         general.Children.Add(DialogCard(traySettings));
         Window? dialog = null;
+        if (LauncherRecoveryPanel(ConfigPath) is { } recovery) general.Children.Add(DialogCard(recovery));
         var feedback = CopyFeedback("settings-feedback");
         if (InstalledAppsSettings(() => dialog!) is { } installedApps) general.Children.Add(installedApps);
         if (InstallLocationSettings(() => dialog!) is { } location) general.Children.Add(DialogCard(location));

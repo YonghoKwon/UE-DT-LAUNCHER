@@ -43,6 +43,8 @@ public static partial class Program
             return ReadPortableInstallInfo(args);
         if (OperatingSystem.IsWindows() && args.Length > 0 && args[0] == LauncherUpdateStartup.AutoApplyCommand)
             return LauncherUpdateStartup.RestartAfterExit(args);
+        if (OperatingSystem.IsWindows() && args.Length > 0 && args[0] == LauncherUpdateStartup.RecoveryRestartCommand)
+            return LauncherUpdateStartup.RestartRecoveryAfterExit(args);
         if (OperatingSystem.IsWindows() && PortableUninstall.TryRunWorker(args, out var uninstallExit))
             return uninstallExit;
 

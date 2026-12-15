@@ -249,6 +249,8 @@ def main():
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
     parser.add_argument("--legacy-gui-stall", action="store_true", help="Reproduce the prior operating receiver collision.")
+    parser.add_argument("--windows-recovery", action="store_true",
+                        help="Use an approved 1.2.3 bootstrap and 1.2.4/1.2.5 packages to exercise manual recovery.")
     args = parser.parse_args()
     if args.legacy_ui_evidence and (os.name != "nt" or not args.legacy_slot_package):
         parser.error("--legacy-ui-evidence requires the Windows legacy slot journey.")
@@ -262,7 +264,11 @@ def main():
         parser.error("--windows-other-commit requires --site-windows-zip")
     historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
                           args.restart_actor, args.legacy_gui_stall)
-    if args.legacy_slot_package:
+    if args.windows_recovery:
+        if (os.name != "nt" or not args.package_v3 or not args.legacy_bootstrap_sha256 or args.ci_reject or
+                args.legacy_slot_package or args.company_portable or args.ci_summary or args.old):
+            parser.error("Windows recovery requires the historical bootstrap hash and two published packages.")
+    elif args.legacy_slot_package:
         if (args.ci_reject or args.ci_summary or args.company_portable or any(historical_options) or
                 not args.legacy_bootstrap_sha256):
             parser.error("The legacy slot journey requires its own proof mode and the approved bootstrap hash.")
@@ -730,6 +736,99 @@ def main():
         assert confirmed["acceptedAttempt"] and confirmed["trial"] is None
         assert build().split("+", 1)[0] == active_version
         return confirmed
+
+    def windows_recovery():
+        from ctypes import wintypes
+        import psutil
+
+        assert digest(launcher) == args.legacy_bootstrap_sha256 and old.split("+", 1)[0] == "1.2.3"
+        key_files = [launcher, config, *private.rglob("*.keycred"), *(portable / "app").rglob("*")]
+        before = hash_files(key_files)
+
+        def replace_recommendation(package_dir, version):
+            nonlocal service
+            stop_server(service)
+            assert publish_ftp(package_dir.resolve()) == version
+            service = start_server()
+            wait_for(server_ready)
+
+        def stage_and_close(version, executable):
+            start()
+            wait_for(lambda: window_for(executable, main_only=True))
+            wait_for(lambda: (state().get("pending") or {}).get("version") == version)
+            close_window(executable, main_only=True)
+            assert launches[-1].wait(15) == 0
+            wait_for(lambda: not processes_for(executable))
+
+        def activate_with_receiver_collision(version, fallback):
+            release = reserve_windows_pipe(prefs)
+            try:
+                start()
+                wait_for(lambda: any(failure["slot"]["version"] == version for failure in state().get("failures") or ()))
+            finally:
+                release()
+            wait_for(lambda: launches[-1].poll() is not None or window_for(fallback, main_only=True), seconds=25)
+            if window_for(fallback, main_only=True):
+                close_window(fallback, main_only=True)
+            launches[-1].wait(25)
+
+        def active_pid(executable):
+            window = wait_for(lambda: window_for(executable, main_only=True))
+            pid = wintypes.DWORD()
+            ctypes.WinDLL("user32").GetWindowThreadProcessId(wintypes.HWND(window), ctypes.byref(pid))
+            return pid.value
+
+        replace_recommendation(args.package_v2, "1.2.4")
+        stage_and_close("1.2.4", launcher)
+        activate_with_receiver_collision("1.2.4", launcher)
+        first_failure = state()
+        assert first_failure["active"] is None and first_failure["pending"] is None
+        start()
+        wait_for(lambda: window_for(launcher, main_only=True))
+        close_window(launcher, main_only=True)
+        assert launches[-1].wait(15) == 0
+        assert state()["pending"] is None and state()["failures"] == first_failure["failures"]
+
+        # The separately rehearsed guide clears just this one legacy failure. This
+        # fixture uses the same state change to activate 1.2.4 before exercising the UI.
+        write(state_file, dict(first_failure, failures=[]))
+        stage_and_close("1.2.4", launcher)
+        start()
+        active = slot("1.2.4")
+        wait_for(lambda: window_for(active, main_only=True))
+        wait_for(lambda: (state().get("active") or {}).get("version") == "1.2.4")
+        close_window(active, main_only=True)
+        assert launches[-1].wait(15) == 0
+        wait_for(lambda: not processes_for(active))
+
+        replace_recommendation(args.package_v3, "1.2.5")
+        stage_and_close("1.2.5", active)
+        activate_with_receiver_collision("1.2.5", active)
+        retained = state()
+        assert retained["active"]["version"] == "1.2.4" and retained["pending"] is None
+        slot_hashes = hash_files(active.parent.iterdir())
+        start()
+        pid = active_pid(active)
+        prior_process = psutil.Process(pid)
+        invoke_update_folder_button(pid, "launcher-update-check")
+        invoke_update_folder_button(pid, "launcher-recovery-rollback")
+        rolled_back = wait_for(lambda: state() if state().get("recovery") else None)
+        assert rolled_back["pending"] is None and rolled_back["trial"] is None
+        assert (rolled_back["active"], rolled_back["previous"], rolled_back["acceptedAttempt"]) == (
+            retained["active"], retained["previous"], retained["acceptedAttempt"])
+        assert hash_files(active.parent.iterdir()) == slot_hashes
+        invoke_update_folder_button(pid, "launcher-recovery-apply")
+        next_slot = slot("1.2.5")
+        next_pid = active_pid(next_slot)
+        assert not prior_process.is_running()
+        accepted = wait_for(lambda: state() if (state().get("active") or {}).get("version") == "1.2.5" else None)
+        assert accepted["previous"] == retained["active"]
+        assert accepted["pending"] is None and accepted["trial"] is None and accepted["recovery"] is None
+        assert (state_file.parent / (accepted["acceptedAttempt"] + ".window")).is_file()
+        assert hash_files(key_files) == before and hash_files(active.parent.iterdir()) == slot_hashes
+        close_window(next_slot, main_only=True)
+        wait_for(lambda: not psutil.pid_exists(next_pid))
+        print("PASS historical bootstrap, first failure blocked, manual rollback, verified active-slot restart and old GUI exit")
 
     def legacy_slot_journey():
         baseline_sha = digest(launcher)
@@ -1237,6 +1336,9 @@ try {
         protected_before = hash_files(protected)
         assert any(path.suffix == ".keycred" for path in protected)
         assert any(path.name == entry for path in protected)
+        if args.windows_recovery:
+            windows_recovery()
+            return
         if args.legacy_slot_package:
             legacy_slot_journey()
             return

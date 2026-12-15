@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -226,6 +227,180 @@ public sealed class PortableLauncherUpdateTests
         fixture.Update.Reject(state, state.Pending!, "candidate-exited");
         Assert.Equal(LauncherUpdateReason.CandidateRejected,
             await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+    }
+
+    [Fact]
+    public async Task OneStartupVerificationFailureDoesNotPermanentlyBlockSameCandidate()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var update = fixture.Update;
+        var configPath = Path.Combine(fixture.Root, "launcher.json");
+        var previous = await Stage("1.2.3", "1.2.2");
+        Accept(previous);
+        var active = await Stage("1.2.4", previous.Version);
+        Accept(active);
+        var next = await Stage("1.2.5", active.Version);
+        var before = update.ReadState();
+        var activeBytes = File.ReadAllBytes(update.Executable(active));
+        var previousBytes = File.ReadAllBytes(update.Executable(previous));
+        var otherOrigin = new LauncherUpdateFailure(next with { Origin = "https://other.example" }, "manifest-verification");
+        var otherVersion = new LauncherUpdateFailure(next with { Version = "1.2.2" }, "payload-verification");
+        var other = update.OtherProfile();
+        other.Save(new(Failures: [otherOrigin]));
+        var firstAttempt = Guid.NewGuid().ToString("N");
+        fixture.WriteCandidateProof(next, firstAttempt);
+        var rejected = update.Reject(before with { Failures = [otherOrigin, otherVersion] }, next,
+            "startup-verification-failed", firstAttempt);
+        using var client = fixture.Client(null, deadline, next.Version);
+        Assert.Equal(LauncherUpdateReason.CandidateRejected, await update.StageAsync(fixture.Config, active.Version, token, client));
+
+        var failure = Assert.IsType<LauncherUpdateFailure>(update.LatestRecoveryFailure(fixture.Config, rejected, active.Version));
+        Assert.True(update.CanRollBackFailure(rejected, failure));
+        await update.VerifySlotAsync(fixture.Config, next, token);
+        Assert.True(update.TryLock(out var lease));
+        using (lease)
+        {
+            var path = Path.Combine(fixture.Root, "launcher-update-state", "general.json");
+            var rejectedBytes = File.ReadAllBytes(path);
+            RuntimeStatePersistence.Boundary.Value = (file, step) =>
+            {
+                if (file == path && step == "replace") throw new IOException("Interrupted before publication.");
+            };
+            try { Assert.Throws<IOException>(() => update.RollBackFailure(failure, configPath, token)); }
+            finally { RuntimeStatePersistence.Boundary.Value = null; }
+            Assert.Equal(rejectedBytes, File.ReadAllBytes(path));
+            Assert.True(update.HasHealth(firstAttempt, next, Environment.ProcessId));
+            update.RollBackFailure(failure, configPath, token);
+        }
+        var rolledBack = update.ReadState();
+        Assert.Equal(before.Active, rolledBack.Active);
+        Assert.Equal(before.Previous, rolledBack.Previous);
+        Assert.Equal(before.AcceptedAttempt, rolledBack.AcceptedAttempt);
+        Assert.Equal(before.PreviousAcceptedAttempt, rolledBack.PreviousAcceptedAttempt);
+        Assert.Equal([otherOrigin, otherVersion], rolledBack.Failures!);
+        Assert.Equal(otherOrigin, Assert.Single(other.ReadState().Failures!));
+        Assert.Equal(activeBytes, File.ReadAllBytes(update.Executable(active)));
+        Assert.Equal(previousBytes, File.ReadAllBytes(update.Executable(previous)));
+        if (OperatingSystem.IsWindows())
+            Assert.False(File.Exists(Path.Combine(fixture.Root, "launcher-update-state", firstAttempt + ".health")));
+        var receipt = Assert.IsType<LauncherUpdateRecovery>(rolledBack.Recovery);
+        Assert.False(update.CanQueueRecovery(rolledBack, receipt, configPath + ".other"));
+        Assert.Equal(LauncherUpdateReason.CandidateRejected, await update.StageAsync(fixture.Config, active.Version, token, client));
+        await update.VerifySlotAsync(fixture.Config, next, token);
+        Assert.True(update.TryLock(out lease));
+        using (lease)
+        {
+            var nextAttempt = Guid.NewGuid().ToString("N");
+            var queued = update.QueueRecovery(receipt, configPath, nextAttempt, token);
+            Assert.Equal(next, queued.Pending);
+            Assert.Equal(next, queued.Trial);
+            Assert.Equal(nextAttempt, queued.TrialAttempt);
+            Assert.False(update.CanQueueRecovery(queued, receipt, configPath));
+            fixture.WriteCandidateProof(next, nextAttempt);
+            fixture.ConfirmAndCommit(next, nextAttempt);
+        }
+        Assert.Equal(next, update.ReadState().Active);
+        Assert.Equal(active, update.ReadState().Previous);
+        Assert.Equal(activeBytes, File.ReadAllBytes(update.Executable(active)));
+        Assert.Equal(previousBytes, File.ReadAllBytes(update.Executable(previous)));
+
+        async Task<LauncherUpdateSlot> Stage(string version, string running)
+        {
+            using var distribution = fixture.Client(null, deadline, version);
+            Assert.Equal(LauncherUpdateReason.Ready, await update.StageAsync(fixture.Config, running, token, distribution));
+            return update.ReadState().Pending!;
+        }
+
+        void Accept(LauncherUpdateSlot slot)
+        {
+            var attempt = Guid.NewGuid().ToString("N");
+            update.Save(update.ReadState() with { Trial = slot });
+            fixture.WriteCandidateProof(slot, attempt);
+            fixture.ConfirmAndCommit(slot, attempt);
+        }
+    }
+
+    [Theory]
+    [InlineData("startup-timeout", true)]
+    [InlineData("candidate-exited", true)]
+    [InlineData("interrupted-trial", true)]
+    [InlineData("startup-verification-failed", true)]
+    [InlineData("manifest-verification", false)]
+    [InlineData("payload-verification", false)]
+    [InlineData("shortcut-activation-incompatible", false)]
+    [InlineData("startup-acknowledgement-failed", false)]
+    public void OnlyIdentifiedStartupFailuresWithoutAnotherBlockAreRecoverable(string reason, bool expected)
+    {
+        using var fixture = new Fixture();
+        var slot = new LauncherUpdateSlot("1.2.5", new string('a', 64), Origin);
+        var failure = new LauncherUpdateFailure(slot, reason);
+        var state = new LauncherUpdateState(Failures: [failure]);
+        Assert.Equal(expected, fixture.Update.CanRollBackFailure(state, failure));
+        var another = slot with { ManifestHash = new string('b', 64) };
+        Assert.False(fixture.Update.CanRollBackFailure(state with { Failures = [failure, new(another, "payload-verification")] }, failure));
+        Assert.False(fixture.Update.CanRollBackFailure(state with { Pending = another }, failure));
+        Assert.False(fixture.Update.CanRollBackFailure(state with { Active = slot }, failure));
+        Assert.False(fixture.Update.CanRollBackFailure(state with { Previous = slot }, failure));
+    }
+
+    [Fact]
+    public void InterruptedExplicitReapplyReturnsToFailureWithoutQueuingAnotherTrial()
+    {
+        using var fixture = new Fixture();
+        var slot = new LauncherUpdateSlot("1.2.5", new string('a', 64), Origin);
+        var attempt = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(fixture.Root, "launcher.json");
+        var receipt = PortableLauncherUpdate.RecoveryFor(slot, path);
+        fixture.Update.Save(new(Recovery: receipt));
+        Assert.True(fixture.Update.TryLock(out var lease));
+        using (lease)
+        {
+            fixture.Update.QueueRecovery(receipt, path, attempt, CancellationToken.None);
+            var recovered = fixture.Update.RecoverStartupState();
+            Assert.Equal(new LauncherUpdateFailure(slot, "interrupted-trial", attempt), Assert.Single(recovered.Failures!));
+            Assert.Null(recovered.Pending);
+            Assert.Null(recovered.Trial);
+            Assert.Null(recovered.Recovery);
+        }
+    }
+
+    [Theory]
+    [InlineData("manifest.sig")]
+    [InlineData("UeDtLauncher.exe")]
+    [InlineData("locked")]
+    [SupportedOSPlatform("windows")]
+    public async Task WindowsRecoveryRefusesTamperedOrInaccessibleSlots(string change)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        using var fixture = new Fixture("windows-x64", Path.Combine(local, "ue-dt-recovery-" + Guid.NewGuid().ToString("N")));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var update = fixture.Update;
+        Assert.Equal(LauncherUpdateReason.Ready, await update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        var prepared = update.ReadState();
+        var slot = prepared.Pending!;
+        update.Reject(prepared, slot, "startup-verification-failed");
+        var state = Path.Combine(fixture.Root, "launcher-update-state", "general.json");
+        var before = File.ReadAllBytes(state);
+        var executable = update.Executable(slot);
+        if (change == "locked")
+        {
+            using var hold = File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.None);
+            await Assert.ThrowsAnyAsync<IOException>(() =>
+                LauncherUpdateStartup.VerifyRecoverySlotAsync(update, fixture.Config, slot, deadline.Token));
+        }
+        else
+        {
+            var target = Path.Combine(Path.GetDirectoryName(executable)!, change);
+            if (change == "manifest.sig") File.WriteAllText(target, fixture.Sign("{}"));
+            else File.WriteAllBytes(target, [0]);
+            await Assert.ThrowsAsync<CryptographicException>(() =>
+                LauncherUpdateStartup.VerifyRecoverySlotAsync(update, fixture.Config, slot, deadline.Token));
+        }
+        Assert.Equal(before, File.ReadAllBytes(state));
     }
 
     [Theory]

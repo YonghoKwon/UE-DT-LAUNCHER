@@ -60,6 +60,7 @@ public sealed partial class MainWindow
         var finished = false;
         var showFirstRunGuideAfterClose = false;
         Window? dialog = null;
+        if (LauncherRecoveryPanel(path) is { } recovery) body.Children.Add(recovery);
         var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
         dialog = AccessibleDialog(UpdateCheckLabel, body, close);
         _launcherUpdateCheck = dialog;
