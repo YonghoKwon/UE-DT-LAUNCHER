@@ -55,7 +55,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def run(command, directory, expected=0, cwd=None):
+def run(command, directory, expected=0, cwd=None, *, stdout_only=False):
     home = directory / "home"
     home.mkdir(mode=0o700, exist_ok=True)
     (home / "data").mkdir(mode=0o700, exist_ok=True)
@@ -65,7 +65,7 @@ def run(command, directory, expected=0, cwd=None):
     stdout = proc.stdout.decode("utf-8")
     stderr = proc.stderr.decode("utf-8")
     assert proc.returncode == expected, (proc.returncode, stdout, stderr)
-    return stdout + stderr
+    return stdout if stdout_only else stdout + stderr
 
 
 def next_command(output, prefix):
@@ -270,7 +270,7 @@ def verify_guided_enrollment(launcher, profile, root, server, settings):
                      "--new", str(upload), str(short_root), short_name]
     failure = run(short_command[:-1] + ["../other-pc"], short_environment, expected=1)
     assert "운영자가 배정한 영문·숫자" in failure and not short_root.exists()
-    result = run(short_command, short_environment)
+    result = run(short_command, short_environment, stdout_only=True)
     short_request = upload.parent / "uedt-enroll" / short_name
     request_file, = short_request.glob("*.enroll.json")
     assert str(request_file) in result and "패키징 서버의 ~/uedt-enroll" in result
