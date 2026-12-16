@@ -281,7 +281,7 @@ mkdir -p -m 0700 -- "$HOME/uedt-upload"
 
 [장비 · 계정] Linux 스트리밍 서버에 FTP 반입 · `demo-new-linux-user`
 
-패키징 서버의 **등록 프로필 저장**에 방금 표시된 파일을 고릅니다. Linux 스트리밍 서버의 **`~/uedt-upload/company-enrollment.json`** 이름으로 올립니다. 이 가이드와 함께 승인된 `launcher-linux-x64.zip`도 같은 폴더에 올리고, 두 파일의 이름과 소유자를 확인합니다.
+패키징 서버의 **등록 프로필 저장**에 방금 표시된 파일을 고릅니다. Linux 스트리밍 서버의 **`~/uedt-upload/company-enrollment.json`** 이름으로 올립니다. {{LINUX_INSTALL_ZIP_SOURCE}}도 같은 폴더에 올리고, 두 파일의 이름과 소유자를 확인합니다.
 
 정상 화면 · Linux 스트리밍 서버의 `~/uedt-upload`에 두 파일이 보입니다.
 
@@ -350,7 +350,7 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 
 [장비 · 계정] Linux 스트리밍 서버 Bash · `demo-new-linux-user`
 
-1. 다운로드 전에 등록 계정이 쓸 수 있는 **앱 전용 상위 폴더**와 그 아래 빈 로컬 설치 폴더를 준비합니다. 기존 공유 폴더의 권한은 변경하지 마세요.
+1. 다운로드 전에 등록 계정이 쓸 수 있는 **앱 전용 상위 폴더**와 그 아래 빈 로컬 설치 폴더를 준비합니다. 런처는 설치 폴더 옆에 잠금 파일을 만들므로 빈 설치 폴더에만 쓰기 권한이 있으면 다운로드가 실패합니다. 기존 공유 폴더의 권한은 변경하지 마세요.
 2. `/data/demo-app`을 준비한 설치 경로로 바꾸고 실행합니다. `simple`은 지정 폴더에, `versioned`는 버전별 하위 폴더에 설치합니다.
 
 ```bash
@@ -489,7 +489,7 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 
 [장비 · 계정] Windows 일반 PC · 실제 사용자
 
-1. 서버 운영자에게 승인된 `launcher-win-x64.zip`과 `company-enrollment.json`을 받습니다.
+1. 서버 운영자에게 {{WINDOWS_INSTALL_ZIP_SOURCE}}과 `company-enrollment.json`을 받습니다.
 2. 반입 폴더에서 PowerShell을 열고 아래 명령을 붙여넣습니다.
 
    ```powershell

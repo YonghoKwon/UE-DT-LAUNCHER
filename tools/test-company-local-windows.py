@@ -1,4 +1,5 @@
 """Smoke-test the default online build with no WSL command on the Windows PATH."""
+import ctypes
 import hashlib
 from importlib import import_module
 import json
@@ -9,17 +10,94 @@ import subprocess
 import sys
 import tempfile
 import re
+from unittest.mock import patch
 
 from ci_text import configure_console
-from short_rollout_guide import VALUES
+from short_rollout_guide import VALUES, split_steps
 
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
 
 
+def short_path(directory):
+    get_short_path = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    get_short_path.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
+    get_short_path.restype = ctypes.c_uint32
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = get_short_path(str(directory), buffer, len(buffer))
+    return Path(buffer.value) if 0 < length < len(buffer) else directory
+
+
+def private_release_paths(local_build, parent):
+    values_file = parent / "profile/UE-DT-Launcher/CompanyRollout/site-values.json"
+    values = {name: field[1] for name, field in VALUES.items()}
+    local_build.save_company_values(values_file, values)
+    assert local_build.read_company_values(local_build.outside_repo(values_file), "1.2.5") == (values, False)
+
+    output = local_build.new_output(parent / "company-release")
+    names = {"ue-dt-server-rhel84.tar.gz", "ue-dt-server-rhel84.tar.gz.sha256"}
+    names.update(f"ue-dt-launcher-1.2.5-{platform}.{extension}"
+                 for platform in ("linux-x64", "windows-x64") for extension in ("zip", "release.json"))
+    contents = b"synthetic staging path check"
+    records = {name: (len(contents), hashlib.sha256(contents).hexdigest()) for name in names}
+    with local_build.work_directory(parent, "publish-") as work:
+        assets = work / "assets"
+        assets.mkdir()
+        for name in names:
+            (assets / name).write_bytes(contents)
+        with patch.object(local_build.payload, "render_guide", return_value=("synthetic staging guide\n", records)):
+            local_build.save_release(work, output, assets, "1.2.5", "a" * 40, values)
+    assert {item.name for item in (output / "server-upload").iterdir()} == names
+    assert (output / "COMPANY-UPDATE-1.2.5.md").read_text(encoding="utf-8") == "synthetic staging guide\n"
+
+
+def work_directory_permissions():
+    local_build = import_module("build-company-local")
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    check = r"""
+    $ErrorActionPreference = 'Stop'
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $sid = $identity.User.Value
+    $trusted = @($sid, 'S-1-5-18', 'S-1-5-32-544')
+    $read = [Security.AccessControl.FileSystemRights]::Read
+    foreach ($path in @($env:UE_DT_WORK_ROOT, $env:UE_DT_BUILD_ASSETS)) {
+        $acl = (Get-Item -LiteralPath $path).GetAccessControl()
+        $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+        if ($rules | Where-Object { $_.IdentityReference.Value -notin $trusted -or $_.AccessControlType -ne 'Allow' }) {
+            throw 'The company build folder ACL contains an unexpected principal or rule.'
+        }
+        if (!($rules | Where-Object { $_.IdentityReference.Value -eq $sid -and ($_.FileSystemRights -band $read) -eq $read })) {
+            throw 'SBOM requires a read ACE for the build account SID.'
+        }
+    }
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    Write-Output ('Company build folder ACL verified (administrator token: ' + $admin + ')')
+    """
+    with tempfile.TemporaryDirectory(prefix="회사 빌드 ACL ", ignore_cleanup_errors=True) as directory:
+        long_directory = Path(directory).resolve(strict=True)
+        alias = short_path(long_directory)
+        for parent in dict.fromkeys((Path(directory), alias)):
+            with local_build.work_directory(parent, "rehearsal-") as work:
+                assert work == work.resolve(strict=True)
+                assets = work / "assets"
+                assets.mkdir()
+                subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", check], check=True,
+                               env={**os.environ, "UE_DT_WORK_ROOT": str(work), "UE_DT_BUILD_ASSETS": str(assets)})
+        if alias == long_directory:
+            print("SKIP 8.3 path regression: the fixture directory has no short name on this volume.")
+        else:
+            assert alias.resolve(strict=True) == long_directory
+            private_release_paths(local_build, alias)
+            print("PASS 8.3 work, saved values, and release staging paths.")
+
+
 def main():
     if os.name != "nt":
         raise SystemExit("This proof runs on Windows.")
+    work_directory_permissions()
+    if sys.argv[1:] == ["--acl-only"]:
+        return
     system = Path(os.environ["SystemRoot"])
     python = Path(sys.executable).parent
     git = Path(shutil.which("git.exe")).parent
@@ -31,12 +109,19 @@ def main():
         appdata = root / "profile"
         values_file = appdata / "UE-DT-Launcher/CompanyRollout/site-values.json"
         values_file.parent.mkdir(parents=True)
-        values_file.write_text(json.dumps({name: field[1] for name, field in VALUES.items()},
-                                          ensure_ascii=False), encoding="utf-8")
-        env = {**os.environ, "PATH": path, "LOCALAPPDATA": str(appdata), "TEMP": str(root), "TMP": str(root)}
+        values = {name: field[1] for name, field in VALUES.items()}
+        values.update({
+            "Linux 설정 파일": "/home/demoops/demo-company-long-path/client-fleet/rollout-cohort/config/demo-existing-pc.json",
+            "Linux 새 PC 이름": "demo-client-integration-long-hostname-for-company-rollout-01",
+        })
+        values_file.write_text(json.dumps(values, ensure_ascii=False), encoding="utf-8")
+        temp_path, profile_path, repo_path = (short_path(item.resolve(strict=True)) for item in (root, appdata, REPO))
+        print(f"8.3 smoke inputs: TEMP={temp_path != root.resolve()}, "
+              f"LOCALAPPDATA={profile_path != appdata.resolve()}, checkout={repo_path != REPO}")
+        env = {**os.environ, "PATH": path, "LOCALAPPDATA": str(profile_path), "TEMP": str(temp_path), "TMP": str(temp_path)}
         commit = subprocess.check_output([git / "git.exe", "rev-parse", "HEAD"], cwd=REPO, encoding="ascii").strip()
-        result = subprocess.run([system / "System32/cmd.exe", "/d", "/c", "Build-Company.cmd"],
-                                cwd=REPO, env=env, input=b"\r\n\r\n\r\n", stdout=subprocess.PIPE,
+        result = subprocess.run([system / "System32/cmd.exe", "/d", "/c", r".\Build-Company.cmd"],
+                                cwd=repo_path, env=env, input=b"\r\n\r\n\r\n", stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=20 * 60)
         output = result.stdout.decode("utf-8", errors="replace")
         print(output)
@@ -52,6 +137,10 @@ def main():
                         for platform in ("linux-x64", "windows-x64") for extension in ("zip", "release.json"))
         assert {file.name for file in upload.iterdir()} == expected
         assert "회사 로컬 빌드" in guide and "github.com" not in guide.lower()
+        linux = guide.split("## 4.", 1)[1].split("## 5.", 1)[0]
+        files_step = dict(split_steps(linux))["3/8 파일 두 개 받기"]
+        assert "[설치 파일](install/) 폴더에 있는 `launcher-linux-x64.zip`" in files_step
+        assert "[설치 파일](install/) 폴더에 있는 `launcher-win-x64.zip`" in guide
         build = json.loads((release / "install/BUILD-INFO.json").read_bytes())
         assert build["version"] == version and build["sourceCommit"] == commit
         records = {}

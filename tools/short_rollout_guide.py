@@ -639,6 +639,9 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         )
         fields["LINUX_NEW_INSTALL_COMMAND"] = linux_new_install_step(
             '"$HOME/uedt-launchers"', records["launcher-linux-x64.zip"][1])
+        install_source = "같은 회사 빌드의 [설치 파일](install/) 폴더에 있는 " if local else "이 가이드와 함께 승인된 "
+        fields["LINUX_INSTALL_ZIP_SOURCE"] = install_source + "`launcher-linux-x64.zip`"
+        fields["WINDOWS_INSTALL_ZIP_SOURCE"] = install_source + "`launcher-win-x64.zip`"
     fields["CONTENTS"] = contents(template)
     public = add_navigation(re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: fields[match[1]], template))
     if not historic:

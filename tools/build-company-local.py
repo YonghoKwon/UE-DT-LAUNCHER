@@ -50,10 +50,15 @@ def new_output(path):
 
 @contextmanager
 def work_directory(parent, prefix):
-    directory = tempfile.TemporaryDirectory(prefix=prefix, dir=parent, ignore_cleanup_errors=True)
+    directory = tempfile.TemporaryDirectory(prefix=prefix, dir=parent.resolve(strict=True), ignore_cleanup_errors=True)
     try:
         with directory as name:
-            yield Path(name)
+            work = Path(name)
+            if os.name == "nt":
+                # Python's OWNER RIGHTS ACE is usable by Windows but SBOM checks for the account SID.
+                work /= "work"
+                guide.prepare_private_staging(work)
+            yield work
     finally:
         if Path(directory.name).exists():
             print(f"정리할 임시 폴더 · {directory.name}", file=sys.stderr)

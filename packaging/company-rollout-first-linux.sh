@@ -1,6 +1,6 @@
 (r=$1; u=./UeDtLauncher
-c=$2; g=${c%/*}
-unset t && t=() && [[ -O $r && $(realpath -e -- "$r") = "$r" ]] && cd -- "$r" || exit 4
+c=$2
+g=${c%/*}; unset t && t=() && [[ -O $r && $(realpath -e -- "$r") = "$r" ]] && cd -- "$r" || exit 4
 [[ -O $c && -f $c && $(realpath -e -- "$c") = "$c" && -O $u && -f $u && ! -L $u && -x $u ]]||exit 4
 umask 077; m(){ [[ $(LC_ALL=C mountpoint -- "$1" 2>/dev/null) = *"is not a mountpoint" ]]; }
 for p in staging launcher-update-state launcher-versions staging/launcher; do
