@@ -319,22 +319,30 @@ internal sealed partial class PortableUninstall
     private void RequireNoVersionedReinstall(InstalledAppFolder host, IReadOnlyList<InstalledAppInventory.ResumeLocation> locations)
     {
         if (host.Simple || host.Environment is null || host.Channel is null) return;
-        var sourceId = RuntimeStore.InstallationId(new LauncherConfig { InstallDir = host.Path });
+        var sourceId = VersionedReinstallHistory.InstallationId(host.Path);
+        var resolved = config.CopyForSimpleWork();
+        resolved.StateRootDir = Resolve(config.StateRootDir);
+        resolved.VersionedInstallRoot = Resolve(config.InstallDir);
         foreach (var location in locations.Where(location => location.Release is not null &&
             Paths.Equals(location.Project, host.Project) && Paths.Equals(location.Environment, host.Environment) &&
-            Paths.Equals(location.Channel, host.Channel)).Distinct())
+            Paths.Equals(location.Channel, host.Channel)).GroupBy(location => location.Release!))
         {
-            var path = Path.Combine(location.StateDirectory, "reinstall.json");
-            if (ReadRecovery<Gui.PortableInstallLocation.ReinstallIntent>(path, 8192) is not { } intent) continue;
-            if (!Guid.TryParseExact(intent.Generation, "N", out _) || !Path.IsPathFullyQualified(intent.Root) ||
-                intent.SourceId is not { Length: 64 } source || !source.All(Uri.IsHexDigit))
-                throw Recovery(path, "재설치 기록 확인 필요");
-            if (!Paths.Equals(location.AppPath, host.Path) && !string.Equals(source, sourceId, StringComparison.OrdinalIgnoreCase)) continue;
-            var release = location.Release!;
-            if (intent.Verified && (intent.Activated || PortableInstallLocations.Find(config, release.ReleaseId, release.Platform) is { } active &&
-                active.Generation == intent.Generation && Paths.Equals(active.InstallDirectory, SafePath.ResolveInside(intent.Root, release.ReleaseId))))
-                continue;
-            throw ReinstallRecovery(path, intent);
+            var currentJournal = Path.Combine(VersionedReleasePaths.StateDirectory(resolved, location.Key), "reinstall.json");
+            (VersionedReinstallHistory.Entry[] Entries, HashSet<string> Completed) history;
+            try { history = VersionedReinstallHistory.Read(resolved, location.Key); }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+            { throw Recovery(currentJournal, "재설치 기록 확인 필요", action: "설치 위치와 기록의 접근 권한을 관리자에게 확인해 주세요."); }
+
+            var hostJournals = location.Where(candidate => Paths.Equals(candidate.AppPath, host.Path))
+                .Select(candidate => Path.Combine(candidate.StateDirectory, "reinstall.json")).ToHashSet(Paths);
+            foreach (var entry in history.Entries)
+            {
+                if (history.Completed.Contains(entry.Path) ||
+                    !Paths.Equals(entry.Intent.SourceId, sourceId) && !hostJournals.Contains(entry.Path)) continue;
+                if (Paths.Equals(entry.Path, currentJournal)) throw ReinstallRecovery(entry.Path, entry.Intent);
+                throw Recovery(entry.Path, "이전 재설치 완료 여부 확인 필요", entry.Intent.Generation,
+                    "이 창을 닫고 현재 설치 위치와 이전 재설치 기록을 관리자에게 확인해 주세요. " + entry.Path);
+            }
         }
     }
 

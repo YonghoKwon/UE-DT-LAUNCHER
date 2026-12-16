@@ -82,12 +82,36 @@ public sealed class PortableAppRemovalTests
         PortableInstallLocations.Set(settings, target.ReleaseId, new(Path.Combine(intent.Root, target.ReleaseId), intent.Generation));
         await JsonFiles.WriteAsync(fixture.Configuration, settings);
         AssertSourceAvailable();
-        await JsonFiles.WriteAsync(journal, intent with { Verified = true, Activated = true });
-        PortableInstallLocations.Set(settings, target.ReleaseId,
-            new(Path.Combine(fixture.Path, "later-location", target.ReleaseId), Guid.NewGuid().ToString("N")));
+        var laterRoot = Path.Combine(fixture.Path, "later-location");
+        var laterGeneration = Guid.NewGuid().ToString("N");
+        PortableInstallLocations.Set(settings, target.ReleaseId, new(Path.Combine(laterRoot, target.ReleaseId), laterGeneration));
         await JsonFiles.WriteAsync(fixture.Configuration, settings);
+        var successor = intent with
+        {
+            Root = laterRoot,
+            Generation = laterGeneration,
+            Verified = true,
+            SourceId = RuntimeStore.InstallationId(new LauncherConfig { InstallDir = Path.Combine(intent.Root, target.ReleaseId) })
+        };
+        var successorPath = Path.Combine(Path.GetDirectoryName(journal)!, "loc", intent.Generation, "reinstall.json");
+        await JsonFiles.WriteAsync(successorPath, successor);
         AssertSourceAvailable();
         Assert.True(File.Exists(journal));
+        var old = await File.ReadAllTextAsync(journal);
+        Assert.DoesNotContain("activated", old);
+
+        PortableInstallLocations.Set(settings, target.ReleaseId,
+            new(Path.Combine(fixture.Path, "unproven-location", target.ReleaseId), Guid.NewGuid().ToString("N")));
+        await JsonFiles.WriteAsync(fixture.Configuration, settings);
+        if (scope == "uninstall") Assert.Contains(fixture.Plan(apps: true).Blocks, block => block.Contains("완료 여부"));
+        else
+        {
+            var reason = Assert.Single(reader.ReadAppRemoval("fixture", path, default).Targets).Block;
+            Assert.Contains("완료 여부", reason);
+            Assert.DoesNotContain("재설치를 마친", reason);
+        }
+        await JsonFiles.WriteAsync(journal, intent with { Verified = true, Activated = true });
+        AssertSourceAvailable();
 
         void AssertSourceAvailable()
         {

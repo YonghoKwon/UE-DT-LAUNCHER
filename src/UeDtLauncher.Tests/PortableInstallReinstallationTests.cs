@@ -872,6 +872,39 @@ public sealed class PortableInstallReinstallationTests
             Assert.Equal(new[] { "game.exe" }, Directory.GetFiles(active.InstallDir).Select(Path.GetFileName));
             Assert.Equal(originalRuntime, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source)));
             Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, "game.exe")));
+            if (OperatingSystem.IsWindows() && interruptAt == "before-activation" && update)
+            {
+                var first = await JsonFiles.ReadAsync<PortableInstallLocation.ReinstallIntent>(plan.Journal);
+                await JsonFiles.WriteAsync(plan.Journal, first with { Activated = false });
+                Assert.DoesNotContain("activated", await File.ReadAllTextAsync(plan.Journal));
+                var displayConfig = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                var nextChange = await PortableInstallLocation.ReadAsync(configPath, displayConfig, context, CancellationToken.None);
+                var nextRoot = Directory.CreateDirectory(Path.Combine(root, "third location")).FullName;
+                var next = await nextChange.PrepareReinstallAsync(nextRoot, CancellationToken.None);
+                PortableInstallLocation.ReinstallBoundary.Value = stage =>
+                {
+                    if (stage == "history-recorded") throw new IOException("simulated interruption after history checkpoint");
+                };
+                await Assert.ThrowsAsync<IOException>(() => nextChange.ReinstallAsync(next, _ => { }, CancellationToken.None));
+                Assert.True((await JsonFiles.ReadAsync<PortableInstallLocation.ReinstallIntent>(plan.Journal)).Activated);
+                var afterInterruption = await LauncherPaths.LoadResolvedAsync(configPath);
+                VersionedReleasePaths.Bind(afterInterruption, selection!);
+                Assert.Equal(active.InstallDir, afterInterruption.InstallDir);
+                PortableInstallLocation.ReinstallBoundary.Value = priorHook;
+                next = await nextChange.PrepareReinstallAsync(nextRoot, CancellationToken.None);
+                Assert.True(next.Resuming);
+                await nextChange.ReinstallAsync(next, _ => { }, CancellationToken.None);
+                var movedAgain = await LauncherPaths.LoadResolvedAsync(configPath);
+                VersionedReleasePaths.Bind(movedAgain, selection!);
+                Assert.Equal(next.Destination.InstallDirectory, movedAgain.InstallDir);
+                var account = new WindowsUninstallAccount(Path.Combine(root, "removal-profile"), Path.Combine(root, "removal-receipts"),
+                    "general", "", "", "");
+                var removal = new PortableUninstall(configPath, Path.Combine(root, "UeDtLauncher.exe"), new(true, false), account);
+                Assert.Null(Assert.Single(removal.ReadAppRemoval("demo", source.InstallDir, default).Targets).Block);
+                Assert.Null(Assert.Single(removal.ReadAppRemoval("demo", selectedPath: null, default).Targets,
+                    target => SafePath.FileSystemComparer.Equals(target.App.Path, source.InstallDir)).Block);
+                Assert.DoesNotContain(removal.Read(default).Blocks, block => block.Contains("reinstall.json", StringComparison.Ordinal));
+            }
         }
         finally
         {

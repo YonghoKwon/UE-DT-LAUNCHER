@@ -212,6 +212,12 @@ internal sealed partial class PortableInstallLocation
                 RequireSimpleReinstallSource(source);
                 if (unmovedTarget is not null) RequireUninstalledTarget(unmovedTarget);
                 ValidateTargetInventory(plan, allowOwner: false);
+                if (OperatingSystem.IsWindows() && plan.Target.SimpleLayout is null && plan.Target.SelectedRelease is { } release)
+                {
+                    VersionedReinstallHistory.RememberActiveGeneration(unmovedTarget ?? source, release, token);
+                    ReinstallBoundary.Value?.Invoke("history-recorded");
+                    EnsureUnchanged();
+                }
             });
         });
 
