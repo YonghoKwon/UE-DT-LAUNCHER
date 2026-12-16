@@ -50,7 +50,7 @@ def new_output(path):
 
 @contextmanager
 def work_directory(parent, prefix):
-    directory = tempfile.TemporaryDirectory(prefix=prefix, dir=parent, ignore_cleanup_errors=True)
+    directory = tempfile.TemporaryDirectory(prefix=prefix, dir=parent.resolve(strict=True), ignore_cleanup_errors=True)
     try:
         with directory as name:
             work = Path(name)
