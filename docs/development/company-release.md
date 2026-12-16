@@ -345,7 +345,7 @@ $archive = 'D:\DT\approved-company-source.tar'
 $target = 'D:\DT\company-source'
 if (Test-Path -LiteralPath $target) { throw '새 이관 폴더를 지정하세요.' }
 $exclude = 'tools/docker/prod-server/bench'
-$executables = python -c 'import json,sys,tarfile; t=tarfile.open(sys.argv[1]); print(json.dumps([m.name for m in t if m.isfile() and m.mode & 0o111 and not m.name.startswith(sys.argv[2]+"/")]))' $archive $exclude
+$executables = python -c 'import json,sys,tarfile; t=tarfile.open(sys.argv[1]); print(json.dumps([m.name for m in t if m.isfile() and m.mode & 0o111 and not m.name.startswith(sys.argv[2]+chr(47))]))' $archive $exclude
 if ($LASTEXITCODE -ne 0) { throw '승인 TAR의 실행 파일 목록을 확인하세요.' }
 $executables = $executables | ConvertFrom-Json
 New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null
