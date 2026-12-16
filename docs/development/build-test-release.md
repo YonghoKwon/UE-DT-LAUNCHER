@@ -10,7 +10,7 @@ Microsoft는 .NET 8 지원을 2026년 11월 10일에 종료했습니다. [Micros
 |---|---|
 | 런처와 Agent 변경 | 개발자 PC, .NET SDK와 승인된 소스. GUI/CLI가 사용하는 Core 계약과 Agent 서비스 경계를 확인합니다. |
 | 서버 변경 | 개발자 PC와 격리 Linux, 릴리스 번들 및 테스트 저장소. DistributionServer가 인증, 접수, 게시와 권한을 관리합니다. |
-| 회사 이관 | 개발자 Windows PC와 지정 WSL. 회사 CI에는 C# 빌드가 없으므로 개발자 PC에서 후보를 만들고 검증합니다. |
+| 회사 이관 | 회사 로컬 빌드는 [Windows 개발 PC](company-release.md#회사-개발-pc에서-빌드와-가이드-만들기)에서 승인된 NuGet 원본으로 수행합니다. WSL은 공개 릴리스 후보 조립 경로에서 사용합니다. |
 
 [코드 지도와 고정 계약](engineering-contracts.md) · [회사 릴리스 생성과 단일 커밋 이관](company-release.md)
 

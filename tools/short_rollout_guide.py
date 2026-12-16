@@ -2,8 +2,9 @@
 
 import ast
 import hashlib
+from importlib import import_module
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 
 from markdown_anchors import heading_slug
@@ -14,6 +15,9 @@ TABLE_START = "<!-- company-values:begin -->\n"
 TABLE_END = "\n<!-- company-values:end -->"
 CONTENTS_START = "<!-- contents:begin -->\n"
 CONTENTS_END = "\n<!-- contents:end -->"
+BLOCK_DEVICE = re.compile(r" *# \[([^\]\n]+)\] ([^\n]+)\n")
+DEVICE_ICONS = {"패키징 서버": "🟦", "Linux 스트리밍 서버": "🟧", "Windows PC": "⬜", "개발 PC": "⬛"}
+PUBLIC_INSTALL_ROOT = "~/uedt-launchers"
 TOC_LINK = "[⬆ 목차로](#toc)"
 TABLE_HEADER = "| 이름 | 설명 | 기본값 또는 예시 | 회사 값 |\n|---|---|---|---|"
 PRIVATE_NOTICE = "> **회사 내부용, 외부에 올리지 마세요**"
@@ -29,6 +33,11 @@ VALUES = {
     "공용 PC 계정": ("공용 PC에서 런처를 쓸 컴퓨터 또는 도메인과 계정", r"DEMO\DemoUser", "windowsAccount"),
     "공용 PC 폴더": ("공용 PC 배치 폴더의 전체 경로", r"D:\Demo Launcher", "windowsPath"),
 }
+NEW_LINUX_VALUES = {
+    "Linux 새 PC 계정": ("신규 설치에 쓸 Linux 계정 (비우면 Linux 계정)", "demo-new-linux-user", "account"),
+    "Linux 새 설치 상위 폴더": ("새 PC 이름 폴더를 만들 절대 경로 (비우면 기존 런처의 상위)", "/home/demo-new-linux-user/uedt-launchers", "linuxPath"),
+}
+ALL_VALUES = {**VALUES, **NEW_LINUX_VALUES}
 # Use the same character classes in Windows PowerShell and Python. Quotes, escapes,
 # whitespace other than an interior space, and shell/Markdown syntax are excluded.
 SEGMENT = r"[A-Za-z0-9가-힣_().-]+(?: [A-Za-z0-9가-힣_().-]+)*"
@@ -58,6 +67,8 @@ CHAPTER_TITLES = (
 COMMAND_CHAPTERS = {1, 2, 3, 4, 5, 6, 8}
 REQUIRED_BLOCK_COUNTS = {1: (0, 1), 2: (1, 1, 0, 1), 3: (1,), 4: (1, 1, 1, 2),
                          5: (0,), 6: (1, 0, 1, 0), 8: (1, 1, 1, 1, 1)}
+NEW_LINUX_BLOCK_COUNTS = (1, 1, 0, 1, 0, 1, 1, 2)
+LINUX_INSTALL_STEP = "4/8 런처 설치와 공개 요청 만들기"
 MODERN_BLOCK_COUNTS = {**REQUIRED_BLOCK_COUNTS, 2: (1, 1, 0, 1, 0), 8: (0, 0, 0, 1, 0, 1, 1)}
 GENERAL_EXE_TOKEN = "@GENERAL_EXE_SHA256@"
 FIRST_START_STEP = "[선택] 1.2.3에서 1.2.4 첫 시작에 실패한 경우"
@@ -107,18 +118,20 @@ def marked(text, start, end):
     return before, body, after
 
 
-def value_table(values=None):
+def value_table(values=None, *, new_linux=False):
     values = values or {}
     rows = [TABLE_HEADER]
-    rows.extend(f"| {name} | {description} | {example} | {values.get(name, '')} |"
-                for name, (description, example, _) in VALUES.items())
+    rows.extend(f"| {name} | {description} | {example} | {values.get(name) or ''} |"
+                for name, (description, example, _) in (ALL_VALUES if new_linux else VALUES).items())
     return TABLE_START + "\n".join(rows) + TABLE_END
 
 
 def validate_values(values):
-    require(isinstance(values, dict) and values.keys() <= VALUES.keys(), "회사 값 · 알 수 없는 칸")
-    for name, (_, _, rule) in VALUES.items():
+    require(isinstance(values, dict) and values.keys() <= ALL_VALUES.keys(), "회사 값 · 알 수 없는 칸")
+    for name, (_, _, rule) in ALL_VALUES.items():
         value = values.get(name)
+        if name in NEW_LINUX_VALUES and value in (None, ""):
+            continue
         valid = isinstance(value, str) and len(value) <= 253 and re.fullmatch(RULES[rule], value)
         if valid and rule == "port":
             valid = int(value) == 80
@@ -152,12 +165,42 @@ def render_company(public, values):
     replacements = {example: values[name] for name, (_, example, kind) in VALUES.items()
                     if kind not in {"host", "port"}}
     replacements["http://updates.example.test:80"] = f"http://{values['서버 주소']}:{values['서버 포트']}"
+    new_linux = uses_device_labels(public)
+    if new_linux:
+        root = values.get("Linux 새 설치 상위 폴더") or str(PurePosixPath(values["Linux 런처 폴더"]).parent)
+        if root == "/":
+            # The installer requires a private deployment parent below the filesystem root.
+            root = str(PurePosixPath(values["Linux 런처 폴더"]))
+        replacements.update({PUBLIC_INSTALL_ROOT: root,
+                             "~demo-new-linux-user/uedt-launchers": f"'{root}'",
+                             '"$HOME/uedt-launchers"': f"'{root}'",
+                             "demo-new-linux-user": values.get("Linux 새 PC 계정") or values["Linux 계정"]})
     pattern = re.compile("|".join(re.escape(value) for value in sorted(replacements, key=len, reverse=True)))
-    company = pattern.sub(lambda match: replacements[match[0]], before + value_table(values) + after)
+    company = pattern.sub(lambda match: replacements[match[0]], before + value_table(values, new_linux=new_linux) + after)
     # Keep the example column identical so the generated document is self-explanatory.
     before, _, after = marked(company, TABLE_START, TABLE_END)
     first, rest = before.split("\n", 1)
-    return first + "\n\n" + PRIVATE_NOTICE + "\n" + rest.lstrip("\n") + value_table(values) + after
+    return first + "\n\n" + PRIVATE_NOTICE + "\n" + rest.lstrip("\n") + value_table(values, new_linux=new_linux) + after
+
+
+linux_new_install_step = import_module("rollout-guide-blocks").linux_new_install_step
+
+
+def uses_device_labels(document):
+    return tuple(map(int, GUIDE_VERSION.match(document)[1].split("."))) >= (1, 2, 5)
+
+
+def device_banner(block):
+    role = BLOCK_DEVICE.match(block[3])
+    require(role and role[1] in DEVICE_ICONS, "명령 첫 줄에 장비와 계정을 표시하세요.")
+    return f"**{DEVICE_ICONS[role[1]]} {role[1]}** · {role[2]}"
+
+
+def add_device_banners(document):
+    def label(block):
+        indent = block[0][:len(block[0]) - len(block[0].lstrip(" "))]
+        return f"{indent}{device_banner(block)}\n\n{block[0]}"
+    return FENCE.sub(label, document)
 
 
 def contents(text):
@@ -327,6 +370,14 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
     chapters = list(CHAPTER.finditer(text))
     require([c.groups() for c in chapters] == [(str(i), title) for i, title in enumerate(CHAPTER_TITLES, 1)],
             "장 번호 또는 제목이 다릅니다.")
+    labeled = uses_device_labels(text)
+    if labeled:
+        for block in FENCE.finditer(text):
+            require(block[2] in {"bash", "powershell"}, "지원하지 않는 명령 블록")
+            prefix_lines = text[:block.start()].splitlines()
+            require(len(prefix_lines) >= 2 and prefix_lines[-2].strip() == device_banner(block) and
+                    not prefix_lines[-1],
+                    "명령 바로 위에 같은 장비와 계정을 표시하세요.")
     intro = text[:chapters[0].start()]
     intro_blocks = list(FENCE.finditer(intro))
     if local:
@@ -343,8 +394,9 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
             r"powershell\.exe -NoProfile -ExecutionPolicy Bypass -File \.\\Convert-CompanyRollout\.ps1 `\n"
             r"  -Guide \.\\UPDATE-GUIDE-\d+\.\d+\.\d+\.md\n"
         )
-        require(re.fullmatch(conversion_pattern, conversion[3])
-            and (not modern or len(conversion[3].rstrip("\n")) <= 100)
+        conversion_command = BLOCK_DEVICE.sub("", conversion[3], count=1) if labeled else conversion[3]
+        require(re.fullmatch(conversion_pattern, conversion_command)
+            and (not modern or len(conversion_command.rstrip("\n")) <= 100)
             and RESULT.search(intro, conversion.end()), "회사 값 변환 명령과 정상 화면")
     all_blocks = len(intro_blocks)
     ids = re.findall(r'<a id="([^"]+)"></a>', FENCE.sub("", text))
@@ -396,19 +448,35 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
             blocks = list(FENCE.finditer(step))
             if numbered:
                 required_blocks.append(len(blocks))
-                mandatory_commands.extend(block[3].strip() for block in blocks)
+                mandatory_commands.extend((BLOCK_DEVICE.sub("", block[3], count=1) if labeled else block[3]).strip()
+                                          for block in blocks)
+                if labeled:
+                    require(len({BLOCK_DEVICE.match(block[3])[1] for block in blocks}) <= 1,
+                            f"{label} · 번호 단계에 여러 장비")
             is_first_start = chapter[1] == "7" and label == FIRST_START_STEP
             if is_first_start:
                 first_start_blocks.extend(block[3] for block in blocks)
             all_blocks += len(blocks)
             require(len(blocks) <= len(results), f"{label} · 명령별 정상 화면")
             for position, block in enumerate(blocks):
-                source = block[3]
+                source = BLOCK_DEVICE.sub("", block[3], count=1) if labeled else block[3]
+                if labeled:
+                    role = BLOCK_DEVICE.match(block[3])[1]
+                    require((block[2] == "bash") == (role in {"패키징 서버", "Linux 스트리밍 서버"}),
+                            f"{label} · 장비와 셸 불일치")
                 if block[2] == "bash":
+                    if labeled and chapter[1] in {"1", "2"}:
+                        require(role == "패키징 서버", f"{label} · 패키징 서버 명령")
                     for command in bash_commands(source):
                         if not command:
                             continue
-                        require(command[0].lstrip("(").rsplit("/", 1)[-1] != "base64", "금지된 묶음")
+                        program = command[0].lstrip("(").rsplit("/", 1)[-1]
+                        require(program != "base64", "금지된 묶음")
+                        if labeled and program in {"uedt-server", "uedt-linux"}:
+                            expected = "패키징 서버" if program == "uedt-server" else "Linux 스트리밍 서버"
+                            require(role == expected, f"{label} · {program} 명령과 장비 불일치")
+                        if labeled and program == "python3" and "rollout-linux-install.py" in command:
+                            require(role == "Linux 스트리밍 서버", f"{label} · Linux 설치 명령과 장비 불일치")
                         require(chapter[1] == "10" or not DANGEROUS.search(" ".join(command)),
                                 "제거·복구는 10장 전용")
                 require(chapter[1] == "10" or not DANGEROUS.search(source), "제거·복구는 10장 전용")
@@ -417,12 +485,18 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
                 lines = source.splitlines()
                 is_linux_repair = chapter[1] == "3" and label == LINUX_REPAIR_STEP
                 limit = LINUX_REPAIR_MAX_LINES if is_linux_repair else MAX_BLOCK_LINES
+                is_linux_install = labeled and chapter[1] == "4" and label == LINUX_INSTALL_STEP
+                if labeled and not is_linux_repair:
+                    limit = 8
                 require(0 < len(lines) <= limit, f"{label} · 블록 {limit}줄")
                 for line in lines:
                     exempt = any(re.search(r"(?<![0-9a-f])" + sha + r"(?![0-9a-f])", line)
                                  for sha in approved_hashes)
-                    if len(line) > 100 and not (exempt and not (is_linux_repair or is_first_start)):
-                        fields = {name for name, value in (company_values or {}).items() if value in line}
+                    if len(line) > 100 and not (exempt and not (is_linux_repair or is_first_start or is_linux_install)):
+                        fields = {name for name, value in (company_values or {}).items() if value and value in line}
+                        if company_values and line.startswith("r=") and chapter[1] == "4":
+                            root_field = "Linux 새 설치 상위 폴더"
+                            fields.add(root_field if company_values.get(root_field) else "Linux 런처 폴더")
                         require(local and fields, f"{label} · 한 줄 100자")
                         long_fields.update(fields)
         require(required == [(i, len(required)) for i in range(1, len(required) + 1)],
@@ -433,7 +507,7 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
         needs_commands = int(chapter[1]) in COMMAND_CHAPTERS
         require(bool(required) == needs_commands, f"{chapter[1]}장 필수 단계")
         block_counts = MODERN_BLOCK_COUNTS if modern else REQUIRED_BLOCK_COUNTS
-        expected_counts = block_counts.get(int(chapter[1]), ())
+        expected_counts = NEW_LINUX_BLOCK_COUNTS if labeled and chapter[1] == "4" else block_counts.get(int(chapter[1]), ())
         require(tuple(required_blocks) == expected_counts,
                 f"{chapter[1]}장 필수 단계 실행 블록")
         if modern and chapter[1] == "1":
@@ -477,7 +551,7 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
     issues = list(shell_block_errors(text))
     require(not issues, "붙여넣기 점검 · " + repr(issues))
     if long_fields:
-        raise CompanyCommandLength(tuple(name for name in VALUES if name in long_fields))
+        raise CompanyCommandLength(tuple(name for name in ALL_VALUES if name in long_fields))
 
 
 def local_template(template, server_sha):
@@ -535,27 +609,40 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         "HELP_ALIASES": help_alias_note(help_details, version), "DETAILED_HELP": detailed_help(help_details),
         "ASSETS": "\n".join(f"| {name} | {size} | {sha} |" for name, (size, sha) in sorted(records.items())),
     }
-    template_name = "company-rollout-1.2.3.md" if version == "1.2.3" else "company-rollout.md"
+    historic = version in {"1.2.3", "1.2.4"}
+    template_name = f"company-rollout-{version}.md" if historic else "company-rollout.md"
     template = (folder / template_name).read_text(encoding="utf-8")
     if local:
         require(values is not None and version != "1.2.3", "회사 로컬 빌드 가이드의 버전과 회사 값")
         template = local_template(template, records["ue-dt-server-rhel84.tar.gz"][1])
-    if version != "1.2.3":
+    if version == "1.2.4":
         start = "<!-- first-start-1.2.4:begin -->\n"
         end = "<!-- first-start-1.2.4:end -->\n"
         before, recovery, after = marked(template, start, end)
-        if version == "1.2.4":
-            require(isinstance(general_exe_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", general_exe_sha256) and
-                    recovery.count(GENERAL_EXE_TOKEN) == 1, "승인 General EXE SHA-256이 필요합니다.")
-            recovery = recovery.replace(GENERAL_EXE_TOKEN, general_exe_sha256)
-        else:
-            recovery = ""
-        template = before + recovery + after
+        require(isinstance(general_exe_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", general_exe_sha256) and
+                recovery.count(GENERAL_EXE_TOKEN) == 1, "승인 General EXE SHA-256이 필요합니다.")
+        template = before + recovery.replace(GENERAL_EXE_TOKEN, general_exe_sha256) + after
         before, credential_recovery, after = marked(
             template, "<!-- credential-recovery-1.2.4:begin -->\n", "<!-- credential-recovery-1.2.4:end -->\n")
-        template = before + (credential_recovery if version == "1.2.4" else "") + after
+        template = before + credential_recovery + after
+    if not historic:
+        fields["VALUE_TABLE"] = value_table(new_linux=True)
+        if version == "1.2.5":
+            major, minor, patch = map(int, version.split("."))
+            start_version = (f"{major}.{minor}.{patch - 1}에서 {version} 버전으로 올립니다. "
+                             f"이미 {version} 이상이면 업데이트 장을 건너뜁니다.")
+        fields["START_VERSION"] = start_version + "\n\n" + (
+            "파일과 가이드는 같은 승인 묶음에서 받습니다. 회사 로컬 빌드와 공개 Release 파일은 각자의 가이드를 사용합니다.\n\n"
+            "1.2.5 이상 도구는 대화형 터미널에서 첫 줄에 [패키징 서버] 또는 [Linux PC], 호스트 이름과 계정을 표시합니다. "
+            "패키징 서버 콘솔의 **8 자격 현황**, **13 등록 PC**는 폐기된 등록을 숨깁니다. "
+            "숨긴 항목은 **a 모두 보기**로 열고 자격의 **사용 중 / 폐기됨 / 만료** 상태를 확인합니다."
+        )
+        fields["LINUX_NEW_INSTALL_COMMAND"] = linux_new_install_step(
+            '"$HOME/uedt-launchers"', records["launcher-linux-x64.zip"][1])
     fields["CONTENTS"] = contents(template)
     public = add_navigation(re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: fields[match[1]], template))
+    if not historic:
+        public = add_device_banners(public)
     if local:
         return render_company(public, values)
     # The Windows converter allows edits only in the company-value column.

@@ -59,26 +59,33 @@ def work_directory(parent, prefix):
             print(f"정리할 임시 폴더 · {directory.name}", file=sys.stderr)
 
 
-def read_company_values(values_file):
+def read_company_values(values_file, version):
     values = {}
-    if values_file.exists():
+    saved = values_file.exists()
+    if saved:
         if values_file.resolve(strict=True) != values_file or not values_file.is_file():
             raise ValueError("저장된 회사 값 파일 경로를 확인하세요.")
         original = values_file.read_bytes()
         if len(original) > 65536:
             raise ValueError("저장된 회사 값 파일이 너무 큽니다.")
         values = json.loads(original.decode("utf-8-sig"), object_pairs_hook=guide.unique_object)
-        if not isinstance(values, dict) or not values.keys() <= guide.short_rollout_guide.VALUES.keys():
+        if not isinstance(values, dict) or not values.keys() <= guide.short_rollout_guide.ALL_VALUES.keys():
             raise ValueError("저장된 회사 값의 항목을 확인하세요.")
     missing = [name for name in guide.short_rollout_guide.VALUES if values.get(name) in (None, "")]
     for name in missing:
         values[name] = read_company_value(name)
+    if not saved and version != "1.2.4" and sys.stdin.isatty():
+        for name in guide.short_rollout_guide.NEW_LINUX_VALUES:
+            if name not in values:
+                values[name] = read_company_value(name)
+                missing.append(name)
     return guide.short_rollout_guide.validate_values(values), bool(missing)
 
 
 def read_company_value(name):
-    example = guide.short_rollout_guide.VALUES[name][1]
-    return input(f"{name} (예: {example}) ").strip()
+    description, example, _ = guide.short_rollout_guide.ALL_VALUES[name]
+    label = f"{name} · {description}" if name in guide.short_rollout_guide.NEW_LINUX_VALUES else name
+    return input(f"{label} (예: {example}) ").strip()
 
 
 def validate_company_inputs(source, version, commit, values, changed):
@@ -328,7 +335,7 @@ def main():
                 continue
             if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ValueError("회사 값 폴더의 경로를 확인하세요. 링크는 사용할 수 없습니다.")
-        values, changed = read_company_values(values_file)
+        values, changed = read_company_values(values_file, version)
         changed = validate_company_inputs(tools[1], version, tools[2], values, changed)
         assets, commit = build_payloads(work, tools, version, sdk_version)
         save_release(work, output, assets, version, commit, values)

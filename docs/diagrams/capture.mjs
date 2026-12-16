@@ -56,7 +56,7 @@ try {
     const mobile = name.includes('-phone');
     const width = mobile ? 360 : 900;
     const height = mobile ? 1400 : 850;
-    const flow = name.startsWith("deploy-");
+    const flow = /^(deploy|company-build)-/.test(name);
     const overview = name.startsWith("overview-");
     const compact = !mobile && /^(delivery-checks|enrollment|server-update)-/.test(name);
     const centered = !mobile && /^(delivery-checks|server-update)-/.test(name);

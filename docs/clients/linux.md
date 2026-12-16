@@ -7,23 +7,23 @@
 | 실행 계정과 홈 | `id -un`, `printf '%s\n' "$HOME"`. 다른 계정이면 `su - uedt-client`에서 예시 이름을 실제 계정으로 바꿉니다. |
 | 승인 설치 파일과 프로필 | 배포 담당자가 준 `launcher-linux-x64.zip`, 대응 SHA-256, `company-enrollment.json`, 최초 등록 PC 이름 |
 | 설치·설정 경로 | 아래 예시의 홈 경로를 사용하거나 기존 경로를 운영자에게 확인합니다. `findmnt --target`과 `df -h`로 상위 경로의 마운트·여유 공간을 확인합니다. |
-| 기존 런처와 짧은 명령 | `command -v uedt-linux`, `uedt-linux status`. 여러 등록이 있으면 `uedt-linux setup`으로 선택합니다. |
+| 기존 런처와 짧은 명령 | `command -v uedt-linux`, `uedt-linux status`. **등록된 런처가 여러 개 있습니다**가 표시될 때 `uedt-linux setup`으로 대상을 선택합니다. |
 
 ## 설치와 실행
 
 **Linux PC · 실제 실행 계정**에서 아래 순서로 진행합니다.
 
 1. 승인된 회사 자산과 등록 프로필을 같은 담당자에게 받습니다. 전달받은 해시로 외부 ZIP을 `sha256sum`으로 확인합니다.
-2. [회사 반영 가이드](../operations/company-update-guide.md)의 Linux 최초 설치를 실행합니다. 설치기는 ZIP 안의 tar.gz와 승인 해시를 확인합니다. 설치 폴더를 준비하고 공개 등록 요청 파일과 `~/bin/uedt-linux`를 생성합니다.
+2. [회사 반영 가이드](../operations/company-update-guide.md)의 Linux 최초 설치를 실행합니다. 설치기는 ZIP 안의 tar.gz와 승인 해시를 확인합니다. 설치 폴더에 새 PC 이름의 하위 경로를 준비하고 공개 등록 요청 파일과 `~/bin/uedt-linux`를 생성합니다.
 3. 표시된 `.enroll.json`만 배포 서버 운영자에게 전달합니다. 개인키와 세션 파일은 이 PC에 둡니다.
-4. 승인 통보를 받고 설치 안내에서 지정한 계정과 설정으로 등록을 완료합니다. 설치기가 짧은 명령을 준비했다면 다음 두 줄을 씁니다.
+4. 패키징 서버가 보낸 승인 통보를 받고 설치 안내에서 지정한 계정과 설정으로 등록을 완료합니다. 설치기가 짧은 명령을 준비했다면 다음 두 줄을 씁니다.
 
 ```bash
 export PATH="$HOME/bin:$PATH"
 uedt-linux enroll-finish
 ```
 
-`등록 완료 · 온라인 점검 통과`가 표시되면 실행합니다.
+`등록 완료 · 온라인 점검 통과`가 표시되면 설치할 위치를 확인합니다. 가동계는 필요한 경우 [설치 위치](#설치-위치-변경)를 먼저 지정하고 `uedt-linux run --no-launch`와 `uedt-linux location show`로 마칩니다. 앱 실행을 승인받은 환경에서는 아래 명령을 사용합니다.
 
 ```bash
 uedt-linux run

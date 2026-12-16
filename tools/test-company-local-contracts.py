@@ -1,6 +1,7 @@
 """Targeted safety contracts for the company release tooling."""
 from importlib import import_module
 import io
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -40,6 +41,14 @@ def paths_and_company_values(work):
     values = {name: fields[1] for name, fields in short.VALUES.items()}
     source = guide.REPO
     check_guide_inputs(source, "1.2.5", "a"*40, values)
+    legacy = dict(values, **{"Linux 런처 폴더": "/dt/production/streaming/launcher",
+                             "Linux 새 PC 이름": "demo-city-streaming-linux-01"})
+    saved = work.resolve() / "site-values.json"
+    saved.write_text(json.dumps(legacy), encoding="utf-8")
+    with patch("sys.stdin.isatty", return_value=True), patch.object(local, "read_company_value", side_effect=AssertionError):
+        loaded, changed = local.read_company_values(saved, "1.2.5")
+        assert loaded == legacy and not changed
+        assert not local.validate_company_inputs(source, "1.2.5", "a"*40, loaded, changed)
     values["공용 PC 폴더"] = "D:\\" + "\\".join(["회사 자료 폴더"] * 14) + "\\Launcher"
     try:
         check_guide_inputs(source, "1.2.5", "a"*40, values)

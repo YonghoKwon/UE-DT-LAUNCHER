@@ -52,16 +52,15 @@ def verify_new_linux_install_hash():
             zipped.writestr("rollout-linux-install.py", "open({!r}, 'w').close()".format(str(marker)))
         env = dict(os.environ, HOME=str(home))
         bad = blocks.linux_new_install_step(shlex.quote(str(home / "installs")), "0" * 64)
-        name = "uedt-linux-install demo-pc"
-        for call in (name, "if " + name + "; then exit 0; else exit $?; fi",
-                     name + " || exit $?", name + " && exit 0"):
-            result = subprocess.run(["bash", "-c", "set -e\n" + bad + "\n" + call], env=env,
+        for call in (bad, "if " + bad + "; then exit 0; else exit $?; fi",
+                     bad + " || exit $?", bad + " && exit 0"):
+            result = subprocess.run(["bash", "-c", "set -e\n" + call], env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
             assert result.returncode == 1 and b"checksum" in result.stderr, (call, result)
             assert not marker.exists() and not list(home.glob(".uedt-install.*")), call
         approved = hashlib.sha256(archive.read_bytes()).hexdigest()
         good = blocks.linux_new_install_step(shlex.quote(str(home / "installs")), approved)
-        subprocess.run(["bash", "-c", good + "\n" + name], env=env, check=True, timeout=30)
+        subprocess.run(["bash", "-c", good], env=env, check=True, timeout=30)
         assert marker.is_file() and not list(home.glob(".uedt-install.*"))
     print("PASS Linux install ZIP hash guards standalone, if, || and && calls")
 
@@ -2153,9 +2152,110 @@ def guide_124_tests(base):
     print("PASS: 1.2.4 default commands, FTP app workflow, approved General EXE hash and rejected mutations")
 
 
+
+def guide_125_device_tests(base):
+    short = guide.short_rollout_guide
+    version = "1.2.5"
+    assets = base.resolve() / "guide-125-assets"
+    assets.mkdir()
+    fixture(assets, version, short_update=True)
+    records = guide.inventory(assets, version, COMMIT)
+    details = {}
+    guide.server_tool_hashes(assets / guide.SERVER, short=True, help_details=details)
+    details["uedt-linux"] = short.check_cli_help("uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(),
+                                                "cmd_help")
+    values = {name: example for name, (_, example, _) in short.VALUES.items()}
+    values.update({"서버 계정": "demoops", "Linux 계정": "olderops", "Linux 런처 폴더": "/dt/demo/older-launcher",
+                   "Linux 설정 파일": "/dt/demo/older-client/launcher.config.json", "Linux 새 PC 이름": "demo-fresh",
+                   "Linux 새 PC 계정": "demoops", "Linux 새 설치 상위 폴더": "/dt/demo-new"})
+    public = short.render(guide.REPO, version, "fixture", COMMIT, records, help_details=details)
+    local = short.render(guide.REPO, version, "", COMMIT, records, values, details, local=True)
+    converted = short.render_company(public, values)
+    for document, is_local in ((public, False), (local, True), (converted, False)):
+        guide.check_guide(document, records, details, local=is_local)
+        chapter = document.split('<a id="chapter-4"></a>', 1)[1].split('<a id="chapter-5"></a>', 1)[0]
+        assert "older-client" not in chapter and "older-launcher" not in chapter
+        assert chapter.index("location set") < chapter.index("run --no-launch") < chapter.index("location show")
+        commands = [short.BLOCK_DEVICE.sub("", block[3], count=1).strip() for block in short.FENCE.finditer(chapter)]
+        pc_name = "sample-client-01" if document == public else "demo-fresh"
+        root = "~/uedt-launchers" if document == public else "/dt/demo-new"
+        assert f"{root}/<새-PC-이름>/launcher.config.json" in chapter
+        install = next(c for c in commands if "rollout-linux-install.py --new" in c)
+        assert f"n='{pc_name}'" in install
+        assert records["launcher-linux-x64.zip"][1] in install
+        assert len(install.splitlines()) <= 8 and max(map(len, install.splitlines())) <= 100
+        for broken in (
+            document.replace("# [패키징 서버] ", "# ", 1),
+            re.sub(r"(?m)^\*\*🟦 패키징 서버\*\* · [^\n]+(?=\n\n\x60{3}bash)", "**장비**", document, count=1),
+        ):
+            try:
+                guide.check_guide(broken, records, details, local=is_local)
+            except ValueError as error:
+                assert "장비" in str(error)
+            else:
+                raise AssertionError("A command block without a matching device label passed.")
+    for program, roles in (
+        ("~/bin/uedt-server enroll", ("패키징 서버", "Linux 스트리밍 서버")),
+        ("uedt-linux update", ("Linux 스트리밍 서버", "패키징 서버")),
+    ):
+        original_role, changed_role = roles
+        suspect = next(block for block in short.FENCE.finditer(public) if program in block[3])
+        original_banner = short.device_banner(suspect)
+        wrong_code = suspect[0].replace(f"[{original_role}]", f"[{changed_role}]", 1)
+        wrong_banner = original_banner.replace(
+            f"{short.DEVICE_ICONS[original_role]} {original_role}", f"{short.DEVICE_ICONS[changed_role]} {changed_role}")
+        old = original_banner + "\n\n" + suspect[0]
+        wrong = public.replace(old, wrong_banner + "\n\n" + wrong_code, 1)
+        assert wrong != public
+        try:
+            guide.check_guide(wrong, records, details)
+        except ValueError as error:
+            assert "명령과 장비 불일치" in str(error)
+        else:
+            raise AssertionError(f"Wrong device for {program} was accepted.")
+
+    legacy = {name: example for name, (_, example, _) in short.VALUES.items()}
+    legacy.update({"Linux 런처 폴더": "/dt/production/streaming/launcher",
+                   "Linux 새 PC 이름": "demo-city-streaming-linux-01"})
+    assert len(legacy) == 10
+    payload = import_module("company_local_payload")
+    payload.check_guide_inputs(guide.REPO, "1.2.4", COMMIT, legacy)
+    payload.check_guide_inputs(guide.REPO, version, COMMIT, legacy)
+    converted_legacy = short.render_company(public, legacy)
+    guide.check_guide(converted_legacy, records, details)
+    legacy_install = next(block[3] for block in short.FENCE.finditer(converted_legacy)
+                          if "rollout-linux-install.py --new" in block[3])
+    assert "\nr='/dt/production/streaming'\nn='demo-city-streaming-linux-01'\n" in legacy_install
+    assert len(legacy_install.splitlines()[1:]) <= 8 and max(map(len, legacy_install.splitlines())) <= 100
+    assert "github.com" not in local.lower()
+    assert "🟦 패키징 서버** · demoops" in local and "🟧 Linux 스트리밍 서버** · demoops" in local
+    if os.name == "nt":
+        before, _, after = short.marked(public, short.TABLE_START, short.TABLE_END)
+        source = base / guide.guide_name(version)
+        source.write_text(before + short.value_table(values, new_linux=True) + after, encoding="utf-8")
+        env = dict(os.environ, LOCALAPPDATA=str(base / "converter-125"))
+        converter = guide.REPO / "tools/Convert-CompanyRollout.ps1"
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", str(converter), "-Guide", str(source)], env=env, check=True, timeout=30)
+        path = Path(env["LOCALAPPDATA"]) / "UE-DT-Launcher/CompanyRollout" / guide.guide_name(version, private=True)
+        assert path.read_text(encoding="utf-8") == converted
+        env["LOCALAPPDATA"] = str(base / "converter-125-legacy")
+        store = Path(env["LOCALAPPDATA"]) / "UE-DT-Launcher/CompanyRollout"
+        store.mkdir(parents=True)
+        write_json(store / "site-values.json", legacy)
+        source.write_text(public, encoding="utf-8")
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", str(converter), "-Guide", str(source)], env=env, check=True, timeout=30)
+        stored = (store / guide.guide_name(version, private=True)).read_text(encoding="utf-8")
+        assert stored == converted_legacy
+
+    print("PASS: 1.2.5 public and local device labels, tamper rejection and new Linux install root")
+
+
 if __name__ == "__main__":
     verify_new_linux_install_hash()
     main()
     with tempfile.TemporaryDirectory() as temporary:
         short_guide_tests(Path(temporary))
         guide_124_tests(Path(temporary))
+        guide_125_device_tests(Path(temporary))
