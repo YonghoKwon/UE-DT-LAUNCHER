@@ -154,7 +154,8 @@ def restore_step(dotnet, args, source, env, step, config, *, offline=False):
         result = subprocess.run([dotnet, *args], cwd=source, env=env, capture_output=True,
                                 encoding="utf-8", errors="replace", timeout=480 if offline else 150)
     except subprocess.TimeoutExpired as error:
-        raise RestoreError(step, "timed out", offline=offline) from error
+        partial = b"\n".join(data for data in (error.stdout, error.stderr) if data)
+        raise RestoreError(step, partial.decode("utf-8", errors="replace") + "\ntimed out", offline=offline) from error
     if result.returncode:
         raise RestoreError(step, result.stdout + result.stderr, offline=offline)
 

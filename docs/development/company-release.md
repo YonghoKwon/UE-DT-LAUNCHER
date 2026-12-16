@@ -2,9 +2,9 @@
 
 > **이 PC에 맞게 바꿀 값**
 >
-> 승인된 원본 SHA와 소스 폴더, 대상 버전, 승인된 SDK·NuGet 원본·CA, WSL 배포판, 새 출력과 전송 확인 폴더, 새 이관 폴더를 확인합니다. Windows 저장소 루트에서 `git rev-parse --show-toplevel`, `git status --short`, `Get-PSDrive -PSProvider FileSystem`, `wsl.exe --list --verbose`로 현재 위치와 개발 환경을 찾습니다.
+> 회사 로컬 빌드는 회사 Git checkout, 대상 버전, 승인된 SDK·NuGet 원본·CA와 새 출력 폴더를 사용합니다. 소스 이관과 공개 릴리스 후보 작업에는 승인된 원본 SHA를 준비합니다. 공개 후보 조립용 WSL 배포판은 `wsl.exe --list --verbose`로 확인합니다.
 
-회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 아래 개발자 PC에서 수행합니다. 승인된 `main` SHA를 사용하고 로그와 산출물 SHA-256을 비공개 승인 기록에 남기세요.
+회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 개발자 PC에서 수행합니다. 빌드에서 확인한 소스 커밋과 산출물 SHA-256을 사내 기록에 남기세요.
 
 ## 회사 개발 PC에서 빌드와 가이드 만들기
 
