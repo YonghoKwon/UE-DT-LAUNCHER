@@ -32,7 +32,10 @@ def server_step(operation, args, tool_directory, tool_hash, manifest_hash, versi
 
 def linux_new_install_step(install_root, archive_sha):
     # Only the verified private snapshot is unpacked. The installer checks the original intake paths.
-    return r"""(u=~/uedt-upload; r={root}; n='sample-client-01'; trap 'exit 1' HUP INT TERM
+    return r"""(u=~/uedt-upload
+r={root}
+n='sample-client-01'
+trap 'exit 1' HUP INT TERM
 umask 077; [[ $EUID != 0 ]]&&t=$(mktemp -d ~/.uedt-install.XXXXXXXX)&&trap 'rm -rf -- "$t"' EXIT &&
 z=$u/launcher-linux-x64.zip&&[[ -f $z ]]&&cp -P -- "$z" "$t/z"&&cd "$t"&&[[ -f z && ! -L z ]] &&
 echo '{sha}  z'|sha256sum -c --strict &&

@@ -2183,7 +2183,7 @@ def guide_125_device_tests(base):
         install = next(c for c in commands if "rollout-linux-install.py --new" in c)
         assert f"n='{pc_name}'" in install
         assert records["launcher-linux-x64.zip"][1] in install
-        assert len(install.splitlines()) <= 5 and max(map(len, install.splitlines())) <= 100
+        assert len(install.splitlines()) <= 8 and max(map(len, install.splitlines())) <= 100
         for broken in (
             document.replace("# [패키징 서버] ", "# ", 1),
             re.sub(r"(?m)^\*\*🟦 패키징 서버\*\* · [^\n]+(?=\n\n\x60{3}bash)", "**장비**", document, count=1),
@@ -2194,6 +2194,39 @@ def guide_125_device_tests(base):
                 assert "장비" in str(error)
             else:
                 raise AssertionError("A command block without a matching device label passed.")
+    for program, roles in (
+        ("~/bin/uedt-server enroll", ("패키징 서버", "Linux 스트리밍 서버")),
+        ("uedt-linux update", ("Linux 스트리밍 서버", "패키징 서버")),
+    ):
+        original_role, changed_role = roles
+        suspect = next(block for block in short.FENCE.finditer(public) if program in block[3])
+        original_banner = short.device_banner(suspect)
+        wrong_code = suspect[0].replace(f"[{original_role}]", f"[{changed_role}]", 1)
+        wrong_banner = original_banner.replace(
+            f"{short.DEVICE_ICONS[original_role]} {original_role}", f"{short.DEVICE_ICONS[changed_role]} {changed_role}")
+        old = original_banner + "\n\n" + suspect[0]
+        wrong = public.replace(old, wrong_banner + "\n\n" + wrong_code, 1)
+        assert wrong != public
+        try:
+            guide.check_guide(wrong, records, details)
+        except ValueError as error:
+            assert "명령과 장비 불일치" in str(error)
+        else:
+            raise AssertionError(f"Wrong device for {program} was accepted.")
+
+    legacy = {name: example for name, (_, example, _) in short.VALUES.items()}
+    legacy.update({"Linux 런처 폴더": "/dt/production/streaming/launcher",
+                   "Linux 새 PC 이름": "demo-city-streaming-linux-01"})
+    assert len(legacy) == 10
+    payload = import_module("company_local_payload")
+    payload.check_guide_inputs(guide.REPO, "1.2.4", COMMIT, legacy)
+    payload.check_guide_inputs(guide.REPO, version, COMMIT, legacy)
+    converted_legacy = short.render_company(public, legacy)
+    guide.check_guide(converted_legacy, records, details)
+    legacy_install = next(block[3] for block in short.FENCE.finditer(converted_legacy)
+                          if "rollout-linux-install.py --new" in block[3])
+    assert "\nr='/dt/production/streaming'\nn='demo-city-streaming-linux-01'\n" in legacy_install
+    assert len(legacy_install.splitlines()[1:]) <= 8 and max(map(len, legacy_install.splitlines())) <= 100
     assert "github.com" not in local.lower()
     assert "🟦 패키징 서버** · demoops" in local and "🟧 Linux 스트리밍 서버** · demoops" in local
     if os.name == "nt":
@@ -2206,6 +2239,16 @@ def guide_125_device_tests(base):
                         "-File", str(converter), "-Guide", str(source)], env=env, check=True, timeout=30)
         path = Path(env["LOCALAPPDATA"]) / "UE-DT-Launcher/CompanyRollout" / guide.guide_name(version, private=True)
         assert path.read_text(encoding="utf-8") == converted
+        env["LOCALAPPDATA"] = str(base / "converter-125-legacy")
+        store = Path(env["LOCALAPPDATA"]) / "UE-DT-Launcher/CompanyRollout"
+        store.mkdir(parents=True)
+        write_json(store / "site-values.json", legacy)
+        source.write_text(public, encoding="utf-8")
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", str(converter), "-Guide", str(source)], env=env, check=True, timeout=30)
+        stored = (store / guide.guide_name(version, private=True)).read_text(encoding="utf-8")
+        assert stored == converted_legacy
+
     print("PASS: 1.2.5 public and local device labels, tamper rejection and new Linux install root")
 
 

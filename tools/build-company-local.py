@@ -61,7 +61,8 @@ def work_directory(parent, prefix):
 
 def read_company_values(values_file, version):
     values = {}
-    if values_file.exists():
+    saved = values_file.exists()
+    if saved:
         if values_file.resolve(strict=True) != values_file or not values_file.is_file():
             raise ValueError("저장된 회사 값 파일 경로를 확인하세요.")
         original = values_file.read_bytes()
@@ -73,7 +74,7 @@ def read_company_values(values_file, version):
     missing = [name for name in guide.short_rollout_guide.VALUES if values.get(name) in (None, "")]
     for name in missing:
         values[name] = read_company_value(name)
-    if version != "1.2.4" and sys.stdin.isatty():
+    if not saved and version != "1.2.4" and sys.stdin.isatty():
         for name in guide.short_rollout_guide.NEW_LINUX_VALUES:
             if name not in values:
                 values[name] = read_company_value(name)

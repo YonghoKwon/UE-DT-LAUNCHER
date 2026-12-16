@@ -140,20 +140,25 @@ if (!$hashes.Count) { throw '공개 가이드의 자산 표를 확인하세요.'
 foreach ($code in [regex]::Matches($resultBody, '(?ms)^ {0,3}\x60{3}(?:bash|powershell)\n(.*?)^ {0,3}\x60{3}$')) {
     foreach ($line in $code.Groups[1].Value.TrimEnd("`n").Split("`n")) {
         if ($line.Length -gt 100 -and !@($hashes | Where-Object { $line.Contains($_) }).Count) {
-            $fields = @($values.Keys | Where-Object { $line.Contains($values[$_]) }) -join ', '
+            $fields = @($values.Keys | Where-Object { $values[$_] -and $line.Contains($values[$_]) })
+            if ($newLinux -and $line.StartsWith('r=') -and $line -ceq "r='$root'") {
+                $fields += if ($values['Linux 새 설치 상위 폴더']) { 'Linux 새 설치 상위 폴더' } else { 'Linux 런처 폴더' }
+            }
+            $fields = ($fields | Select-Object -Unique) -join ', '
             throw "명령이 100자를 넘습니다. 아래 회사 값 칸의 경로 또는 이름을 확인하세요 · $fields"
         }
     }
 }
 
-if ($reused.Count -gt 0 -and $reused.Count -lt $values.Count) {
+$hasMixedValues = $reused.Count -gt 0 -and @($values.Keys | Where-Object { $values[$_] -and $_ -notin $reused }).Count -gt 0
+if ($hasMixedValues) {
     Write-Host '직접 넣은 회사 값과 다시 쓸 값을 확인하세요.'
     foreach ($name in $values.Keys) {
-        $source = if ($name -in $reused) { '저장값 재사용' } else { '새 입력' }
+        $source = if ($name -in $reused) { '저장값 재사용' } elseif ($values[$name]) { '새 입력' } else { '기본값 적용' }
         Write-Host ("{0} ({1}) · {2}" -f $name, $source, $values[$name])
     }
 }
-if ((Test-Path -LiteralPath $result) -or ($reused.Count -gt 0 -and $reused.Count -lt $values.Count)) {
+if ((Test-Path -LiteralPath $result) -or $hasMixedValues) {
     if ((Read-Host '표시된 값으로 회사용 가이드를 저장하려면 y를 입력하세요') -cne 'y') {
         Write-Host '취소했습니다.'
         return

@@ -465,10 +465,18 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
                     require((block[2] == "bash") == (role in {"패키징 서버", "Linux 스트리밍 서버"}),
                             f"{label} · 장비와 셸 불일치")
                 if block[2] == "bash":
+                    if labeled and chapter[1] in {"1", "2"}:
+                        require(role == "패키징 서버", f"{label} · 패키징 서버 명령")
                     for command in bash_commands(source):
                         if not command:
                             continue
-                        require(command[0].lstrip("(").rsplit("/", 1)[-1] != "base64", "금지된 묶음")
+                        program = command[0].lstrip("(").rsplit("/", 1)[-1]
+                        require(program != "base64", "금지된 묶음")
+                        if labeled and program in {"uedt-server", "uedt-linux"}:
+                            expected = "패키징 서버" if program == "uedt-server" else "Linux 스트리밍 서버"
+                            require(role == expected, f"{label} · {program} 명령과 장비 불일치")
+                        if labeled and program == "python3" and "rollout-linux-install.py" in command:
+                            require(role == "Linux 스트리밍 서버", f"{label} · Linux 설치 명령과 장비 불일치")
                         require(chapter[1] == "10" or not DANGEROUS.search(" ".join(command)),
                                 "제거·복구는 10장 전용")
                 require(chapter[1] == "10" or not DANGEROUS.search(source), "제거·복구는 10장 전용")
@@ -478,9 +486,7 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
                 is_linux_repair = chapter[1] == "3" and label == LINUX_REPAIR_STEP
                 limit = LINUX_REPAIR_MAX_LINES if is_linux_repair else MAX_BLOCK_LINES
                 is_linux_install = labeled and chapter[1] == "4" and label == LINUX_INSTALL_STEP
-                if is_linux_install:
-                    limit = 5
-                elif labeled and not is_linux_repair:
+                if labeled and not is_linux_repair:
                     limit = 8
                 require(0 < len(lines) <= limit, f"{label} · 블록 {limit}줄")
                 for line in lines:
@@ -488,8 +494,9 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
                                  for sha in approved_hashes)
                     if len(line) > 100 and not (exempt and not (is_linux_repair or is_first_start or is_linux_install)):
                         fields = {name for name, value in (company_values or {}).items() if value and value in line}
-                        if is_linux_install and company_values and "r=" in line:
-                            fields.add("Linux 새 설치 상위 폴더")
+                        if company_values and line.startswith("r=") and chapter[1] == "4":
+                            root_field = "Linux 새 설치 상위 폴더"
+                            fields.add(root_field if company_values.get(root_field) else "Linux 런처 폴더")
                         require(local and fields, f"{label} · 한 줄 100자")
                         long_fields.update(fields)
         require(required == [(i, len(required)) for i in range(1, len(required) + 1)],
@@ -626,7 +633,7 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
                              f"이미 {version} 이상이면 업데이트 장을 건너뜁니다.")
         fields["START_VERSION"] = start_version + "\n\n" + (
             "파일과 가이드는 같은 승인 묶음에서 받습니다. 회사 로컬 빌드와 공개 Release 파일은 각자의 가이드를 사용합니다.\n\n"
-            "터미널에서 명령의 첫 줄에 표시되는 [패키징 서버] 또는 [Linux PC], 호스트 이름과 계정을 확인합니다. "
+            "1.2.5 이상 도구는 대화형 터미널에서 첫 줄에 [패키징 서버] 또는 [Linux PC], 호스트 이름과 계정을 표시합니다. "
             "패키징 서버 콘솔의 **8 자격 현황**, **13 등록 PC**는 폐기된 등록을 숨깁니다. "
             "숨긴 항목은 **a 모두 보기**로 열고 자격의 **사용 중 / 폐기됨 / 만료** 상태를 확인합니다."
         )
