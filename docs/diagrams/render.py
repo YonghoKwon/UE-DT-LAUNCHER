@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 COMMIT = "9045d28304f325409b5170198633bb653fc203b9"
-NAMES = ("overview", "deploy", "enrollment", "delivery-checks", "launcher-update", "server-update")
+NAMES = ("overview", "deploy", "enrollment", "delivery-checks", "launcher-update", "server-update", "company-build")
 NORMAL_FONT = '"Noto Sans KR Offline", Pretendard, "Noto Sans KR", "Malgun Gothic", sans-serif'
 
 
@@ -60,7 +60,7 @@ def main():
                     html = html_file.read_text(encoding="utf-8")
                     style = css + theme_css + f'html,body,button,select,input,svg text{{font-family:{NORMAL_FONT}!important}}\n'
                     html = html.replace("</head>", f"<style>{style}</style></head>", 1)
-                    if name == "deploy":
+                    if name in ("deploy", "company-build"):
                         html = html.replace("<svg viewBox=", '<svg data-doc-flow="" viewBox=', 1)
                     if name in ("delivery-checks", "server-update"):
                         html = html.replace("<svg viewBox=", '<svg data-doc-centered="" viewBox=', 1)

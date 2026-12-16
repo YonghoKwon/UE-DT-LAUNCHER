@@ -47,6 +47,11 @@ $rules = [ordered]@{
     '공용 PC 계정' = "$segment\\$segment"
     '공용 PC 폴더' = "[A-Za-z]:\\$segment(?:\\$segment)*"
 }
+$newLinux = $doc.Contains('uedt-linux-install() (')
+if ($newLinux) {
+    $rules.Add('Linux 새 PC 계정', $rules['Linux 계정'])
+    $rules.Add('Linux 새 설치 상위 폴더', $rules['Linux 런처 폴더'])
+}
 $values = [ordered]@{}
 $reused = @()
 $replacements = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
@@ -67,11 +72,13 @@ for ($index = 2; $index -lt $lines.Count; $index++) {
     $example = $row.Groups[3].Value
     if ($name -cne @($rules.Keys)[$index - 2]) { throw "회사 값 표의 이름을 확인하세요 · $name" }
     $value = $row.Groups[4].Value.Trim()
-    if (!$value) {
+    if (!$value -and $saved[$name]) {
         $value = $saved[$name]
         $reused += $name
     }
-    if ($value -isnot [string] -or $value.Length -gt 253 -or $value -cnotmatch "\A(?:$($rules[$name]))\z") {
+    $optional = $name -in 'Linux 새 PC 계정', 'Linux 새 설치 상위 폴더'
+    if (!$value -and $optional) { $value = '' }
+    if ((!$optional -or $value) -and ($value -isnot [string] -or $value.Length -gt 253 -or $value -cnotmatch "\A(?:$($rules[$name]))\z")) {
         throw "회사 값 칸을 확인하세요 · $name"
     }
     if ($name -ceq 'Linux 새 PC 이름' -and ($value.EndsWith('.') -or $value -in @(
@@ -85,14 +92,14 @@ for ($index = 2; $index -lt $lines.Count; $index++) {
         }).Count) { throw "회사 값 칸을 확인하세요 · $name" }
     }
     $parts = @($value -split '[/\\]')
-    if ($name -in 'Linux 런처 폴더', 'Linux 설정 파일', '공용 PC 폴더', '공용 PC 계정') {
+    if ($name -in 'Linux 런처 폴더', 'Linux 설정 파일', '공용 PC 폴더', '공용 PC 계정', 'Linux 새 설치 상위 폴더') {
         if ($parts -contains '.' -or $parts -contains '..') { throw "회사 값 칸을 확인하세요 · $name" }
     }
     if ($name -ceq '공용 PC 폴더' -and @($parts | Select-Object -Skip 1 | Where-Object {
         $_.EndsWith('.') -or $_ -match '\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?\z'
     }).Count) { throw "회사 값 칸을 확인하세요 · $name" }
     $values[$name] = $value
-    if ($name -cnotin '서버 주소', '서버 포트') { $replacements.Add($example, $value) }
+    if (!$optional -and $name -cnotin '서버 주소', '서버 포트') { $replacements.Add($example, $value) }
     $lines[$index] = "| $name | $description | $example | $value |"
     $blankLines[$index] = "| $name | $description | $example |  |"
 }
@@ -108,6 +115,17 @@ try {
 } finally { $sha256.Dispose() }
 if ($actual -cne $fingerprint.Groups[1].Value) {
     throw '회사 값 칸 이외의 가이드 내용이 달라졌습니다. 승인된 원본에서 다시 시작하세요.'
+}
+if ($newLinux) {
+    $launcher = $values['Linux 런처 폴더']
+    $parentEnd = $launcher.LastIndexOf('/')
+    $root = $values['Linux 새 설치 상위 폴더']
+    if (!$root) { $root = if ($parentEnd -eq 0) { $launcher } else { $launcher.Substring(0, $parentEnd) } }
+    $account = if ($values['Linux 새 PC 계정']) { $values['Linux 새 PC 계정'] } else { $values['Linux 계정'] }
+    $replacements.Add('demo-new-linux-user', $account)
+    $replacements.Add('~/uedt-launchers', $root)
+    $replacements.Add('~demo-new-linux-user/uedt-launchers', "'$root'")
+    $replacements.Add('"$HOME/uedt-launchers"', "'$root'")
 }
 $pattern = ($replacements.Keys | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) }) -join '|'
 $before = [regex]::Replace($parts[0], $pattern, { param($match) $replacements[$match.Value] })

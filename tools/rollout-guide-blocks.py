@@ -33,18 +33,23 @@ def server_step(operation, args, tool_directory, tool_hash, manifest_hash, versi
 def linux_new_install_step(install_root, archive_sha):
     return r"""uedt-linux-install() (
   set -o pipefail; umask 077 || exit $?
-  if [[ $# != 1 || $EUID == 0 ]]; then printf '%s\n' '등록 계정으로 uedt-linux-install <새 PC 이름>을 실행하세요.' >&2; exit 2; fi
-  upload="$HOME/uedt-upload"; zip="$upload/launcher-linux-x64.zip"
-  owner_fix() { printf '관리자 계정에서 실행 · chown -- %q %q && chmod %s -- %q\n' "$(id -un)" "$1" "$2" "$1" >&2; exit 1; }
-  [[ -d $upload && ! -L $upload ]] || { printf '링크 없는 반입 폴더를 확인하세요 · %s\n' "$upload" >&2; exit 1; }
+  fail() { printf '%s\n' "$*" >&2; exit 1; }
+  [[ $# == 1 && $EUID != 0 ]] || fail '등록 계정에서 uedt-linux-install <새 PC 이름>을 실행하세요.'
+  upload="$HOME/uedt-upload"; zip="$upload/launcher-linux-x64.zip"; root={root}
+  owner_fix() {
+    printf '관리자 계정에서 실행 · chown -- %q %q && chmod %s -- %q\n' "$(id -un)" "$1" "$2" "$1" >&2
+    exit 1; }
+  [[ -d $upload && ! -L $upload ]] || fail "링크 없는 반입 폴더를 확인하세요 · $upload"
   [[ -O $upload ]] || owner_fix "$upload" 0700
-  [[ -f $zip && ! -L $zip && $(stat -c %h -- "$zip") == 1 ]] || { printf '링크 없는 일반 ZIP 파일을 확인하세요 · %s\n' "$zip" >&2; exit 1; }
+  [[ -f $zip && ! -L $zip && $(stat -c %h -- "$zip") == 1 ]] ||
+    fail "링크 없는 ZIP을 확인하세요 · $zip"
   [[ -O $zip ]] || owner_fix "$zip" 0600
   work=$(mktemp -d -- "$HOME/.uedt-install.XXXXXXXX") || exit $?; trap 'rm -rf -- "$work"' EXIT
-  cp -P -- "$zip" "$work/approved.zip" && [[ -f $work/approved.zip && ! -L $work/approved.zip ]] || exit $?
+  cp -P -- "$zip" "$work/approved.zip" || exit $?
+  [[ -f $work/approved.zip && ! -L $work/approved.zip ]] || exit 1
   (cd -- "$work" && printf '%s  approved.zip\n' '{sha}' | sha256sum -c --strict --quiet) || exit $?
   python3 -I -B -m zipfile -e "$work/approved.zip" "$work" || exit $?
-  python3 -I -B "$work/rollout-linux-install.py" --new "$upload" {root} "$1" || exit $?
+  python3 -I -B "$work/rollout-linux-install.py" --new "$upload" "$root" "$1" || exit $?
 )""".replace("{sha}", archive_sha).replace("{root}", install_root)
 
 

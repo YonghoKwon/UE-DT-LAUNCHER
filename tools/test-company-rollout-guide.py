@@ -2153,9 +2153,65 @@ def guide_124_tests(base):
     print("PASS: 1.2.4 default commands, FTP app workflow, approved General EXE hash and rejected mutations")
 
 
+
+def guide_125_device_tests(base):
+    short = guide.short_rollout_guide
+    version = "1.2.5"
+    assets = base / "guide-125-assets"
+    assets.mkdir()
+    fixture(assets, version, short_update=True)
+    records = guide.inventory(assets, version, COMMIT)
+    details = {}
+    guide.server_tool_hashes(assets / guide.SERVER, short=True, help_details=details)
+    details["uedt-linux"] = short.check_cli_help("uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(),
+                                                "cmd_help")
+    values = {name: example for name, (_, example, _) in short.VALUES.items()}
+    values.update({"서버 계정": "demoops", "Linux 계정": "olderops", "Linux 런처 폴더": "/dt/demo/older-launcher",
+                   "Linux 설정 파일": "/dt/demo/older-client/launcher.config.json", "Linux 새 PC 이름": "demo-fresh",
+                   "Linux 새 PC 계정": "demoops", "Linux 새 설치 상위 폴더": "/dt/demo-new"})
+    public = short.render(guide.REPO, version, "fixture", COMMIT, records, help_details=details)
+    local = short.render(guide.REPO, version, "", COMMIT, records, values, details, local=True)
+    converted = short.render_company(public, values)
+    for document, is_local in ((public, False), (local, True), (converted, False)):
+        guide.check_guide(document, records, details, local=is_local)
+        chapter = document.split('<a id="chapter-4"></a>', 1)[1].split('<a id="chapter-5"></a>', 1)[0]
+        assert "older-client" not in chapter and "older-launcher" not in chapter
+        assert chapter.index("location set") < chapter.index("run --no-launch") < chapter.index("location show")
+        commands = [short.BLOCK_DEVICE.sub("", block[3], count=1).strip() for block in short.FENCE.finditer(chapter)]
+        pc_name = "sample-client-01" if document == public else "demo-fresh"
+        root = "~/uedt-launchers" if document == public else "/dt/demo-new"
+        assert f"{root}/<새-PC-이름>/launcher.config.json" in chapter
+        assert f"uedt-linux-install '{pc_name}'" in commands
+        assert records["launcher-linux-x64.zip"][1] in next(c for c in commands if c.startswith("uedt-linux-install()"))
+        for broken in (
+            document.replace("# [패키징 서버] ", "# ", 1),
+            re.sub(r"(?m)^\*\*🟦 패키징 서버\*\* · [^\n]+(?=\n\n\x60{3}bash)", "**장비**", document, count=1),
+        ):
+            try:
+                guide.check_guide(broken, records, details, local=is_local)
+            except ValueError as error:
+                assert "장비" in str(error)
+            else:
+                raise AssertionError("A command block without a matching device label passed.")
+    assert "github.com" not in local.lower()
+    assert "🟦 패키징 서버** · demoops" in local and "🟧 Linux 스트리밍 서버** · demoops" in local
+    if os.name == "nt":
+        before, _, after = short.marked(public, short.TABLE_START, short.TABLE_END)
+        source = base / guide.guide_name(version)
+        source.write_text(before + short.value_table(values, new_linux=True) + after, encoding="utf-8")
+        env = dict(os.environ, LOCALAPPDATA=str(base / "converter-125"))
+        converter = guide.REPO / "tools/Convert-CompanyRollout.ps1"
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", str(converter), "-Guide", str(source)], env=env, check=True, timeout=30)
+        path = Path(env["LOCALAPPDATA"]) / "UE-DT-Launcher/CompanyRollout" / guide.guide_name(version, private=True)
+        assert path.read_text(encoding="utf-8") == converted
+    print("PASS: 1.2.5 public and local device labels, tamper rejection and new Linux install root")
+
+
 if __name__ == "__main__":
     verify_new_linux_install_hash()
     main()
     with tempfile.TemporaryDirectory() as temporary:
         short_guide_tests(Path(temporary))
         guide_124_tests(Path(temporary))
+        guide_125_device_tests(Path(temporary))

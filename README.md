@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/launcher-icon.png" width="76" height="76" alt=""></p>
 <h1 align="center">UE-DT Launcher</h1>
 <p align="center"><strong>Unreal Engine 디지털 트윈 앱을 사내에서 배포하고 실행합니다.</strong></p>
-<p align="center"><code>1.2.4</code> · <code>Windows x64</code> · <code>Linux x86-64</code></p>
+<p align="center"><code>1.2.5</code> · <code>Windows x64</code> · <code>Linux x86-64</code></p>
 <p align="center"><img width="800" src="docs/images/windows-my-apps.png" alt="Windows 런처의 내 프로그램 화면. 프로그램 카드에 업데이트 가능 여부, 설치 용량, 업데이트와 실행 버튼이 표시됩니다."></p>
 <p align="center">내 프로그램에서 설치 상태와 용량을 보고 업데이트하거나 실행합니다.</p>
 
@@ -24,26 +24,19 @@
   </tbody>
 </table>
 
-## 무엇이 편해지나요?
+## 배포를 시작하는 순서
 
-| 파일을 직접 복사할 때 | UE-DT Launcher에서 |
-| --- | --- |
-| PC마다 설치 파일을 전달합니다. | 운영자가 서버에 게시하면 등록된 PC에서 받습니다. |
-| 설치할 버전을 따로 안내합니다. | 검증을 마친 버전을 권장판으로 지정합니다. |
-| PC에서 파일과 버전을 직접 확인합니다. | 런처에서 설치 상태와 버전을 보고 실행합니다. |
-
-| 핵심 기능 | 할 수 있는 일 |
-| --- | --- |
-| [끌어다 놓아 패키지 만들기](docs/operations/release.md#패키지-준비) | UE 빌드 폴더나 ZIP을 넣으면 배포용 ZIP과 배포 정보 파일이 생깁니다. |
-| [한 명령으로 게시](docs/operations/release.md#접수와-게시-확인) | FTP에 올린 패키지를 `uedt-server app add`에서 골라 확인한 뒤 게시합니다. |
-| [PC별 권한](docs/operations/client-registration-admin.md#등록-pc-주소와-트랙-조정) | PC마다 접근할 수 있는 프로젝트와 배포 채널을 정합니다. |
-| [서명과 해시 확인](docs/reference/security.md#신뢰와-권한) | 런처는 서버가 서명한 배포 정보와 받은 파일을 확인합니다. |
-| [업데이트 실패 때 복구](docs/clients/windows-support.md#업데이트-실패-후-확인) | Windows 런처 업데이트를 되돌리고 다시 적용할 수 있습니다. |
-| [설치 위치·용량 확인과 삭제](docs/clients/windows.md#프로젝트-설치-위치) | 프로젝트별 설치 위치와 용량을 보고 삭제할 설치를 고릅니다. |
+| 단계 | 담당자 | 결과 |
+| --- | --- | --- |
+| 환경 준비 | 서버 운영자 | 권위 저장소와 nginx를 구성하고 앱·런처의 첫 권장판을 준비합니다. |
+| 3D 앱 게시 | UE 앱 개발자와 운영자 | 승인한 패키지를 게시하고 검증한 버전을 권장판으로 지정합니다. |
+| 신규 PC 등록 | PC 사용자와 운영자 | 공개 요청의 PC·주소·프로젝트 권한을 승인하고 배포 목록을 확인합니다. |
+| PC에 설치 | PC 사용자 | Windows에서 설치·업데이트하거나 Linux에서 내려받고 위치를 확인합니다. |
+| 운영 확인 | 해당 장비 담당자 | 활성 버전과 로그 경로를 기록하고 실패한 장비에서 복구합니다. |
 
 ## 구성과 배포 흐름
 
-개발 PC가 올린 패키지는 배포 서버를 거쳐 권한이 있는 등록 PC로 전달됩니다.
+개발 PC의 ZIP과 배포 정보는 FTP 반입 폴더를 거쳐 패키징 서버에 들어갑니다. 운영자가 게시하고 권장판을 지정하면 서버가 등록 PC에 권한이 있는 목록과 파일을 제공합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/overview-phone-dark.png">
@@ -56,7 +49,7 @@
 
 ### PC 등록
 
-사용자는 공개 요청 파일을 보내고, 운영자가 권한을 승인하면 런처가 첫 배포 목록을 확인합니다.
+운영자가 발급한 프로필로 등록 계정에서 공개 요청을 만듭니다. 운영자가 PC 이름·키 지문·허용 주소·트랙을 대조해 승인하면 같은 계정의 런처가 온라인으로 등록을 마칩니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/enrollment-phone-dark.png">
@@ -65,11 +58,11 @@
   <img width="900" src="docs/diagrams/enrollment-light.png" alt="사용자가 등록 프로필을 고릅니다. 접속 주소 확인에 성공하면 런처가 서버의 주소 증명을 공개 요청에 담습니다. 주소 확인이 안 되면 운영자가 PC의 IP를 확인합니다. 운영자가 공개 요청의 프로젝트·채널 권한을 승인한 뒤, 사용자가 등록을 확인하면 런처가 서명한 요청으로 첫 배포 목록을 받습니다.">
 </picture>
 
-[PC 등록과 승인 안내](docs/clients/windows.md#등록과-승인-순서)
+[Windows PC 등록](docs/clients/windows.md#등록과-승인-순서) · [Linux PC 등록](docs/clients/linux.md#설치와-실행) · [운영자 승인](docs/operations/server.md#등록-프로필과-pc-관리)
 
 ## 3D 앱이 사용자 PC에 닿기까지
 
-게시한 버전은 검증 PC에서 실행해 본 뒤 사용자 PC에 권장판으로 제공합니다.
+등록된 검증 PC가 있으면 게시한 정확한 버전을 먼저 시험합니다. 새 서버의 첫 PC나 기존 서버의 신규 트랙은 앱 권장판을 먼저 지정하고 검증 PC를 등록합니다. Linux 가동계에서는 내려받고 위치를 확인한 뒤 실행을 승인받습니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/deploy-phone-dark.png">
@@ -79,6 +72,19 @@
 </picture>
 
 [패키지 준비부터 검증과 승격까지](docs/operations/release.md)
+
+## 회사 로컬 빌드와 반영
+
+Windows 개발 PC에서 승인 소스를 회사 저장소에 옮깁니다. `Check-Company-Build.cmd`로 준비물을 확인하고 `Build-Company.cmd`를 실행하면 가이드와 서버 업로드 파일 6개가 생성됩니다. WSL 없이 승인 NuGet 원본을 사용하는 경로입니다.
+
+<picture>
+  <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/company-build-phone-dark.png">
+  <source media="(max-width: 560px)" srcset="docs/diagrams/company-build-phone.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/company-build-dark.png">
+  <img width="900" src="docs/diagrams/company-build-light.png" alt="승인 소스를 회사 저장소에 옮기고 준비물을 확인한 뒤 빌드합니다. 가이드와 업로드 파일 6개를 받아 운영자가 서버를 반영하고 Windows와 Linux 담당자가 등록 PC를 점검합니다.">
+</picture>
+
+[회사 PC 첫 빌드](docs/development/company-release.md#회사-개발-pc에서-빌드와-가이드-만들기) · [서버와 런처 반영](docs/operations/company-update-guide.md)
 
 ## 화면으로 보기
 
@@ -122,7 +128,7 @@
 
 <img width="640" src="docs/images/windows-short-install.png" alt="짧은 설치 폴더 선택 창에 추천 폴더와 다른 폴더 고르기, 이 폴더로 설치 버튼이 표시됩니다.">
 
-## 바로 쓰는 명령
+## 배포 서버 반영과 되돌리기
 
 ### 배포 서버 · 운영 계정
 
@@ -132,7 +138,7 @@
 | `uedt-server app add` | FTP에서 접수하고 게시 |
 | `uedt-server app promote --select` | 검증한 버전을 권장판으로 지정 |
 
-서버 운영자는 반입한 파일을 점검하고 전환을 승인한 뒤 결과를 확인합니다.
+운영자는 파일을 점검하고 전환을 승인합니다. 실패하면 로그와 현재판을 확인하고 운영 책임자가 승인한 범위에 맞게 서버와 OS별 권장판을 되돌립니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/server-update-phone-dark.png">
@@ -149,7 +155,9 @@
 | --- | --- |
 | `uedt-linux status` | 런처 버전과 서버 연결 확인 |
 | `uedt-linux disk status` | 앱 버전·위치·용량 확인 |
-| `uedt-linux run` | 설치·업데이트 후 앱 실행 |
+| `uedt-linux run --no-launch` | 앱을 설치하거나 갱신하고 실행을 건너뜀 |
+| `uedt-linux location show` | 설치된 앱 위치 확인 |
+| `uedt-linux run` | 승인된 앱 설치·갱신 및 실행 |
 
 ### 개발 PC · 런처를 푼 폴더
 
@@ -184,6 +192,6 @@
 | 필요한 자료 | 문서 |
 | --- | --- |
 | 설치본과 회사 반영 | [릴리스 다운로드](https://github.com/YonghoKwon/UE-DT-LAUNCHER/releases) · [회사 반영 안내](docs/operations/company-update-guide.md) |
-| 설정과 운영 | [문서 지도](docs/README.md) · [운영 인수](docs/operations/operational-acceptance.md) · [설정 참조](docs/reference/configuration.md) |
+| 설정과 운영 | [문서 지도](docs/README.md) · [운영 인수](docs/operations/operational-acceptance.md) · [설정 참조](docs/reference/configuration.md) · [변경 내역](docs/changelog.md) |
 | 오류와 복구 | [증상별 문제 해결](docs/troubleshooting.md) · [Windows 지원](docs/clients/windows-support.md) |
 | 라이선스와 고지 | [Archify 라이선스](docs/diagrams/ARCHIFY-LICENSE.txt) · [그림과 글꼴의 제3자 고지](docs/diagrams/NOTICE.md) |
