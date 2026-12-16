@@ -1,5 +1,6 @@
 """Build an unsigned company rollout on Windows with local source and site values."""
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
 import json
 import os
@@ -40,6 +41,17 @@ def new_output(path):
     if resolved.exists():
         raise ValueError(f"이미 있는 폴더입니다. 새 폴더를 지정하세요 · {resolved}")
     return resolved
+
+
+@contextmanager
+def work_directory(parent, prefix):
+    directory = tempfile.TemporaryDirectory(prefix=prefix, dir=parent, ignore_cleanup_errors=True)
+    try:
+        with directory as name:
+            yield Path(name)
+    finally:
+        if Path(directory.name).exists():
+            print(f"정리할 임시 폴더 · {directory.name}", file=sys.stderr)
 
 
 def read_company_values(values_file):
@@ -172,16 +184,19 @@ def build_payloads(work, tools, version, sdk_version):
     assets.mkdir()
     for target in TARGETS:
         restore_target(dotnet, target, source, env, config, offline)
-        subprocess.run([dotnet, "publish", target.project_path(), "--no-restore", "--runtime", target.rid,
+        subprocess.run([dotnet, "publish", target.project_path(), "--no-restore", "--disable-build-servers",
+                        "--runtime", target.rid,
                         *target.properties(), f"-p:LauncherVersion={version}", "-p:LauncherOfficialBuild=false",
                         f"-p:LauncherCompanyPortableBuild={str(target.single_file).lower()}",
                         f"-p:SourceRevisionId={commit}", "-o", publish / target.name],
                        cwd=source, env=env, check=True)
     reader_output = work / "metadata-reader"
     reader = reader_output / "CompanyReleaseMetadata.dll"
-    subprocess.run([dotnet, "restore", READER_PROJECT, *([] if config is None else ["--configfile", config]),
+    subprocess.run([dotnet, "restore", READER_PROJECT, "--disable-build-servers",
+                    *([] if config is None else ["--configfile", config]),
                     *(["-p:NuGetAudit=false"] if offline else [])], cwd=source, env=env, check=True)
-    subprocess.run([dotnet, "build", READER_PROJECT, "--no-restore", "-c", "Release", "-o", reader_output],
+    subprocess.run([dotnet, "build", READER_PROJECT, "--no-restore", "--disable-build-servers",
+                    "-c", "Release", "-o", reader_output],
                    cwd=source, env=env, check=True)
     payload.verify_identity(dotnet, reader, publish, version, commit)
     make_windows_archives(source, publish, assets)
@@ -254,8 +269,7 @@ def main():
         git = shutil.which("git.exe")
         if not git:
             raise ValueError("Git for Windows 또는 PortableGit을 PATH에 넣으세요.")
-        with tempfile.TemporaryDirectory(prefix=".uedt-prepare-", dir=output.parent) as temp:
-            work = Path(temp)
+        with work_directory(output.parent, ".uedt-prepare-") as work:
             source, _ = snapshot_source(REPO, git, work)
             prepare_offline(output, source, work, sdk_version, args.nuget_config)
         return 0
@@ -273,8 +287,7 @@ def main():
     output = new_output(output_arg) if output_arg else outside_repo(default_output)
     parent = output.parent
     parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".uedt-local-", dir=parent) as temp:
-        work = Path(temp)
+    with work_directory(parent, ".uedt-local-") as work:
         tools = run_prerequisites(args, work, sdk_version, offline)
         if tools is None:
             return 1

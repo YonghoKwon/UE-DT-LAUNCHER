@@ -89,6 +89,9 @@ def dotnet_environment(work, dotnet, *, isolated=True):
            "DOTNET_GENERATE_ASPNET_CERTIFICATE": "false", "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"}
     if isolated:
         env.update(NUGET_PACKAGES=str(work / "packages"), NUGET_HTTP_CACHE_PATH=str(work / "http-cache"))
+    else:
+        # DOTNET_CLI_HOME is temporary. Keep the customary package cache outside it.
+        env.setdefault("NUGET_PACKAGES", str(Path.home() / ".nuget/packages"))
     return env
 
 
@@ -162,7 +165,8 @@ def restore_step(dotnet, args, source, env, step, config, *, offline=False):
 
 
 def restore_target(dotnet, target, source, env, config, offline):
-    restore_step(dotnet, ["restore", target.project_path(), "--runtime", target.rid, *target.properties(),
+    restore_step(dotnet, ["restore", target.project_path(), "--disable-build-servers",
+                          "--runtime", target.rid, *target.properties(),
                           *(["-p:NuGetAudit=false"] if offline else [])],
                  source, env, target.name, config, offline=offline)
 
@@ -170,7 +174,8 @@ def restore_target(dotnet, target, source, env, config, offline):
 def restore(dotnet, source, env, work, config=None, *, offline=False):
     for target in TARGETS:
         restore_target(dotnet, target, source, env, config, offline)
-    restore_step(dotnet, ["restore", READER_PROJECT, *(["-p:NuGetAudit=false"] if offline else [])],
+    restore_step(dotnet, ["restore", READER_PROJECT, "--disable-build-servers",
+                          *(["-p:NuGetAudit=false"] if offline else [])],
                  source, env, "빌드 정보 확인 도구", config, offline=offline)
     tool_path = work / "sbom-tools"
     restore_step(dotnet, ["tool", "install", "--tool-path", tool_path, SBOM_PACKAGE, "--version", SBOM_VERSION],

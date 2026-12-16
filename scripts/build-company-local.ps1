@@ -62,11 +62,16 @@ if ($NuGetConfig) { $arguments += @('--nuget-config', $NuGetConfig) }
 if ($Version) { $arguments += @('--version', $Version) }
 if ($OutputDirectory) { $arguments += @('--output', $OutputDirectory) }
 $priorEncoding = [Console]::OutputEncoding
+$priorModules = $env:PSModulePath
 try {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    # A PowerShell 7 parent can pass its module path through Python to Windows PowerShell.
+    $nativeModules = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/Modules'
+    $env:PSModulePath = "$nativeModules;$priorModules"
     & $python.Source @arguments
     $buildResult = $LASTEXITCODE
 } finally {
     [Console]::OutputEncoding = $priorEncoding
+    $env:PSModulePath = $priorModules
 }
 exit $buildResult

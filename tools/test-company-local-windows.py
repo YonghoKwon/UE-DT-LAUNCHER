@@ -24,7 +24,7 @@ def main():
     sdk = Path(shutil.which("dotnet.exe")).parent
     path = os.pathsep.join(map(str, (sdk, python, python / "Scripts", git, system)))
     assert shutil.which("wsl.exe", path=path) is None
-    with tempfile.TemporaryDirectory(prefix="uedt-company-ci-") as directory:
+    with tempfile.TemporaryDirectory(prefix="uedt-company-ci-", ignore_cleanup_errors=True) as directory:
         root = Path(directory)
         appdata = root / "profile"
         values_file = appdata / "UE-DT-Launcher/CompanyRollout/site-values.json"
