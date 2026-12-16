@@ -161,6 +161,7 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         Scan(path, () =>
         {
             using var input = Open(path);
+            SkipConfigurationPreamble(input);
             using var document = JsonDocument.Parse(input);
             if (document.RootElement.ValueKind == JsonValueKind.Object &&
                 document.RootElement.EnumerateObject().Any(p => ConfigurationProperties.Contains(p.Name)))
@@ -195,6 +196,7 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         Scan(path, () =>
         {
             using var input = Open(path);
+            SkipConfigurationPreamble(input);
             using var document = JsonDocument.Parse(input);
             AddConfiguration(path, document.RootElement);
         });
@@ -208,6 +210,20 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         if (stream.Length is > 0 and <= 2 * 1024 * 1024) return stream;
         stream.Dispose();
         throw new IOException("설정 파일의 크기를 확인하세요.");
+    }
+
+    internal static LauncherConfig ReadConfiguration(FileStream input)
+    {
+        SkipConfigurationPreamble(input);
+        return JsonSerializer.Deserialize<LauncherConfig>(input, JsonFiles.Options) ?? throw new InvalidDataException();
+    }
+
+    private static void SkipConfigurationPreamble(FileStream input)
+    {
+        if (!OperatingSystem.IsWindows() || input.Length < 3) return;
+        Span<byte> prefix = stackalloc byte[3];
+        input.ReadExactly(prefix);
+        if (!JsonFiles.WithoutUtf8Preamble(prefix).IsEmpty) input.Position = 0;
     }
 
     private void AddConfiguration(string path, JsonElement document)

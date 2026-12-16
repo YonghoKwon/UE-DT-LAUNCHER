@@ -57,7 +57,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
     internal UninstallPlan Read(CancellationToken token, LegacyRecheck? legacyRecheck = null)
     {
         using (var input = UninstallRegistrations.Open(configuration))
-            config = JsonSerializer.Deserialize<LauncherConfig>(input, JsonFiles.Options) ?? throw new InvalidDataException();
+            config = UninstallRegistrations.ReadConfiguration(input);
         if (config.IsManagedDeployment || LauncherUpdateStartup.IsManagedRoot(root) ||
             !string.Equals(config.DeploymentMode, "portable", StringComparison.OrdinalIgnoreCase) ||
             config.TargetPlatform != LauncherBuildInfo.Platform || config.ClientProfile != (windowsAccount?.Profile ?? LauncherBuildInfo.Profile))
@@ -199,7 +199,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
                             Block(transaction, "끝나지 않았거나 확인할 수 없는 설치 작업이 있습니다.");
                     }
                 }
-                ReadApplication(app, ownsJournal, token, verification.Token, legacyRecheck: legacyRecheck);
+                ReadApplication(app, inventory, ownsJournal, token, verification.Token, legacyRecheck: legacyRecheck);
             }
             catch (Refused error) { Block(app.Path, error.Message); }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
@@ -210,7 +210,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         ReadAppResumeCaches(inventory, resumeLocations, token);
     }
 
-    private void ReadApplication(InstalledAppFolder app, bool ownsJournal, CancellationToken token,
+    private void ReadApplication(InstalledAppFolder app, InstalledAppInventory inventory, bool ownsJournal, CancellationToken token,
         CancellationToken verification, bool projectRemoval = false, LegacyRecheck? legacyRecheck = null)
     {
         if (app.RemovalPending && !projectRemoval)
@@ -234,7 +234,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
                 lockPaths.Add(app.Simple ? SingleInstanceLock.LockPathFor(app.Path) : Path.Combine(metadata, "update.lock"));
             }
         }
-        var shared = AppIsShared(app, protectRegistrationFiles: OperatingSystem.IsWindows() && options.RemoveApps);
+        var shared = AppIsShared(app, inventory, protectRegistrationFiles: OperatingSystem.IsWindows() && options.RemoveApps);
         if (!options.RemoveApps || shared || (!projectRemoval && app.Status != InstalledAppStatus.Confirmed) ||
             (projectRemoval && !app.RecordConfirmed) ||
             Paths.Equals(root, app.Path) || SafePath.IsInside(app.Path, root, SafePath.FileSystemComparison) ||
@@ -289,10 +289,11 @@ internal sealed partial class PortableUninstall(string configuration, string exe
     private static string? AppRemovalRoot(InstalledAppFolder app, string path) => OperatingSystem.IsWindows() &&
         (Paths.Equals(app.Path, path) || SafePath.IsInside(app.Path, path, SafePath.FileSystemComparison)) ? app.Path : null;
 
-    private bool AppIsShared(InstalledAppFolder app, bool protectRegistrationFiles = false)
+    private bool AppIsShared(InstalledAppFolder app, InstalledAppInventory inventory, bool protectRegistrationFiles)
     {
         bool Shared(string path) => registrations.Shares(path, projectRemoval: protectRegistrationFiles);
         return registrations.Unknown.Count != 0 || Shared(app.Path) || Shared(app.Metadata!) ||
+            protectRegistrationFiles && app.Previous && Shared(RemovalHostPath(app, inventory)) ||
             registrations.Shares(Resolve(config.StateRootDir)) || registrations.Shares(Resolve(config.InstallDir));
     }
 

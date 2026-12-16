@@ -49,7 +49,7 @@ internal sealed partial class PortableUninstall
     private InstalledAppInventory ReadAppRemovalInventory(CancellationToken token)
     {
         using (var input = UninstallRegistrations.Open(configuration))
-            config = JsonSerializer.Deserialize<LauncherConfig>(input, JsonFiles.Options) ?? throw new InvalidDataException();
+            config = UninstallRegistrations.ReadConfiguration(input);
         if (config.IsManagedDeployment || LauncherUpdateStartup.IsManagedRoot(root))
             throw new Refused("관리형 설치입니다. 관리자에게 문의하세요.");
         RefreshRemovalRegistrations();
@@ -75,7 +75,7 @@ internal sealed partial class PortableUninstall
             token.ThrowIfCancellationRequested();
             if (app.Metadata is null)
                 throw new Refused("설치 기록을 확인할 수 없습니다.");
-            if (AppIsShared(app, protectRegistrationFiles: true))
+            if (AppIsShared(app, inventory, protectRegistrationFiles: true))
                 throw new Refused("다른 등록이 함께 쓰거나 공유 여부를 확인할 수 없습니다.");
             if (OverlapsRuntimeData(app.Path) || Paths.Equals(root, app.Path) ||
                 SafePath.IsInside(app.Path, root, SafePath.FileSystemComparison) ||
@@ -89,34 +89,17 @@ internal sealed partial class PortableUninstall
             var host = RemovalLockOwner(app, inventory);
             var state = host.SwapJournal is { } swap ? Path.GetDirectoryName(swap)! : host.Previous
                 ? Path.GetDirectoryName(Path.GetDirectoryName(host.Path))! : host.Metadata!;
-            if (host.BlockedPaths.Contains(Path.Combine(state, "transaction.json"), Paths) ||
-                app.SwapJournal is { } journal && app.BlockedPaths.Contains(journal, Paths) ||
-                PortableUninstallFiles.Attributes(Path.Combine(state, "transaction.json")) is not null &&
-                ReadRemovalTransaction(Path.Combine(state, "transaction.json")) is not
-                    (UpdateTransactionStatus.Committed or UpdateTransactionStatus.RolledBack) ||
-                PortableUninstallFiles.Attributes(Path.Combine(state, "reinstall.json")) is not null)
-                throw new Refused("끝나지 않았거나 확인할 수 없는 설치 작업이 있습니다.");
+            RequireNoRunningRemovalOperation(app, host);
+            RequireNoRemovalRecovery(host.SwapJournal, state);
             if (!app.RecordConfirmed || app.Version is null)
                 throw new Refused("설치 기록을 확인할 수 없습니다.");
             var lockPath = AppRemovalLock(app, inventory);
             if (!lockHeld && PortableUninstallFiles.Attributes(lockPath) is not null)
             {
                 try { using var probe = File.Open(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
-                catch (IOException) { throw new Refused("설치·업데이트·복구가 끝난 뒤 다시 시도하세요."); }
+                catch (IOException) { throw new Refused("설치 폴더를 사용하는 작업이 진행 중입니다. 작업이 끝난 뒤 다시 시도하세요.\n" +
+                    $"{host.Path}\n마지막 단계 확인 필요 · 마지막 기록 시각 확인 필요"); }
             }
-            var registry = new OperationRegistry(Path.Combine(Resolve(config.StateRootDir), "operations"));
-            try
-            {
-                var selection = new ReleaseSelection(app.Project, app.Environment!, app.Channel!, config.TargetPlatform, app.Version);
-                // The transaction boundary above protects unfinished filesystem work.
-                // A closed, failed preflight has no installation work left to finish.
-                registry.RequireRelocationIdle(selection, allowFailed: true);
-                if (host.Version is { } hostVersion && !Paths.Equals(app.Path, host.Path))
-                    registry.RequireRelocationIdle(new(host.Project, host.Environment!, host.Channel!, config.TargetPlatform, hostVersion),
-                        allowFailed: true);
-            }
-            catch (RelocationBlockedException)
-            { throw new Refused("설치·업데이트·복구 작업이 진행 중이거나 기록이 남아 있습니다. 해당 작업을 먼저 끝내 주세요."); }
 
             var identity = PortableUninstallFiles.DirectoryIdentity(app.Path, appDataRoot: app.Path);
             var prior = InstalledAppRemovalState.Read(InstalledAppRemovalState.Marker(app), app.Path);
@@ -151,7 +134,7 @@ internal sealed partial class PortableUninstall
             {
                 if (app.Simple && Directory.EnumerateFileSystemEntries(app.Metadata).Any(path => !recordPaths.Contains(path)))
                     throw new Refused("단순 폴더의 설치 기록에 예상하지 않은 파일이 있습니다.");
-                ReadApplication(app, ownsJournal: !app.Previous, token, verification, projectRemoval: true);
+                ReadApplication(app, inventory, ownsJournal: !app.Previous, token, verification, projectRemoval: true);
                 if (blocks.Count != 0) throw new Refused(blocks.First());
                 if (entries.TryGetValue(app.Path, out var kept)) throw new Refused(kept.Reason);
                 var manifest = projectRemovalManifest ?? throw ChangedRemoval();
@@ -273,12 +256,80 @@ internal sealed partial class PortableUninstall
             directories.Add(path, PortableUninstallFiles.DirectoryIdentity(path, appDataRoot: app));
     }
 
-    private static UpdateTransactionStatus? ReadRemovalTransaction(string path)
+    private void RequireNoRunningRemovalOperation(InstalledAppFolder app, InstalledAppFolder host)
     {
-        using var input = UninstallRegistrations.Open(path);
-        if (input.Length > BackupManager.MaxBackupMetadataBytes) throw ChangedRemoval();
-        return JsonSerializer.Deserialize<UpdateTransactionJournal>(input, JsonFiles.Options)?.Status;
+        var selections = new[] { app, host }.Where(folder => folder.Version is not null)
+            .Select(folder => new ReleaseSelection(folder.Project, folder.Environment!, folder.Channel!, config.TargetPlatform, folder.Version!))
+            .Distinct().ToArray();
+        var registry = new OperationRegistry(Path.Combine(Resolve(config.StateRootDir), "operations"));
+        var (blocked, operation) = registry.FindRunningAppOperation(RuntimeIdentities.Current(), selections);
+        if (!blocked) return;
+        const string action = "설치·업데이트·복구 작업이 진행 중입니다. 작업이 끝난 뒤 다시 시도하세요.";
+        if (operation is null) throw new Refused(action);
+        var kind = operation.Command == "repair" ? "복구" : "설치·업데이트";
+        var phase = operation.Phase switch
+        {
+            "Pending" => "대기", "Downloading" => "다운로드", "Applying" => "파일 적용", "Cancelling" => "중단 요청",
+            "Cancelled" => "중단 완료", "Failed" => "실패", "Completed" => "완료", _ => "확인 필요"
+        };
+        var release = operation.Selection is { } selection ? $" · {selection.Version}" : "";
+        throw new Refused($"{action}\n{kind} 작업 {operation.Id}{release}\n" +
+            $"마지막 단계 {phase} · 마지막 기록 시각 {RemovalTimestamp(operation.UpdatedAtUtc)}");
     }
+
+    private static void RequireNoRemovalRecovery(string? swap, string state)
+    {
+        if (swap is not null && ReadRecovery<SimpleFolderSwap.Journal>(swap, 8192) is { } journal)
+        {
+            try { SimpleFolderSwap.Validate(journal); }
+            catch (InvalidDataException) { throw Recovery(swap, "교체 기록 확인 필요"); }
+            if (!journal.Committed) throw Recovery(swap, journal.Rollback ? "이전 버전 복원" : "설치 폴더 교체", journal.Attempt);
+        }
+
+        var transaction = Path.Combine(state, "transaction.json");
+        if (ReadRecovery<UpdateTransactionJournal>(transaction, BackupManager.MaxBackupMetadataBytes) is { } update &&
+            update.Status is not (UpdateTransactionStatus.Committed or UpdateTransactionStatus.RolledBack))
+            throw Recovery(transaction, update.Status switch
+            {
+                UpdateTransactionStatus.Prepared => "교체 준비",
+                UpdateTransactionStatus.Applying => "파일 적용",
+                _ => "설치 기록 확인 필요"
+            }, update.TransactionId);
+
+        var reinstall = Path.Combine(state, "reinstall.json");
+        if (ReadRecovery<Gui.PortableInstallLocation.ReinstallIntent>(reinstall, 8192) is { } intent)
+            throw Recovery(reinstall, intent.Verified ? "재설치 파일 확인 완료" : "재설치 준비", intent.Generation,
+                "설치 위치에서 재설치를 마친 뒤 다시 시도하세요.");
+    }
+
+    private static T? ReadRecovery<T>(string path, int limit) where T : class
+    {
+        try
+        {
+            if (PortableUninstallFiles.Attributes(path) is null) return null;
+            using var input = UninstallRegistrations.Open(path);
+            if (input.Length > limit) throw new InvalidDataException();
+            return JsonSerializer.Deserialize<T>(input, JsonFiles.Options) ?? throw new InvalidDataException();
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        { throw Recovery(path, "복구 기록 확인 필요", action: "앱을 설치한 계정에서 설치 상태와 기록의 접근 권한을 확인해 주세요."); }
+    }
+
+    private static Refused Recovery(string path, string phase, string? id = null,
+        string action = "기존 위치에서 설치 또는 복구를 마친 뒤 다시 시도하세요.")
+    {
+        var time = "확인 필요";
+        try
+        {
+            if (PortableUninstallFiles.Attributes(path) is not null)
+                time = new DateTimeOffset(File.GetLastWriteTimeUtc(path)).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+        return new($"복구가 필요한 설치 기록이 있습니다. {action}\n{Path.GetFileName(path)} {id}\n마지막 단계 {phase} · 마지막 기록 시각 {time}");
+    }
+
+    private static string RemovalTimestamp(string value) => DateTimeOffset.TryParse(value, out var time)
+        ? time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz") : "확인 필요";
 
     private static InstalledAppFolder RemovalLockOwner(InstalledAppFolder app, InstalledAppInventory inventory)
     {
@@ -291,17 +342,20 @@ internal sealed partial class PortableUninstall
     private static string AppRemovalLock(InstalledAppFolder app, InstalledAppInventory inventory)
     {
         var host = RemovalLockOwner(app, inventory);
-        if (app.Simple)
-        {
-            if (!host.Previous) return SingleInstanceLock.LockPathFor(host.Path);
-            var name = Path.GetFileName(app.Path);
-            var index = name.LastIndexOf(".previous", StringComparison.OrdinalIgnoreCase);
-            if (index < 0) index = name.LastIndexOf(".preserved-", StringComparison.OrdinalIgnoreCase);
-            if (index <= 0) throw ChangedRemoval();
-            return SingleInstanceLock.LockPathFor(Path.Combine(Path.GetDirectoryName(app.Path)!, name[..index]));
-        }
+        if (app.Simple) return SingleInstanceLock.LockPathFor(RemovalHostPath(app, inventory));
         var metadata = !host.Previous ? host.Metadata! : Path.GetDirectoryName(Path.GetDirectoryName(app.Path))!;
         return Path.Combine(metadata, "update.lock");
+    }
+
+    private static string RemovalHostPath(InstalledAppFolder app, InstalledAppInventory inventory)
+    {
+        var host = RemovalLockOwner(app, inventory);
+        if (!host.Previous || !app.Simple) return host.Path;
+        var name = Path.GetFileName(app.Path);
+        var index = name.LastIndexOf(".previous", StringComparison.OrdinalIgnoreCase);
+        if (index < 0) index = name.LastIndexOf(".preserved-", StringComparison.OrdinalIgnoreCase);
+        if (index <= 0) throw ChangedRemoval();
+        return Path.Combine(Path.GetDirectoryName(app.Path)!, name[..index]);
     }
 
     private static Refused ChangedRemoval() => new("설치 위치나 파일이 바뀌었습니다. 삭제 내용을 다시 확인하세요.");

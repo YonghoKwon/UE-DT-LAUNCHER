@@ -522,7 +522,8 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var bytes = new byte[(int)length];
             stream.ReadExactly(bytes);
             if (stream.ReadByte() != -1) throw new InvalidDataException();
-            return JsonSerializer.Deserialize<T>(bytes, JsonFiles.Options) ?? throw new InvalidDataException();
+            return JsonSerializer.Deserialize<T>(OperatingSystem.IsWindows() && typeof(T) == typeof(LauncherConfig)
+                ? JsonFiles.WithoutUtf8Preamble(bytes) : bytes, JsonFiles.Options) ?? throw new InvalidDataException();
         }
 
         internal static FileAttributes? Attributes(string path, string allowedRoot)
