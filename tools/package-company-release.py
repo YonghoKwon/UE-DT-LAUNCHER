@@ -82,6 +82,19 @@ def pack_linux(stage, temporary, output):
             raise ValueError("Linux portable ZIP failed CRC validation.")
 
 
+def package_release(stage, version, commit, sdk, *, bundle_audit=audit_server):
+    assets = stage / "assets"
+    with tempfile.TemporaryDirectory(prefix="uedt-company-release-") as temp:
+        audit = bundle_audit(assets / SERVER_ARCHIVE, Path(temp))
+        pack_linux(stage, Path(temp), assets / LINUX_ZIP)
+    for name in (SERVER_ARCHIVE, LINUX_ZIP):
+        write_sidecar(assets / name)
+    metadata = dict(version=version, sourceCommit=commit, dotnetSdk=sdk,
+                    signing="unsigned", classification="UNSIGNED-DEVELOPMENT", serverAbi=audit)
+    (assets / "BUILD-INFO.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="ascii")
+    checksums.write_manifest(assets)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("staging_directory", type=Path)
@@ -89,16 +102,7 @@ def main():
     parser.add_argument("commit")
     parser.add_argument("sdk")
     args = parser.parse_args()
-    assets = args.staging_directory / "assets"
-    with tempfile.TemporaryDirectory(prefix="uedt-company-release-") as temp:
-        audit = audit_server(assets / SERVER_ARCHIVE, Path(temp))
-        pack_linux(args.staging_directory, Path(temp), assets / LINUX_ZIP)
-    for name in (SERVER_ARCHIVE, LINUX_ZIP):
-        write_sidecar(assets / name)
-    metadata = dict(version=args.version, sourceCommit=args.commit, dotnetSdk=args.sdk,
-                    signing="unsigned", classification="UNSIGNED-DEVELOPMENT", serverAbi=audit)
-    (assets / "BUILD-INFO.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="ascii")
-    checksums.write_manifest(assets)
+    package_release(args.staging_directory, args.version, args.commit, args.sdk)
 
 
 if __name__ == "__main__":

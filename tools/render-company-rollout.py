@@ -169,7 +169,7 @@ def server_tool_hashes(path, short=False, help_details=None):
 
 
 
-def check_guide(guide, records, help_details=None):
+def check_guide(guide, records, help_details=None, *, local=False):
     tables = TABLE.findall(guide)
     require(len(tables) == 1 and not re.search(r"\{\{[A-Z_]+\}\}", guide), "Invalid guide table or unresolved field.")
     rows = tables[0].splitlines()
@@ -181,7 +181,7 @@ def check_guide(guide, records, help_details=None):
         parsed[match[1]] = (int(match[2]), match[3])
     require(parsed == records, "Guide asset table does not match the release files.")
     if short_rollout_guide.TABLE_START in guide:
-        short_rollout_guide.check_short_guide(guide, {sha for _, sha in records.values()})
+        short_rollout_guide.check_short_guide(guide, {sha for _, sha in records.values()}, local=local)
         if help_details is not None:
             short_rollout_guide.verify_detailed_help(guide, help_details)
         require(set(re.findall(r"\]\(#([^\s)]+)\)", guide)) <= anchors(guide),

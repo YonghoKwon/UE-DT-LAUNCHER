@@ -308,7 +308,7 @@ def bash_commands(block):
         yield bash_first_command(command)[0]
 
 
-def check_short_guide(text, approved_hashes):
+def check_short_guide(text, approved_hashes, *, local=False):
     """Reject unsafe sequencing, broken navigation and non-copyable commands."""
     version = GUIDE_VERSION.match(text)
     require(version, "가이드 버전")
@@ -322,19 +322,24 @@ def check_short_guide(text, approved_hashes):
             "장 번호 또는 제목이 다릅니다.")
     intro = text[:chapters[0].start()]
     intro_blocks = list(FENCE.finditer(intro))
-    require(len(intro_blocks) == 1 and intro_blocks[0][2] == "powershell", "회사 값 변환 명령 블록")
-    conversion, = intro_blocks
-    conversion_pattern = (
-        r"powershell -NoP -EP Bypass -File \.\\Convert-CompanyRollout\.ps1 -Guide \.\\UPDATE-GUIDE-"
-        r"\d+\.\d+\.\d+\.md\n"
-    ) if modern else (
-        r"powershell\.exe -NoProfile -ExecutionPolicy Bypass -File \.\\Convert-CompanyRollout\.ps1 `\n"
-        r"  -Guide \.\\UPDATE-GUIDE-\d+\.\d+\.\d+\.md\n"
-    )
-    require(re.fullmatch(conversion_pattern, conversion[3])
-        and (not modern or len(conversion[3].rstrip("\n")) <= 100)
-        and RESULT.search(intro, conversion.end()), "회사 값 변환 명령과 정상 화면")
-    all_blocks = 1
+    if local:
+        require(not intro_blocks and "회사 로컬 빌드" in intro and PRIVATE_NOTICE in intro and
+                "github.com" not in text.lower() and "Convert-CompanyRollout" not in text,
+                "회사용 가이드의 로컬 빌드 표시와 링크")
+    else:
+        require(len(intro_blocks) == 1 and intro_blocks[0][2] == "powershell", "회사 값 변환 명령 블록")
+        conversion, = intro_blocks
+        conversion_pattern = (
+            r"powershell -NoP -EP Bypass -File \.\\Convert-CompanyRollout\.ps1 -Guide \.\\UPDATE-GUIDE-"
+            r"\d+\.\d+\.\d+\.md\n"
+        ) if modern else (
+            r"powershell\.exe -NoProfile -ExecutionPolicy Bypass -File \.\\Convert-CompanyRollout\.ps1 `\n"
+            r"  -Guide \.\\UPDATE-GUIDE-\d+\.\d+\.\d+\.md\n"
+        )
+        require(re.fullmatch(conversion_pattern, conversion[3])
+            and (not modern or len(conversion[3].rstrip("\n")) <= 100)
+            and RESULT.search(intro, conversion.end()), "회사 값 변환 명령과 정상 화면")
+    all_blocks = len(intro_blocks)
     ids = re.findall(r'<a id="([^"]+)"></a>', FENCE.sub("", text))
     require(len(ids) == len(set(ids)), "가이드 앵커 중복")
     explicit_links = set(re.findall(r"\]\(#([a-z][a-z0-9-]*)\)", FENCE.sub("", text)))
@@ -463,7 +468,33 @@ def check_short_guide(text, approved_hashes):
     require(not issues, "붙여넣기 점검 · " + repr(issues))
 
 
-def render(repo, version, tag, commit, records, values=None, help_details=None, *, general_exe_sha256=None):
+def local_template(template, server_sha):
+    # The public template and its fingerprint are also consumed by the standalone converter.
+    before, _, after = marked(template, "태그 {{TAG}}", "## 시작 버전과 바뀐 점")
+    template = before + (
+        "회사 로컬 빌드 · 버전 `{{VERSION}}` · 소스 커밋 `{{COMMIT}}`\n\n"
+        f"서버 번들 SHA-256 `{server_sha}`\n\n"
+        "같은 폴더의 [서버 업로드 파일](server-upload/) 6개와 [설치 파일](install/)을 사용합니다. "
+        "같은 버전이라도 공개 Release 파일과 섞으면 서버 파일 확인이 실패합니다.\n\n"
+        "## 회사 값\n\n{{VALUE_TABLE}}\n\n"
+    ) + "## 시작 버전과 바뀐 점" + after
+    backup = (r"\[배포 서명키 백업\]\(https://github\.com/[^\n]+\)")
+    guide = (r"\[저장소 README\]\(https://github\.com/[^\n]+\)에서 운영·개발 문서로 이동합니다\.")
+    for pattern, replacement in (
+        (backup, "서버 운영 계정으로 검증된 번들 폴더에서 `install -d -m 0700 "
+         '"$HOME/uedt-key-backups"`를 실행합니다. 이어서 `./dt-setup.sh key-backup '
+         '--config ./company-dt-setup.conf --output "$HOME/uedt-key-backups/signing.pem"`을 '
+         "실행하고 암호를 입력합니다. 출력된 PEM 경로를 `./dt-setup.sh key-verify "
+         "--config ./company-dt-setup.conf --backup` 다음에 넣어 검증합니다."),
+        (guide, "같은 빌드 폴더의 설치 파일과 `SHA256SUMS.txt`에서 승인된 파일을 확인합니다."),
+    ):
+        template, count = re.subn(pattern, lambda _: replacement, template)
+        require(count == 1, "회사용 가이드의 링크 위치를 확인하세요.")
+    return template
+
+
+def render(repo, version, tag, commit, records, values=None, help_details=None, *,
+           general_exe_sha256=None, local=False):
     folder = repo / "packaging"
     server = (folder / "linux/dt-setup/first-update-server.sh").read_text(encoding="utf-8").rstrip()
     require(server.count("@SERVER_BUNDLE_SHA256@") == 1, "서버 시작 블록에 확인 코드 위치가 하나 있어야 합니다.")
@@ -494,6 +525,9 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
     }
     template_name = "company-rollout-1.2.3.md" if version == "1.2.3" else "company-rollout.md"
     template = (folder / template_name).read_text(encoding="utf-8")
+    if local:
+        require(values is not None and version != "1.2.3", "회사 로컬 빌드 가이드의 버전과 회사 값")
+        template = local_template(template, records["ue-dt-server-rhel84.tar.gz"][1])
     if version != "1.2.3":
         start = "<!-- first-start-1.2.4:begin -->\n"
         end = "<!-- first-start-1.2.4:end -->\n"
@@ -510,6 +544,8 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         template = before + (credential_recovery if version == "1.2.4" else "") + after
     fields["CONTENTS"] = contents(template)
     public = add_navigation(re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: fields[match[1]], template))
+    if local:
+        return render_company(public, values)
     # The Windows converter allows edits only in the company-value column.
     fingerprint = hashlib.sha256(public.encode("utf-8")).hexdigest()
     public += f"<!-- public-guide-sha256: {fingerprint} -->\n"

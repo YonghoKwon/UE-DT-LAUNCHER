@@ -23,6 +23,7 @@ error_blocks = import_module("operator-error-blocks")
 
 
 def normalized_scripts(stage):
+    executables = set()
     packaging = REPO / "packaging/linux/dt-setup"
     for name in ("dt-setup.conf.example", "ue-dt-distribution.service",
                  "nginx/uedt-signed-proxy.inc", "nginx/coexist/ue-dt-updates.conf",
@@ -43,7 +44,10 @@ def normalized_scripts(stage):
                 raise ValueError("Operator error helper placeholder differs in " + name)
             content = content.replace(fallback, error_blocks.python_helper_library().encode("utf-8"))
         dest.write_bytes(content)
-        dest.chmod(0o755 if dest.suffix == ".sh" or dest.parent.name == "tools" else 0o644)
+        executable = dest.suffix == ".sh" or dest.parent.name == "tools"
+        dest.chmod(0o755 if executable else 0o644)
+        if executable:
+            executables.add(dest.relative_to(stage).as_posix())
     for name in ("dt-setup.sh", "dt-setup.py", "dt-setup-cron.py", "dt_setup_guard.py", "site_values.py",
                  "operator_error.py", "operator-error.sh", "rollout-guide.py", "rollout-package.py", "rollout-app.py",
                  "prepare-server-bundle.sh", "prepare-server-store.sh", "server-disk-usage.sh"):
@@ -56,6 +60,8 @@ def normalized_scripts(stage):
             content = content.replace(fallback, error_blocks.bash_helpers().encode("utf-8"))
         dest.write_bytes(content)
         dest.chmod(0o755)
+        executables.add(dest.relative_to(stage).as_posix())
+    return executables
 
 
 def valid_name(path):
@@ -134,6 +140,49 @@ def stage_launcher_checksums(stage, launcher_dir, version):
     dest.chmod(0o644)
 
 
+def build_bundle(server, cli, output_directory, launcher_dir, version, *, windows_audit=None):
+    output_directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="dt-setup-bundle-") as temporary:
+        root = Path(temporary)
+        stage = root / "ue-dt-server-rhel84"
+        stage.mkdir()
+        executables = normalized_scripts(stage)
+        for source, directory, executable in (
+                (server, "server-linux-x64", "UeDtLauncher.DistributionServer"),
+                (cli, "linux-x64", "UeDtLauncher")):
+            stage_payload(source, stage / directory, executable)
+            executables.add(f"{directory}/{executable}")
+        if launcher_dir is not None:
+            stage_launcher_checksums(stage, launcher_dir, version)
+        if windows_audit is None:
+            audit(stage)
+        else:
+            (stage / "ABI.txt").write_bytes(windows_audit(stage).encode("ascii"))
+        inventory = sorted(path for path in stage.rglob("*") if path.is_file())
+        manifest = "".join("{}  {}\n".format(sha256(path), path.relative_to(stage).as_posix())
+                           for path in inventory)
+        (stage / "SHA256SUMS").write_bytes(manifest.encode("ascii"))
+        archive = root / ARCHIVE
+
+        def archive_member(member):
+            if windows_audit is not None:
+                relative = member.name.partition("/")[2]
+                member.mode = 0o755 if member.isdir() or relative in executables else 0o644
+            return archive_owner(member)
+
+        with tarfile.TarFile.gzopen(str(archive), "w") as output:
+            output.add(str(stage), arcname=stage.name, filter=archive_member)
+        destination = output_directory / ARCHIVE
+        with destination.open("xb") as output:
+            try:
+                with archive.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+            except BaseException:
+                destination.unlink()
+                raise
+        print("{}  {}".format(sha256(destination), destination))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
@@ -144,32 +193,7 @@ def main():
     args = parser.parse_args()
     if bool(args.launcher_dir) != bool(args.version):
         parser.error("--launcher-dir and --version must be provided together.")
-    args.output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="dt-setup-bundle-") as temporary:
-        root = Path(temporary)
-        stage = root / "ue-dt-server-rhel84"
-        stage.mkdir()
-        normalized_scripts(stage)
-        stage_payload(args.server, stage / "server-linux-x64", "UeDtLauncher.DistributionServer")
-        stage_payload(args.cli, stage / "linux-x64", "UeDtLauncher")
-        if args.launcher_dir is not None:
-            stage_launcher_checksums(stage, args.launcher_dir, args.version)
-        audit(stage)
-        inventory = sorted(path for path in stage.rglob("*") if path.is_file())
-        manifest = "".join("{}  {}\n".format(sha256(path), path.relative_to(stage)) for path in inventory)
-        (stage / "SHA256SUMS").write_text(manifest, encoding="ascii")
-        archive = root / ARCHIVE
-        with tarfile.TarFile.gzopen(str(archive), "w") as output:
-            output.add(str(stage), arcname=stage.name, filter=archive_owner)
-        destination = args.output / ARCHIVE
-        with destination.open("xb") as output:
-            try:
-                with archive.open("rb") as source:
-                    shutil.copyfileobj(source, output)
-            except BaseException:
-                destination.unlink()
-                raise
-        print("{}  {}".format(sha256(destination), destination))
+    build_bundle(args.server, args.cli, args.output, args.launcher_dir, args.version)
 
 
 if __name__ == "__main__":
