@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -279,9 +280,15 @@ def main():
             return 1
         if args.check_only:
             return 0
+        # An 8.3 Windows path may resolve to its long name without involving a link.
+        for entry in (STORE, SITE_VALUES.parent, SITE_VALUES):
+            try:
+                attributes = entry.lstat().st_file_attributes
+            except FileNotFoundError:
+                continue
+            if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("회사 값 폴더의 경로를 확인하세요. 링크는 사용할 수 없습니다.")
         values_file = outside_repo(SITE_VALUES)
-        if values_file != SITE_VALUES.absolute():
-            raise ValueError("회사 값 폴더의 경로를 확인하세요. 링크는 사용할 수 없습니다.")
         values, changed = read_company_values(values_file)
         assets, commit = build_payloads(work, tools, version, sdk_version)
         save_release(work, output, assets, version, commit, values)
