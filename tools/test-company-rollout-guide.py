@@ -38,6 +38,34 @@ COMMIT = "a" * 40
 LINUX_APPENDIX = "## 9. 부록 · Linux 운영 명령 요약\n\n"
 
 
+def verify_new_linux_install_hash():
+    if not sys.platform.startswith("linux") or os.geteuid() == 0:
+        return
+    blocks = import_module("rollout-guide-blocks")
+    with tempfile.TemporaryDirectory(prefix="uedt-new-linux-guide-") as temporary:
+        home = Path(temporary)
+        upload = home / "uedt-upload"
+        upload.mkdir()
+        archive = upload / "launcher-linux-x64.zip"
+        marker = home / "executed"
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("rollout-linux-install.py", "open({!r}, 'w').close()".format(str(marker)))
+        env = dict(os.environ, HOME=str(home))
+        bad = blocks.linux_new_install_step(shlex.quote(str(home / "installs")), "0" * 64)
+        name = "uedt-linux-install demo-pc"
+        for call in (name, "if " + name + "; then exit 0; else exit $?; fi",
+                     name + " || exit $?", name + " && exit 0"):
+            result = subprocess.run(["bash", "-c", "set -e\n" + bad + "\n" + call], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            assert result.returncode == 1 and b"checksum" in result.stderr, (call, result)
+            assert not marker.exists() and not list(home.glob(".uedt-install.*")), call
+        approved = hashlib.sha256(archive.read_bytes()).hexdigest()
+        good = blocks.linux_new_install_step(shlex.quote(str(home / "installs")), approved)
+        subprocess.run(["bash", "-c", good + "\n" + name], env=env, check=True, timeout=30)
+        assert marker.is_file() and not list(home.glob(".uedt-install.*"))
+    print("PASS Linux install ZIP hash guards standalone, if, || and && calls")
+
+
 def write_json(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
 
@@ -2113,6 +2141,7 @@ def guide_124_tests(base):
 
 
 if __name__ == "__main__":
+    verify_new_linux_install_hash()
     main()
     with tempfile.TemporaryDirectory() as temporary:
         short_guide_tests(Path(temporary))

@@ -539,28 +539,91 @@ def auto_secure_upload(upload):
             os.close(up_fd)
 
 
-def install_short_command(launcher, config):
+def install_short_command(launcher, config, required=False):
     try:
         probe = subprocess.run(
             [str(launcher), "install-cli", "--help"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
         if probe.returncode != 0 or b"install-cli" not in probe.stdout:
-            return
-        result = subprocess.run(
-            [str(launcher), "install-cli", "--launcher", str(launcher), "--config", str(config)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        output = result.stdout.decode("utf-8", errors="replace").strip()
-        if result.returncode == 0:
-            if output:
-                message(output)
-            return
-        detail = result.stderr.decode("utf-8", errors="replace").strip() or output or "rc={}".format(result.returncode)
+            if not required:
+                return 0
+            rc = probe.returncode or 4
+            detail = "승인 ZIP의 런처가 install-cli를 지원하는지 확인하세요."
+        else:
+            result = subprocess.run(
+                [str(launcher), "install-cli", "--launcher", str(launcher), "--config", str(config)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            output = result.stdout.decode("utf-8", errors="replace").strip()
+            if result.returncode == 0:
+                if output:
+                    message(output)
+                return 0
+            rc = result.returncode
+            detail = result.stderr.decode("utf-8", errors="replace").strip() or output or "rc={}".format(rc)
     except subprocess.TimeoutExpired:
+        rc = 124
         detail = "{} install-cli 응답을 기다리다 시간이 초과됐습니다.".format(launcher)
+    except OSError as error:
+        if not required:
+            raise
+        rc = 1
+        detail = str(error)
+    if required:
+        message("~/bin/uedt-linux 등록 실패 · " + detail.splitlines()[0], sys.stderr)
+        message("기존 명령 파일과 등록 요청은 직접 지우지 마세요. 위 원인을 해결한 뒤 같은 uedt-linux-install 명령을 실행하세요.",
+                sys.stderr)
+        return rc if rc > 0 else 128 - rc
     message("안내 · ~/bin/uedt-linux 설치를 건너뛰었습니다(런처 설치와 등록은 계속됩니다): " + detail, sys.stderr)
+    return 0
 
 
-def setup(archive_dir, upload, install, config, request, name, rejection=None):
+def new_install(upload, install_root, name):
+    if platform.system() != "Linux" or os.geteuid() == 0:
+        raise InstallError("Linux에서 비root 등록 사용자로 실행하세요.")
+    name = validate_pc_name(name, "운영자가 배정한 새 PC 이름을 입력하세요.")
+    upload = Path(upload)
+    install = Path(install_root) / name.lower()
+    config = install / "launcher.config.json"
+    request = upload.parent / "uedt-enroll" / name.lower()
+    account = pwd.getpwuid(os.geteuid()).pw_name
+    issues = []
+    collect_directory_issues(install, issues, set(), set())
+    raise_permission_issues(issues)
+    portable["check_destination"](install)
+    for directory in (*reversed(install.parents), install):
+        if not directory.exists():
+            if not os.access(str(directory.parent), os.W_OK | os.X_OK):
+                path = shlex.quote(str(directory))
+                command = "mkdir -m 0700 -- {0} && chown -- {1} {0}".format(path, shlex.quote(account))
+                raise_permission_issues(["{} · 관리자 계정에서 실행: {}".format(path, command)])
+            break
+
+    # Reject unsafe parents before suggesting an ownership change to a named input.
+    issues = []
+    collect_directory_issues(upload.parent, issues, set(), set(), require_writable=False)
+    raise_permission_issues(issues)
+    upload_stat = upload.lstat()
+    if not stat.S_ISDIR(upload_stat.st_mode):
+        raise InstallError("링크 없는 반입 폴더를 확인하세요: " + str(upload))
+    if upload_stat.st_uid != os.geteuid():
+        path = shlex.quote(str(upload))
+        raise_permission_issues(["{} · 관리자 계정에서 실행: chown -- {} {} && chmod 0700 -- {}".format(
+            path, shlex.quote(account), path, path)])
+    for source in (upload / PROFILE, upload / ZIP_ARCHIVE):
+        if not os.path.lexists(source):
+            continue
+        info = source.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise InstallError("링크 없는 반입 파일을 확인하세요: " + str(source))
+        if info.st_uid != os.geteuid():
+            path = shlex.quote(str(source))
+            issues.append("{} · 관리자 계정에서 실행: chown -- {} {} && chmod 0600 -- {}".format(
+                path, shlex.quote(account), path, path))
+    raise_permission_issues(issues)
+    return setup(HERE, upload, install, config, request, name, request_only=True)
+
+
+def setup(archive_dir, upload, install, config, request, name, rejection=None, *, request_only=False):
     if platform.system() != "Linux" or os.geteuid() == 0:
         raise InstallError("Linux에서 비root 등록 사용자로 실행하세요.")
     if os.environ.get("UE_DT_AGENT_DATA_ROOT", "").strip():
@@ -645,7 +708,9 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
                 return rc
             publish(receipt, portable["file_digest"](launcher, portable["ARCHIVE_LIMIT"]).encode("ascii"))
         if rejection is None:
-            install_short_command(launcher, config)
+            rc = install_short_command(launcher, config, required=request_only)
+            if rc:
+                return rc
 
         directory_path(request)
         if request.exists():
@@ -738,6 +803,12 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             if len(requests) != 1:
                 return report("enroll-prepare", 1, reason="공개 요청 파일을 하나만 확인할 수 있는 등록 폴더가 필요합니다.")
             message("공개 요청 SHA-256: " + hashlib.sha256(read_private(requests[0])).hexdigest())
+            if request_only:
+                message("공개 등록 요청 · {}".format(requests[0]))
+                message("이 파일만 패키징 서버의 ~/uedt-enroll 로 보내세요.")
+                message("등록 세션 · {} · 이 장비에 두세요.".format(session))
+                message("설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요.")
+                return 0
             if not continuing:
                 message("설치 완료 · 등록 요청을 운영자에게 전달하고 승인 후 같은 명령을 다시 실행하세요.")
                 return 0
@@ -754,6 +825,10 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:2] == ["--new"]:
+            if len(sys.argv) != 5 or not all(sys.argv[2:]):
+                sys.exit(report("linux-setup", 2, reason="사용법: rollout-linux-install.py --new <반입 폴더> <설치 상위 폴더> <새 PC 이름>"))
+            sys.exit(new_install(*sys.argv[2:]))
         if len(sys.argv) not in (7, 8) or not all(sys.argv[1:6]):
             sys.exit(report("linux-setup", 2, reason="값 세팅 블록의 경로를 확인하세요."))
         sys.exit(setup(*sys.argv[1:]))

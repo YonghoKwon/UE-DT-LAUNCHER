@@ -412,7 +412,9 @@ internal static partial class LauncherUpdateStartup
         var state = update.ReadState();
         if (state.Active is null)
         {
-            if (!update.HasNoSlotHistory() && !await update.VerifyFirstPendingSlotAsync(config, state, token).ConfigureAwait(false))
+            if (!update.HasNoSlotHistory() &&
+                !await update.VerifyFirstPendingSlotAsync(config, state, token).ConfigureAwait(false) &&
+                !await update.VerifyFirstFailedLinuxUpdateAsync(config, state, token).ConfigureAwait(false))
                 throw new InvalidDataException("활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다.");
             error.WriteLine("launcher-slot-absent");
             return 8;

@@ -55,7 +55,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def run(command, directory, expected=0, cwd=None):
+def run(command, directory, expected=0, cwd=None, *, stdout_only=False):
     home = directory / "home"
     home.mkdir(mode=0o700, exist_ok=True)
     (home / "data").mkdir(mode=0o700, exist_ok=True)
@@ -65,7 +65,7 @@ def run(command, directory, expected=0, cwd=None):
     stdout = proc.stdout.decode("utf-8")
     stderr = proc.stderr.decode("utf-8")
     assert proc.returncode == expected, (proc.returncode, stdout, stderr)
-    return stdout + stderr
+    return stdout if stdout_only else stdout + stderr
 
 
 def next_command(output, prefix):
@@ -261,6 +261,62 @@ def verify_guided_enrollment(launcher, profile, root, server, settings):
     request_dir = home / "guided requests"
     command = [sys.executable, "-I", "-B", str(assets / "rollout-linux-install.py"), str(assets),
                str(upload), str(install), str(config), str(request_dir), "guided-pc"]
+
+    short_environment = root / "short-command"
+    short_environment.mkdir(mode=0o700)
+    short_root = short_environment / "new installations"
+    short_name = "guided-short"
+    short_install = short_root / short_name
+    wrapper = short_environment / "uedt-linux"
+    wrapper.write_bytes(b"existing user command\n")
+    install_cli_gate = short_environment / "refuse-install-cli"
+    install_cli_fixture = """
+import runpy, subprocess, sys
+from pathlib import Path
+gate, install, wrapper, driver, *args = sys.argv[1:]
+run = subprocess.run
+def install_cli(command, *rest, **options):
+    if command[1:2] != ["install-cli"]:
+        return run(command, *rest, **options)
+    if command[2:] == ["--help"]:
+        return subprocess.CompletedProcess(command, 0, b"install-cli", b"")
+    assert command == [install + "/UeDtLauncher", "install-cli", "--launcher", install + "/UeDtLauncher",
+                       "--config", install + "/launcher.config.json"], command
+    code = 4 if Path(gate).exists() else 0
+    if not code:
+        Path(wrapper).write_bytes(b"fixture registered command\\n")
+    return subprocess.CompletedProcess(command, code, b"", b"existing wrapper preserved" if code else b"")
+subprocess.run = install_cli
+sys.argv = [driver, *args]
+runpy.run_path(driver, run_name="__main__")
+"""
+    short_command = [sys.executable, "-I", "-B", "-c", install_cli_fixture, str(install_cli_gate),
+                     str(short_install), str(wrapper), str(assets / "rollout-linux-install.py"),
+                     "--new", str(upload), str(short_root), short_name]
+    failure = run(short_command[:-1] + ["../other-pc"], short_environment, expected=1)
+    assert "운영자가 배정한 영문·숫자" in failure and not short_root.exists()
+    short_request = upload.parent / "uedt-enroll" / short_name
+    install_cli_gate.touch()
+    refused = run(short_command, short_environment, expected=4)
+    assert "같은 uedt-linux-install" in refused and "enroll-finish" not in refused
+    assert wrapper.read_bytes() == b"existing user command\n" and not short_request.exists()
+    install_cli_gate.unlink()
+    result = run(short_command, short_environment, stdout_only=True)
+    request_file, = short_request.glob("*.enroll.json")
+    assert str(request_file) in result and "패키징 서버의 ~/uedt-enroll" in result
+    assert str(short_request / "enrollment-session.json") in result
+    assert result.splitlines()[-1] == "설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요."
+    stored = json.loads((short_install / ".linux-enrollment.json").read_bytes())
+    assert stored["config"] == str(short_install / "launcher.config.json")
+    snapshot = {path: sha256(path) for path in (request_file, short_request / "enrollment-session.json")}
+    install_cli_gate.touch()
+    wrapper.write_bytes(b"user changed wrapper\n")
+    refused = run(short_command, short_environment, expected=4)
+    assert "enroll-finish" not in refused and wrapper.read_bytes() == b"user changed wrapper\n"
+    assert {path: sha256(path) for path in snapshot} == snapshot
+    install_cli_gate.unlink()
+    assert str(request_file) in run(short_command, short_environment)
+    assert {path: sha256(path) for path in snapshot} == snapshot
 
     # Each invocation is a new process. Use a different login working directory on resume.
     assert "등록 요청을 운영자에게 전달" in run(command, root)
