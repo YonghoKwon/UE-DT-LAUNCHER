@@ -14,6 +14,7 @@ internal sealed partial class PortableUninstall
         InstalledAppRemovalState.Record? Prior, AppRemovalItem[] Items, Dictionary<string, string> Directories)
     {
         internal string? PreservedPath { get; init; }
+        internal SimpleFolderSwap.Journal? CommittedSwap { get; init; }
     }
 
     internal sealed record AppRemovalPlan(string Project, string? SelectedPath, UninstallFile Configuration,
@@ -46,6 +47,8 @@ internal sealed partial class PortableUninstall
         { throw new Refused("현재 Windows 계정의 보호된 등록 설정을 확인할 수 없습니다. 앱을 설치한 등록으로 다시 열어 주세요."); }
     }
 
+    private readonly List<InstalledAppInventory.ResumeLocation> removalLocations = [];
+
     private InstalledAppInventory ReadAppRemovalInventory(CancellationToken token)
     {
         using (var input = UninstallRegistrations.Open(configuration))
@@ -53,7 +56,8 @@ internal sealed partial class PortableUninstall
         if (config.IsManagedDeployment || LauncherUpdateStartup.IsManagedRoot(root))
             throw new Refused("관리형 설치입니다. 관리자에게 문의하세요.");
         RefreshRemovalRegistrations();
-        return InstalledAppInventory.Read(configuration, token);
+        removalLocations.Clear();
+        return InstalledAppInventory.Read(configuration, token, removalLocations);
     }
 
     private void RefreshRemovalRegistrations()
@@ -90,7 +94,9 @@ internal sealed partial class PortableUninstall
             var state = host.SwapJournal is { } swap ? Path.GetDirectoryName(swap)! : host.Previous
                 ? Path.GetDirectoryName(Path.GetDirectoryName(host.Path))! : host.Metadata!;
             RequireNoRunningRemovalOperation(app, host);
-            RequireNoRemovalRecovery(host.SwapJournal, state);
+            var committedSwap = ReadRemovalSwap(host.SwapJournal);
+            RequireNoRemovalRecovery(state, app.Simple || string.IsNullOrWhiteSpace(config.DistributionServerUrl));
+            RequireNoVersionedReinstall(host, removalLocations);
             if (!app.RecordConfirmed || app.Version is null)
                 throw new Refused("설치 기록을 확인할 수 없습니다.");
             var lockPath = AppRemovalLock(app, inventory);
@@ -157,7 +163,8 @@ internal sealed partial class PortableUninstall
             ScanRemovalItems(app, items, directories, recordPaths, token);
             return new(app, identity, null, prior, items.Values.OrderBy(item => item.Path, Paths).ToArray(), directories)
             {
-                PreservedPath = app.Previous ? PreservationPath(app, identity) : null
+                PreservedPath = app.Previous ? PreservationPath(app, identity) : null,
+                CommittedSwap = committedSwap
             };
         }
         catch (Refused error) { return new(app, null, error.Message, null, [], new(Paths)); }
@@ -277,15 +284,20 @@ internal sealed partial class PortableUninstall
             $"마지막 단계 {phase} · 마지막 기록 시각 {RemovalTimestamp(operation.UpdatedAtUtc)}");
     }
 
-    private static void RequireNoRemovalRecovery(string? swap, string state)
+    private static SimpleFolderSwap.Journal? ReadRemovalSwap(string? swap)
     {
         if (swap is not null && ReadRecovery<SimpleFolderSwap.Journal>(swap, 8192) is { } journal)
         {
             try { SimpleFolderSwap.Validate(journal); }
             catch (InvalidDataException) { throw Recovery(swap, "교체 기록 확인 필요"); }
             if (!journal.Committed) throw Recovery(swap, journal.Rollback ? "이전 버전 복원" : "설치 폴더 교체", journal.Attempt);
+            return journal;
         }
+        return null;
+    }
 
+    private static void RequireNoRemovalRecovery(string state, bool checkLocalReinstall)
+    {
         var transaction = Path.Combine(state, "transaction.json");
         if (ReadRecovery<UpdateTransactionJournal>(transaction, BackupManager.MaxBackupMetadataBytes) is { } update &&
             update.Status is not (UpdateTransactionStatus.Committed or UpdateTransactionStatus.RolledBack))
@@ -296,11 +308,39 @@ internal sealed partial class PortableUninstall
                 _ => "설치 기록 확인 필요"
             }, update.TransactionId);
 
-        var reinstall = Path.Combine(state, "reinstall.json");
-        if (ReadRecovery<Gui.PortableInstallLocation.ReinstallIntent>(reinstall, 8192) is { } intent)
-            throw Recovery(reinstall, intent.Verified ? "재설치 파일 확인 완료" : "재설치 준비", intent.Generation,
-                "설치 위치에서 재설치를 마친 뒤 다시 시도하세요.");
+        if (checkLocalReinstall)
+        {
+            var reinstall = Path.Combine(state, "reinstall.json");
+            if (ReadRecovery<Gui.PortableInstallLocation.ReinstallIntent>(reinstall, 8192) is { } intent)
+                throw ReinstallRecovery(reinstall, intent);
+        }
     }
+
+    private void RequireNoVersionedReinstall(InstalledAppFolder host, IReadOnlyList<InstalledAppInventory.ResumeLocation> locations)
+    {
+        if (host.Simple || host.Environment is null || host.Channel is null) return;
+        var sourceId = RuntimeStore.InstallationId(new LauncherConfig { InstallDir = host.Path });
+        foreach (var location in locations.Where(location => location.Release is not null &&
+            Paths.Equals(location.Project, host.Project) && Paths.Equals(location.Environment, host.Environment) &&
+            Paths.Equals(location.Channel, host.Channel)).Distinct())
+        {
+            var path = Path.Combine(location.StateDirectory, "reinstall.json");
+            if (ReadRecovery<Gui.PortableInstallLocation.ReinstallIntent>(path, 8192) is not { } intent) continue;
+            if (!Guid.TryParseExact(intent.Generation, "N", out _) || !Path.IsPathFullyQualified(intent.Root) ||
+                intent.SourceId is not { Length: 64 } source || !source.All(Uri.IsHexDigit))
+                throw Recovery(path, "재설치 기록 확인 필요");
+            if (!Paths.Equals(location.AppPath, host.Path) && !string.Equals(source, sourceId, StringComparison.OrdinalIgnoreCase)) continue;
+            var release = location.Release!;
+            if (intent.Verified && (intent.Activated || PortableInstallLocations.Find(config, release.ReleaseId, release.Platform) is { } active &&
+                active.Generation == intent.Generation && Paths.Equals(active.InstallDirectory, SafePath.ResolveInside(intent.Root, release.ReleaseId))))
+                continue;
+            throw ReinstallRecovery(path, intent);
+        }
+    }
+
+    private static Refused ReinstallRecovery(string path, Gui.PortableInstallLocation.ReinstallIntent intent) =>
+        Recovery(path, intent.Verified ? "재설치 파일 확인 완료" : "재설치 준비", intent.Generation,
+            "이 창에서 삭제를 취소하고, 설치 위치에서 같은 폴더를 선택해 재설치를 마친 뒤 다시 시도하세요.");
 
     private static T? ReadRecovery<T>(string path, int limit) where T : class
     {
@@ -375,16 +415,26 @@ internal sealed partial class PortableUninstall
             try
             {
                 if (plan.Block is not null) throw new Refused(plan.Block);
-                var app = inventory.Folders.SingleOrDefault(item => Paths.Equals(item.Path, plan.App.Path) &&
-                    Paths.Equals(item.Project, approved.Project) && item.Version == plan.App.Version && item.Previous == plan.App.Previous &&
-                    Paths.Equals(item.Metadata, plan.App.Metadata) && Paths.Equals(item.SwapJournal, plan.App.SwapJournal)) ?? throw ChangedRemoval();
+                var app = MatchRemovalTarget(inventory, plan.App);
                 var path = AppRemovalLock(app, inventory);
                 _ = PortableUninstallFiles.Attributes(path);
                 using var held = SingleInstanceLock.Acquire(path);
-                RefreshRemovalRegistrations();
+                inventory = ReadAppRemovalInventory(CancellationToken.None);
+                app = MatchRemovalTarget(inventory, plan.App);
+                if (!Paths.Equals(path, AppRemovalLock(app, inventory))) throw ChangedRemoval();
                 var current = ReadRemovalTarget(app, inventory, CancellationToken.None, verification.Token, lockHeld: true);
-                if (current.Block is not null) throw new Refused(current.Block);
-                if (current.Identity != plan.Identity || !SameRemovalPhase(current.Prior, plan.Prior)) throw ChangedRemoval();
+                RequireApprovedRemovalTarget(plan, current);
+                if (current.CommittedSwap is { } swap)
+                {
+                    if (swap != plan.CommittedSwap) throw ChangedRemoval();
+                    CompleteRemovalSwap(app, inventory, swap);
+                    inventory = ReadAppRemovalInventory(CancellationToken.None);
+                    app = MatchRemovalTarget(inventory, plan.App);
+                    if (!Paths.Equals(path, AppRemovalLock(app, inventory))) throw ChangedRemoval();
+                    current = ReadRemovalTarget(app, inventory, CancellationToken.None, verification.Token, lockHeld: true);
+                    RequireApprovedRemovalTarget(plan, current);
+                    if (current.CommittedSwap is not null) throw ChangedRemoval();
+                }
                 var result = ApplyRemovalTarget(plan, current, includeData);
                 bytes += result.RemovedBytes;
                 remaining.AddRange(result.Remaining);
@@ -409,6 +459,38 @@ internal sealed partial class PortableUninstall
                 incomplete = true;
             }
         return new(bytes, remaining.ToArray(), folders.ToArray(), incomplete);
+    }
+
+    private static InstalledAppFolder MatchRemovalTarget(InstalledAppInventory inventory, InstalledAppFolder approved) =>
+        inventory.Folders.SingleOrDefault(item => Paths.Equals(item.Path, approved.Path) &&
+            Paths.Equals(item.Project, approved.Project) && item.Version == approved.Version && item.Previous == approved.Previous &&
+            Paths.Equals(item.Metadata, approved.Metadata) && Paths.Equals(item.SwapJournal, approved.SwapJournal)) ?? throw ChangedRemoval();
+
+    private static void RequireApprovedRemovalTarget(AppRemovalTarget plan, AppRemovalTarget current)
+    {
+        if (current.Block is not null) throw new Refused(current.Block);
+        if (current.Identity != plan.Identity || !SameRemovalPhase(current.Prior, plan.Prior)) throw ChangedRemoval();
+    }
+
+    private void CompleteRemovalSwap(InstalledAppFolder app, InstalledAppInventory inventory, SimpleFolderSwap.Journal swap)
+    {
+        var host = RemovalLockOwner(app, inventory);
+        var journal = host.SwapJournal!;
+        const string phase = "완료된 설치 교체 정리";
+        const string action = "설치 기록을 사용 중인 프로그램을 닫고 다시 시도하세요. 계속 막히면 설치 상태를 확인해 주세요.";
+        try
+        {
+            var bound = config.CopyForSimpleWork();
+            LauncherPaths.ResolveInPlace(bound, configuration);
+            VersionedReleasePaths.Bind(bound, new(host.Project, host.Environment!, host.Channel!, config.TargetPlatform, host.Version!));
+            if (bound.SimpleLayout is not { } layout || !Paths.Equals(layout.Root, host.Path) || !Paths.Equals(layout.JournalPath, journal))
+                throw new InvalidDataException();
+            if (ReadRemovalSwap(journal) != swap) throw ChangedRemoval();
+            _ = SimpleFolderSwap.Recover(layout, config: bound);
+            if (PortableUninstallFiles.Attributes(journal) is not null) throw new IOException();
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        { throw Recovery(journal, phase, swap.Attempt, action); }
     }
 
     private static bool SameRemovalPhase(InstalledAppRemovalState.Record? current, InstalledAppRemovalState.Record? approved) =>

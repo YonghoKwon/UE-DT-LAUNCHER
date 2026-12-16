@@ -187,6 +187,14 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             try
             {
                 var ownsJournal = !app.Previous && app.Status != InstalledAppStatus.FolderMissing;
+                if (OperatingSystem.IsWindows() && options.RemoveApps)
+                {
+                    var host = RemovalLockOwner(app, inventory);
+                    RequireNoVersionedReinstall(host, resumeLocations);
+                    if (ReadRemovalSwap(host.SwapJournal) is { } committed)
+                        throw Recovery(host.SwapJournal!, "완료된 설치 교체 정리", committed.Attempt,
+                            "3D 앱 삭제 화면에서 설치 교체 기록을 먼저 정리해 주세요.");
+                }
                 if (app.SwapJournal is { } swap && !currentJournals.Contains(swap) && checkedOrphanJournals.Add(swap))
                 {
                     ownsJournal = true;

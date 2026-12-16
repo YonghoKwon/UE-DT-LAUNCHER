@@ -354,6 +354,34 @@ public sealed class PortableUninstallTests
     }
 
     [Fact]
+    public async Task DifferentVersionedTrackUnderSameRootDoesNotProtectUnrelatedApp()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var payload = await fixture.AddApp();
+        var other = fixture.Settings();
+        var sharedRoot = other.InstallDir;
+        other.InstallDir = Path.Combine(fixture.Path, "other-apps");
+        other.StateRootDir = Path.Combine(fixture.Path, "other-state");
+        other.LogDir = Path.Combine(fixture.Path, "other-logs");
+        other.Security.CredentialName = "other-pc";
+        other.PortableInstallLayouts = new()
+        {
+            [PortableInstallLocations.ShortKey("fixture", "dev", "stable", "windows-x64")] = sharedRoot
+        };
+        var otherConfig = Path.Combine(Path.GetDirectoryName(fixture.Configuration)!, "other-config.json");
+        await JsonFiles.WriteAsync(otherConfig, other);
+        var plan = fixture.Plan(apps: true);
+        Assert.Empty(plan.Blocks);
+        Assert.Contains(plan.Entries, entry => entry.Path == payload && entry.Remove);
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.False(File.Exists(payload));
+        Assert.True(File.Exists(otherConfig));
+    }
+
+    [Fact]
     public async Task OtherEditionAndSharedPathsAndKeysRemain()
     {
         if (!OperatingSystem.IsWindows()) return;
