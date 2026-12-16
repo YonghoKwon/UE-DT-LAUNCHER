@@ -146,6 +146,25 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         return true;
     }
 
+    internal async Task<bool> VerifyFirstFailedLinuxUpdateAsync(LauncherConfig config, LauncherUpdateState state,
+        CancellationToken token)
+    {
+        if (platform != "linux-x64" || state.Active is not null || state.Previous is not null ||
+            state.Pending is not null || state.Trial is not null || state.Recovery is not null ||
+            state.Failures is not { Length: > 0 } failures ||
+            failures.Any(failure => failure.Reason is not
+                ("candidate-exited" or "startup-timeout" or "interrupted-trial" or "startup-verification-failed")) ||
+            HasUpdateEntries(StateDirectory, path => Path.GetExtension(path).Equals(".confirmed", StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        var rejectedDirectories = failures.Select(failure => SlotName(failure.Slot)).ToHashSet(StringComparer.Ordinal);
+        if (HasUpdateEntries(PathFor(VersionsDirectory), path => !rejectedDirectories.Contains(Path.GetFileName(path))))
+            return false;
+        foreach (var failure in failures)
+            await VerifySlotAsync(config, failure.Slot, token).ConfigureAwait(false);
+        return true;
+    }
+
     private bool IsSlotIndependentEntry(string name)
     {
         if (name is "general.lock" or "general.session.lock" or "developer.lock" or "developer.session.lock" or "storage.lock")

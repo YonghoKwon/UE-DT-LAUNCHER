@@ -30,6 +30,21 @@ def server_step(operation, args, tool_directory, tool_hash, manifest_hash, versi
     return script.format(directory=tool_directory, values_guard=values_guard, sha=tool_hash, call=call)
 
 
+def linux_new_install_step(install_root, archive_sha):
+    return r"""uedt-linux-install() (
+  set -e -o pipefail; umask 077
+  if [[ $# != 1 || $EUID == 0 ]]; then printf '%s\n' '등록 계정으로 uedt-linux-install <새 PC 이름>을 실행하세요.' >&2; exit 2; fi
+  upload="$HOME/uedt-upload"; zip="$upload/launcher-linux-x64.zip"
+  [[ -d $upload && ! -L $upload && -f $zip && ! -L $zip && $(stat -c %h -- "$zip") == 1 ]] || { printf '반입 폴더와 일반 ZIP 파일을 확인하세요 · %s\n' "$zip" >&2; exit 1; }
+  if [[ ! -O $zip ]]; then printf '관리자 계정에서 실행 · chown -- %q %q && chmod 0600 -- %q\n' "$(id -un)" "$zip" "$zip" >&2; exit 1; fi
+  work=$(mktemp -d -- "$HOME/.uedt-install.XXXXXXXX"); trap 'rm -rf -- "$work"' EXIT
+  cp -P -- "$zip" "$work/approved.zip"; [[ ! -L $work/approved.zip ]]
+  (cd -- "$work" && printf '%s  approved.zip\n' '{sha}' | sha256sum -c --strict --quiet)
+  python3 -I -B -m zipfile -e "$work/approved.zip" "$work"
+  python3 -I -B "$work/rollout-linux-install.py" --new "$upload" {root} "$1"
+)""".replace("{sha}", archive_sha).replace("{root}", install_root)
+
+
 def pinned_linux_setup_step(stage, command, prefix, wrapper, size, sha, archive_sha, values):
     settings = "; ".join("{}={}".format(key, value) for key, value in values.items())
     return r"""( umask 077; {settings}

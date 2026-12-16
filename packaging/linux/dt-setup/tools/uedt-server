@@ -15,6 +15,7 @@ import pwd
 import re
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -1214,6 +1215,15 @@ def build_parser():
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
+    if all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        host = socket.gethostname()
+        uid = os.geteuid()
+        try:
+            account = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            account = str(uid)
+        banner = "[패키징 서버] {} · {}".format(host, account)
+        write_line(sys.stdout, "".join(char if char.isprintable() else "?" for char in banner))
     requested, remaining = help_arguments(argv)
     if not argv or requested:
         return print_help(help_key(remaining))

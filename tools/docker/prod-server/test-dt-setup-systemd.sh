@@ -271,7 +271,7 @@ echo "PASS systemd install ($home_mode home)"
 as_user "$first/dt-setup.sh" admin-request
 tar -xzf "$first_archive" -C /root
 awk '/^Prepare the candidate/{found=1; next} found && lines++<5' "$first/admin-request.txt" > "$fixture/prepare"
-awk '/^Apply \(five lines/{found=1; next} found && lines++<5' "$first/admin-request.txt" > "$fixture/apply"
+awk '/^Apply \(in a root shell/{found=1; next} found && /^$/{exit} found' "$first/admin-request.txt" > "$fixture/apply"
 bash "$fixture/prepare"
 [[ $(http_code "http://127.0.0.1:18500$catalog") == 401 ]]
 pid=$(systemctl show nginx -p MainPID --value)

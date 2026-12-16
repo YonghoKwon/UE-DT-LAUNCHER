@@ -262,6 +262,26 @@ def verify_guided_enrollment(launcher, profile, root, server, settings):
     command = [sys.executable, "-I", "-B", str(assets / "rollout-linux-install.py"), str(assets),
                str(upload), str(install), str(config), str(request_dir), "guided-pc"]
 
+    short_environment = root / "short-command"
+    short_environment.mkdir(mode=0o700)
+    short_root = short_environment / "new installations"
+    short_name = "guided-short"
+    short_command = [sys.executable, "-I", "-B", str(assets / "rollout-linux-install.py"),
+                     "--new", str(upload), str(short_root), short_name]
+    failure = run(short_command[:-1] + ["../other-pc"], short_environment, expected=1)
+    assert "운영자가 배정한 영문·숫자" in failure and not short_root.exists()
+    result = run(short_command, short_environment)
+    short_request = upload.parent / "uedt-enroll" / short_name
+    request_file, = short_request.glob("*.enroll.json")
+    assert str(request_file) in result and "패키징 서버의 ~/uedt-enroll" in result
+    assert str(short_request / "enrollment-session.json") in result
+    short_install = short_root / short_name
+    stored = json.loads((short_install / ".linux-enrollment.json").read_bytes())
+    assert stored["config"] == str(short_install / "launcher.config.json")
+    snapshot = {path: sha256(path) for path in (request_file, short_request / "enrollment-session.json")}
+    assert str(request_file) in run(short_command, short_environment)
+    assert {path: sha256(path) for path in snapshot} == snapshot
+
     # Each invocation is a new process. Use a different login working directory on resume.
     assert "등록 요청을 운영자에게 전달" in run(command, root)
     session = request_dir / "enrollment-session.json"

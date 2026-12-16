@@ -82,7 +82,7 @@ public sealed partial class OperationsConsole
                     case "3": case "4": case "5": await MutateJobAsync(action, token); break;
                     case "6": await PromoteAsync(token); break;
                     case "7": await CleanupAsync(token); break;
-                    case "8": await CredentialsAsync(); break;
+                    case "8": await CredentialsAsync(token); break;
                     case "9": await ReleaseCleanupAsync(token); break;
                     case "10": OperationsConsoleTables.Usage(output, StorageMaintenance.Usage(settings)); break;
                     case "11": await ReleasePolicyAsync(token); break;
@@ -606,14 +606,42 @@ public sealed partial class OperationsConsole
         }
     }
 
-    private async Task CredentialsAsync()
+    private static string CredentialStatus(bool revoked, bool expired) =>
+        revoked ? "폐기됨" : expired ? "만료" : "사용 중";
+
+    private void WriteHiddenRegistrations(int revoked, int expired)
     {
-        await SharedAsync(store =>
+        output.WriteLine($"폐기 {revoked}개 숨김" + (expired == 0 ? "" : $" · 만료 {expired}개 숨김"));
+    }
+
+    private async Task CredentialsAsync(CancellationToken token)
+    {
+        var rows = await SharedAsync(store =>
         {
-            output.WriteLine("유형 | 관리 ID | 클라이언트 | 만료 | 폐기 | 만료 latch");
-            foreach (var c in new DistributionTokens(store).List()) output.WriteLine($"토큰 | {HumanText.Safe(c.Id)} | {HumanText.Safe(c.Client)} | {HumanText.Safe(c.ExpiresAtUtc ?? "미지정")} | {c.Revoked} | {c.Expired}");
-            foreach (var c in new DistributionDeviceKeys(store).List()) output.WriteLine($"PC 키 | {HumanText.Safe(c.KeyId)} | {HumanText.Safe(c.ClientId)} | {HumanText.Safe(c.ExpiresAtUtc ?? "미지정")} | {c.Revoked} | {c.Expired}");
-            return Task.FromResult(true);
+            var (keys, tokens, revoked) = CredentialAuthority.ClientInventory(store.Authority.ReadSnapshot());
+            var now = DateTimeOffset.UtcNow;
+            return Task.FromResult(tokens.Select(c => Row("토큰", c.Id, c.Client, c.ExpiresAtUtc, c.Revoked, c.Expired))
+                .Concat(keys.OrderBy(c => c.KeyId, StringComparer.Ordinal)
+                    .Select(c => Row("PC 키", c.KeyId, c.ClientId, c.ExpiresAtUtc, c.Revoked, c.Expired))).ToArray());
+
+            (string Text, string Status) Row(string type, string id, string client, string? expires, bool retired, bool latched)
+            {
+                var status = CredentialStatus(retired || revoked.Contains(client), CredentialLifecycle.IsExpired(expires, latched, now));
+                return ($"{type} | {HumanText.Safe(id)} | {HumanText.Safe(client)} | {HumanText.Safe(expires ?? "미지정")} | {status}", status);
+            }
         });
+        WriteRows(rows.Where(row => row.Status == "사용 중"));
+        var revoked = rows.Count(row => row.Status == "폐기됨");
+        var expired = rows.Count(row => row.Status == "만료");
+        if (revoked + expired == 0) return;
+        WriteHiddenRegistrations(revoked, expired);
+        if (await PromptAsync("a 모두 보기 [Enter 또는 0 돌아가기]", token) is "a" or "A")
+            WriteRows(rows);
+
+        void WriteRows(IEnumerable<(string Text, string Status)> visible)
+        {
+            output.WriteLine("유형 | 관리 ID | 클라이언트 | 만료 시각 | 상태");
+            foreach (var row in visible) output.WriteLine(row.Text);
+        }
     }
 }

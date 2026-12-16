@@ -93,12 +93,12 @@ public sealed class PortableLauncherUpdateTests
     [InlineData("missing-file")]
     [InlineData("origin")]
     [InlineData("lost-state")]
-    [InlineData("rejected")]
+    [InlineData("rejected-tampered")]
     [InlineData("trial")]
     [InlineData("confirmation-without-active")]
     public async Task ActiveLauncherPathRejectsUnverifiedFirstUpdate(string scenario)
     {
-        using var fixture = new Fixture(LauncherBuildInfo.Platform);
+        using var fixture = new Fixture(scenario == "rejected-tampered" ? "linux-x64" : LauncherBuildInfo.Platform);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var client = fixture.Client(null, deadline);
         var update = fixture.Update;
@@ -113,7 +113,10 @@ public sealed class PortableLauncherUpdateTests
             case "missing-file": File.Delete(binary); break;
             case "origin": fixture.Config.DistributionServerUrl = "https://127.0.0.1"; break;
             case "lost-state": File.Delete(Path.Combine(fixture.Root, "launcher-update-state", "general.json")); break;
-            case "rejected": update.Reject(state, pending, "candidate-exited"); break;
+            case "rejected-tampered":
+                update.Reject(state, pending, "candidate-exited");
+                File.WriteAllBytes(binary, [42]);
+                break;
             case "trial": update.Save(state with { Trial = pending, TrialAttempt = Guid.NewGuid().ToString("N") }); break;
             case "confirmation-without-active":
                 var attempt = Guid.NewGuid().ToString("N");
@@ -127,7 +130,7 @@ public sealed class PortableLauncherUpdateTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Task Query() => LauncherUpdateStartup.WriteActiveLauncherPathAsync(update, fixture.Config, output, error, deadline.Token);
-        if (scenario is "signature" or "payload")
+        if (scenario is "signature" or "payload" or "rejected-tampered")
             await Assert.ThrowsAsync<CryptographicException>(Query);
         else if (scenario == "missing-file")
             await Assert.ThrowsAsync<LauncherUpdateSlotInventoryException>(Query);
@@ -135,7 +138,28 @@ public sealed class PortableLauncherUpdateTests
             await Assert.ThrowsAsync<InvalidDataException>(Query);
         Assert.Equal("", output.ToString());
         Assert.Equal("", error.ToString());
-        await AssertDoctorPendingAsync(fixture, expected: false);
+        if (scenario != "rejected-tampered" || OperatingSystem.IsLinux())
+            await AssertDoctorPendingAsync(fixture, expected: false);
+    }
+
+    [Fact]
+    public async Task LinuxActivePathReportsNoSlotAfterVerifiedFirstCandidateExits()
+    {
+        using var fixture = new Fixture("linux-x64");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var update = fixture.Update;
+        Assert.Equal(LauncherUpdateReason.Ready, await update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        var state = update.ReadState();
+        var rejected = update.Reject(state, Assert.IsType<LauncherUpdateSlot>(state.Pending), "candidate-exited");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        Assert.Equal(8, await LauncherUpdateStartup.WriteActiveLauncherPathAsync(
+            update, fixture.Config, output, error, deadline.Token));
+        Assert.Equal("", output.ToString());
+        Assert.Equal("launcher-slot-absent", error.ToString().TrimEnd());
+        Assert.Equal(rejected.Failures, update.ReadState().Failures);
     }
 
     private static async Task AssertDoctorPendingAsync(Fixture fixture, bool expected)

@@ -322,7 +322,7 @@ apply_request() {
     grep -Fx "bundle=/root/ue-dt-server-rhel84; mode=$mode" "$root/prepare"
     bash "$root/prepare"
     ! grep -q 'include /etc/nginx/uedt-signed-proxy.inc' /root/ue-dt-updates.candidate
-    awk '/^Apply \(five lines/{p=1; next} p && n++<5' "$bundle/admin-request.txt" > "$root/apply"
+    awk '/^Apply \(in a root shell/{p=1; next} p && /^$/{exit} p' "$bundle/admin-request.txt" > "$root/apply"
 }
 wait_http() {
     local path=$1 expected=$2

@@ -659,6 +659,35 @@ public sealed class OperationsConsoleTests : IDisposable
     }
 
     [Fact]
+    public async Task CredentialAndRegisteredPcMenusHideInactiveRecordsUntilExpanded()
+    {
+        var credentials = new DistributionTokens(store);
+        var secret = credentials.Issue("pc-active");
+        credentials.Issue("pc-retired");
+        credentials.Revoke("pc-retired");
+        credentials.Issue("pc-expired", DateTimeOffset.UtcNow.AddDays(-1));
+
+        foreach (var menu in new[] { "8", "13" })
+        {
+            var limited = await RunAsync(new StringReader($"{menu}\n0\n0\n"));
+            Assert.Contains("pc-active", limited);
+            Assert.Contains(" | 사용 중", limited);
+            Assert.Contains("폐기 1개 숨김", limited);
+            Assert.DoesNotContain("pc-retired", limited);
+            Assert.DoesNotContain("pc-expired", limited);
+            var expanded = await RunAsync(new StringReader($"{menu}\na\n0\n0\n"));
+            Assert.Contains("pc-retired", expanded);
+            Assert.Contains(" | 폐기됨", expanded);
+            Assert.Contains("pc-expired", expanded);
+            Assert.Contains(" | 만료", expanded);
+            Assert.DoesNotContain(secret, expanded);
+            Assert.DoesNotContain(" | True", expanded);
+            Assert.DoesNotContain(" | False", expanded);
+        }
+        Assert.Equal(3, credentials.List().Count);
+    }
+
+    [Fact]
     public async Task SuccessfulPromotionUsesExplicitConfirmation()
     {
         var release = await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("1.0")).Id);
