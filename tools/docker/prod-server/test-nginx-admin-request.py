@@ -29,7 +29,7 @@ def main():
         admin(dict(nginxMode="cutover", publicUrl="http://" + HOST),
               dict(active=True, boot=True), (None, dict.fromkeys(members, "stub")), root)
         request = (root / "admin-request.txt").read_text()
-        apply = request.split("Apply (in a root shell):\n")[1].split("\n\n", 1)[0]
+        apply = request.split("\nApply (", 1)[1].split("\n", 1)[1].split("\n\n", 1)[0]
         apply = apply.replace("/etc/nginx", str(root)).replace("/root/ue-dt-updates.candidate", str(root / "candidate"))
         conf = root / "nginx.conf"
         conf.write_text("error_log stderr; pid " + str(root / "nginx.pid") +
