@@ -67,7 +67,8 @@ CHAPTER_TITLES = (
 COMMAND_CHAPTERS = {1, 2, 3, 4, 5, 6, 8}
 REQUIRED_BLOCK_COUNTS = {1: (0, 1), 2: (1, 1, 0, 1), 3: (1,), 4: (1, 1, 1, 2),
                          5: (0,), 6: (1, 0, 1, 0), 8: (1, 1, 1, 1, 1)}
-NEW_LINUX_BLOCK_COUNTS = (1, 1, 0, 1, 1, 0, 1, 1, 2)
+NEW_LINUX_BLOCK_COUNTS = (1, 1, 0, 1, 0, 1, 1, 2)
+LINUX_INSTALL_STEP = "4/8 런처 설치와 공개 요청 만들기"
 MODERN_BLOCK_COUNTS = {**REQUIRED_BLOCK_COUNTS, 2: (1, 1, 0, 1, 0), 8: (0, 0, 0, 1, 0, 1, 1)}
 GENERAL_EXE_TOKEN = "@GENERAL_EXE_SHA256@"
 FIRST_START_STEP = "[선택] 1.2.3에서 1.2.4 첫 시작에 실패한 경우"
@@ -476,16 +477,18 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
                 lines = source.splitlines()
                 is_linux_repair = chapter[1] == "3" and label == LINUX_REPAIR_STEP
                 limit = LINUX_REPAIR_MAX_LINES if is_linux_repair else MAX_BLOCK_LINES
-                is_install_setup = labeled and chapter[1] == "4" and label == "4/9 설치 명령 준비"
-                if is_install_setup:
-                    limit = 20
+                is_linux_install = labeled and chapter[1] == "4" and label == LINUX_INSTALL_STEP
+                if is_linux_install:
+                    limit = 5
+                elif labeled and not is_linux_repair:
+                    limit = 8
                 require(0 < len(lines) <= limit, f"{label} · 블록 {limit}줄")
                 for line in lines:
                     exempt = any(re.search(r"(?<![0-9a-f])" + sha + r"(?![0-9a-f])", line)
                                  for sha in approved_hashes)
-                    if len(line) > 100 and not (exempt and not (is_linux_repair or is_first_start)):
+                    if len(line) > 100 and not (exempt and not (is_linux_repair or is_first_start or is_linux_install)):
                         fields = {name for name, value in (company_values or {}).items() if value and value in line}
-                        if is_install_setup and company_values and "root=" in line:
+                        if is_linux_install and company_values and "r=" in line:
                             fields.add("Linux 새 설치 상위 폴더")
                         require(local and fields, f"{label} · 한 줄 100자")
                         long_fields.update(fields)

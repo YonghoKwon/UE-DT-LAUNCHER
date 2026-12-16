@@ -138,8 +138,7 @@ Rocky/RHEL 8.4 x86-64(glibc 2.28), Python 3, GNU tar와 점검 도구(`awk`, `ba
 
 ```bash
 # [패키징 서버] demo-server-user
-b="$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84"
-d="$HOME/bin/uedt-server"
+b="$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84"; d="$HOME/bin/uedt-server"
 mkdir -p -m 700 "$HOME/bin" &&
 [[ ! -L $HOME/bin && -O $HOME/bin ]] &&
 [[ ! -L $d && ( ! -e $d || -f $d && -O $d ) ]] &&
@@ -252,7 +251,7 @@ x86-64, glibc 2.28 이상, Python 3과 `readelf`가 필요합니다. 두 서버�
 새 서버의 첫 PC라면 [8장 첫 PC용 배포 준비](#first-server-apps)의 1~3번을 마쳤는지 확인합니다.
 기존 서버에서 새 앱을 처음 실행할 PC라면 [8장](#8-3d-앱-패키지-올리기와-등록) 6/7에서 해당 앱의 권장판을 지정한 뒤 진행합니다.
 
-### 1/9 반입 폴더 준비
+### 1/8 반입 폴더 준비
 
 [장비 · 계정] Linux 스트리밍 서버 Bash · `demo-new-linux-user`
 
@@ -265,7 +264,7 @@ mkdir -p -m 0700 -- "$HOME/uedt-upload"
 
 정상 화면 · 오류 없이 종료되고 Linux 스트리밍 서버의 `~/uedt-upload`가 준비됩니다.
 
-### 2/9 등록 프로필 발급
+### 2/8 등록 프로필 발급
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
@@ -278,7 +277,7 @@ mkdir -p -m 0700 -- "$HOME/uedt-upload"
 
 정상 화면 · `등록 프로필 저장 · .../company-enrollment.json` 뒤에 `✅ enroll 완료`
 
-### 3/9 파일 두 개 받기
+### 3/8 파일 두 개 받기
 
 [장비 · 계정] Linux 스트리밍 서버에 FTP 반입 · `demo-new-linux-user`
 
@@ -300,33 +299,20 @@ mkdir -m 0700 -- "$r" && chown -- demo-new-linux-user "$r" && ls -ld -- "$r"
 
 정상 화면 · 만든 폴더가 등록 계정 `demo-new-linux-user` 소유입니다. 기존 폴더에 권한 오류가 있으면 관리자에게 해당 경로를 전달합니다.
 
-### 4/9 설치 명령 준비
+### 4/8 런처 설치와 공개 요청 만들기
 
 [장비 · 계정] Linux 스트리밍 서버 Bash · `demo-new-linux-user`
 
-`su - demo-new-linux-user`로 들어갑니다. 아래 블록을 한 번 붙여넣고 **같은 Bash 세션**에서 다음 단계를 진행합니다.
+`su - demo-new-linux-user`로 들어갑니다. 새 이름 `sample-client-01`과 설치 상위 폴더를 확인한 뒤 블록을 한 번 붙여넣습니다. 중단됐다면 같은 블록을 다시 붙여넣습니다. 설정은 **`~/uedt-launchers/<새-PC-이름>/launcher.config.json`**에 저장되고 폴더에는 PC 이름이 소문자로 들어갑니다.
 
 ```bash
 # [Linux 스트리밍 서버] demo-new-linux-user
 {{LINUX_NEW_INSTALL_COMMAND}}
 ```
 
-정상 화면 · 프롬프트로 돌아옵니다. SSH를 다시 연결했다면 이 블록을 다시 붙여넣습니다.
+정상 화면 · `공개 등록 요청 · <절대 경로>.enroll.json`과 `설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요.`가 표시됩니다. SHA-256이 다르면 같은 승인 묶음에서 ZIP을 다시 받습니다. 읽기 권한 오류가 나오면 등록 계정 소유의 ZIP을 다시 반입하거나 관리자에게 화면의 경로와 소유자를 확인해 달라고 요청합니다. 설치 폴더 권한 오류는 화면에 표시된 관리자 명령을 확인합니다.
 
-### 5/9 런처 설치와 공개 요청 만들기
-
-[장비 · 계정] Linux 스트리밍 서버 Bash · `demo-new-linux-user`
-
-`sample-client-01`을 새 PC에 배정한 이름으로 확인합니다. 등록 후 설정은 **`~/uedt-launchers/<새-PC-이름>/launcher.config.json`**에 저장됩니다. 폴더에는 이름이 소문자로 들어갑니다.
-
-```bash
-# [Linux 스트리밍 서버] demo-new-linux-user
-uedt-linux-install 'sample-client-01'
-```
-
-정상 화면 · `공개 등록 요청 · <절대 경로>.enroll.json`과 `설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요.`가 표시됩니다. 상위 폴더 권한에서 막히면 출력된 경로와 관리자 명령을 위 폴더 준비 절에서 확인합니다.
-
-### 6/9 공개 요청 파일 전달
+### 5/8 공개 요청 파일 전달
 
 [장비 · 계정] 패키징 서버에 FTP 반입 · `demo-server-user`
 
@@ -334,7 +320,7 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 
 정상 화면 · 패키징 서버의 `~/uedt-enroll/`에 요청 파일 한 개가 보입니다.
 
-### 7/9 패키징 서버에서 승인
+### 6/8 패키징 서버에서 승인
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
@@ -347,7 +333,7 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 
 정상 화면 · `신규 PC 등록 완료` 뒤에 `✅ enroll 완료`. 승인 결과는 패키징 서버에 저장되고 다음 단계에서 온라인으로 확인합니다.
 
-### 8/9 Linux 등록 마치기
+### 7/8 Linux 등록 마치기
 
 [장비 · 계정] Linux 스트리밍 서버 Bash · `demo-new-linux-user`
 
@@ -364,7 +350,8 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 
 [장비 · 계정] Linux 스트리밍 서버 Bash · `demo-new-linux-user`
 
-다운로드 **전에** 실행합니다. `/data/demo-app`은 등록 계정 소유의 빈 로컬 폴더를 준비한 뒤 실제 승인 경로로 바꿉니다. 단순 폴더에 적용할 때는 설치 도구가 상위 폴더에 준비 폴더를 만들 수 있어야 합니다. 기존 공유 상위 폴더의 권한을 바꾸기 전에 계정 전용 상위 폴더를 마련합니다. `simple`은 지정한 폴더에, `versioned`는 버전별 하위 폴더에 설치합니다.
+1. 다운로드 전에 등록 계정이 쓸 수 있는 **앱 전용 상위 폴더**와 그 아래 빈 로컬 설치 폴더를 준비합니다. 기존 공유 폴더의 권한은 변경하지 마세요.
+2. `/data/demo-app`을 준비한 설치 경로로 바꾸고 실행합니다. `simple`은 지정 폴더에, `versioned`는 버전별 하위 폴더에 설치합니다.
 
 ```bash
 # [Linux 스트리밍 서버] demo-new-linux-user
@@ -373,7 +360,7 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 
 정상 화면 · `설치 구조와 위치를 저장했습니다. /data/demo-app`
 
-### 9/9 내려받고 설치 위치 확인
+### 8/8 내려받고 설치 위치 확인
 
 [장비 · 계정] Linux 스트리밍 서버 Bash · `demo-new-linux-user`
 
@@ -414,7 +401,7 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 
 [장비 · 계정] Linux PC Bash · `demo-new-linux-user`
 
-새 PC 이름과 서버가 보낸 서명 거절 문구 전체를 확인한 뒤 `uedt-linux enroll-retry --name <새-PC-이름> --rejection '<서버-거절-문구>'`를 실행합니다. 초기화 화면에 `y`를 입력하라는 문구가 보여도 짧은 명령이 자동으로 응답합니다. 터미널에 따로 입력할 필요 없이 서버가 서명한 거절 문구 전체를 Linux 담당자에게 전달합니다. 새 공개 요청이 만들어지면 6/9부터 진행합니다.
+새 PC 이름과 서버가 보낸 서명 거절 문구 전체를 확인한 뒤 `uedt-linux enroll-retry --name <새-PC-이름> --rejection '<서버-거절-문구>'`를 실행합니다. 초기화 화면에 `y`를 입력하라는 문구가 보여도 짧은 명령이 자동으로 응답합니다. 터미널에 따로 입력할 필요 없이 서버가 서명한 거절 문구 전체를 Linux 담당자에게 전달합니다. 새 공개 요청이 만들어지면 5/8부터 진행합니다.
 
 정상 화면 · `운영자에게 새 .enroll.json을 전달하고 승인 후 'uedt-linux enroll-finish'를 실행하세요.`
 
@@ -435,7 +422,7 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 |---|---|
 | `uedt-server enroll` | 프로필 발급과 PC 요청 승인 |
 | `uedt-linux enroll-finish` | 등록 완료 |
-| `uedt-linux-install` | 런처 설치와 요청 생성 |
+| 설치와 공개 요청 | [4장 설치 블록](#48-런처-설치와-공개-요청-만들기) |
 | `uedt-linux location` | 앱 설치 위치 변경·확인 |
 | `uedt-linux run` | 내려받기 또는 실행 |
 
@@ -510,7 +497,7 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 4. 대상 칸에 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 입력해 풉니다. 그곳에 이미 런처가 있으면 새 빈 폴더를 고릅니다.
 5. 압축을 푼 폴더에 프로필을 넣고 `UeDtLauncher.exe`를 엽니다.
 
-프로필이 없으면 운영자가 [4장의 프로필 저장 단계](#29-등록-프로필-발급)를 사용합니다. 기존 런처가 남아 있으면 `%LOCALAPPDATA%\UE-DT-Launcher\Windows-{{VERSION}}`처럼 새 빈 폴더에 풀고 기존 런처와 앱 파일을 보존합니다.
+프로필이 없으면 운영자가 [4장의 프로필 저장 단계](#28-등록-프로필-발급)를 사용합니다. 기존 런처가 남아 있으면 `%LOCALAPPDATA%\UE-DT-Launcher\Windows-{{VERSION}}`처럼 새 빈 폴더에 풀고 기존 런처와 앱 파일을 보존합니다.
 승인된 D:·E:의 로컬 NTFS 사용자 폴더도 쓸 수 있습니다. 예를 들어 `C:\Demo Launcher`에 다른 계정의 쓰기 권한이 있으면 업데이트 파일의 바꿔치기를 막기 위해 거부됩니다. 현재 사용자 전용 LocalAppData 폴더를 사용하거나 운영자에게 전용 폴더를 확인합니다. 경로 오류가 나오면 표시된 경로와 지원 ID를 전달합니다.
 
 런처 폴더에는 EXE와 업데이트 슬롯이 있고, 3D 앱은 프로젝트별 위치에 설치됩니다. **짧은 설치 폴더 선택**이 나오면 경로와 **남은 공간**·**필요한 공간**을 확인해 **이 폴더로 설치**를 누르거나 **다른 폴더 고르기**로 짧고 쓸 수 있는 빈 로컬 폴더를 지정합니다. 기존 3D 앱 설치는 현재 위치에 남습니다.
@@ -566,14 +553,12 @@ Linux 스트리밍 서버의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면�
 # [Windows PC] 관리자 또는 DEMO\DemoUser
 if ($true) {
   $uedtPrep = $null; $hasher = [Security.Cryptography.SHA256]::Create()
-  try {
-    $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'prepare-launcher-folder.ps1'))
+  try { $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'prepare-launcher-folder.ps1'))
     $actual = [BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace('-', '')
   } finally { $hasher.Dispose() }
   if ($actual -ine '{{WINDOWS_PREPARE_SHA}}') { throw '승인 준비 스크립트 SHA-256이 다릅니다.' }
   $uedtPrep = [scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF))
-  'OK'
-}
+  'OK' }
 ```
 
 정상 화면 · `OK`. SHA-256이 다르다는 오류가 나오면 승인 도구를 다시 받습니다.
@@ -597,14 +582,12 @@ if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 
 # [Windows PC] DEMO\DemoUser
 $folder = 'D:\Demo Launcher'
 $account = 'DEMO\DemoUser'
-$zip = Join-Path $PWD 'launcher-win-x64.zip'
-$enrollmentFile = Join-Path $PWD 'company-enrollment.json'
 $sha = '{{WINDOWS_SHA}}'
 $build = '{{VERSION}}+{{COMMIT}}'
 if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 대조하고 OK를 확인하세요.' } else {
   & $uedtPrep -LauncherFolder $folder -RunAsAccount $account -Start `
-    -InstallZip $zip -InstallZipSha256 $sha -ApprovedBuild $build -EnrollmentProfile $enrollmentFile
-}
+    -InstallZip "$PWD\launcher-win-x64.zip" -InstallZipSha256 $sha -ApprovedBuild $build `
+    -EnrollmentProfile "$PWD\company-enrollment.json" }
 ```
 
 정상 화면 · `OK stage=windows-start exe=...`
@@ -920,11 +903,11 @@ uedt-server app grants --track demo-city:prod:stable
 | `update` | 런처를 업데이트한 뒤 접속을 확인합니다. 런처를 변경합니다. | [3장](#3-linux-런처-업데이트) | `OK active=... doctor=ok` (활성 슬롯 확인 시 ` log=...` 추가) |
 | `status` | 등록과 런처 버전, 연결 상태를 조회합니다. | `uedt-linux status` | `저장한 파일 <경로>` |
 | `disk status` | 설치된 앱의 위치·버전·용량을 조회합니다. | `uedt-linux disk status` | `합계 <용량>` |
-| `location` | 설치 위치 조회·변경 | [4장 위치 변경](#선택-3d-앱을-다른-위치에-설치) | [4장 위치 확인](#99-내려받고-설치-위치-확인) |
+| `location` | 설치 위치 조회·변경 | [4장 위치 변경](#선택-3d-앱을-다른-위치에-설치) | [4장 위치 확인](#88-내려받고-설치-위치-확인) |
 | `setup` | 등록이 여러 개일 때 사용할 런처와 설정을 저장합니다. | `uedt-linux setup`을 실행해 번호 선택 | `저장 완료 · ...` |
 | `enroll-finish` | 서버 승인 뒤 등록을 마칩니다. PC에 설정을 저장합니다. | [4장](#4-linux-런처-처음-설치) | `등록 완료 · 온라인 점검 통과 · ...` |
 | `enroll-retry` | 서명 거절 결과가 있을 때 새 이름으로 요청을 만듭니다. | [4장의 거절 뒤 재시도](#선택-거절된-요청-다시-보내기) | `운영자에게 새 .enroll.json을 전달하고 승인 후 'uedt-linux enroll-finish'를 실행하세요.` |
-| `run` | 3D 앱 다운로드·실행 | [4장 내려받기](#99-내려받고-설치-위치-확인) | [4장 실행](#선택-3d-앱-실행) |
+| `run` | 3D 앱 다운로드·실행 | [4장 내려받기](#88-내려받고-설치-위치-확인) | [4장 실행](#선택-3d-앱-실행) |
 | `adopt` | 승인된 수동 설치를 런처 관리로 넘겨받습니다. 설치 기록이 바뀝니다. | [4장의 수동 배포 넘겨받기](#선택-수동-배포한-linux-앱-넘겨받기) | 계획은 `빈 폴더` 또는 `새 폴더`를 구분합니다. 마지막 줄은 `OK path=...`, `작업 경로 ...` 또는 화면에 표시만 하는 `mv -T --no-clobber -- ...`. 설치는 `OK path=... version=... · 보존한 작업 폴더 ...`. |
 | `log clean` | 오래된 런처 로그를 정리합니다. 표시된 로그를 삭제하려면 `y`를 입력합니다. | `uedt-linux log clean` | `OK removed=... freed=... kept=... skipped=... log=...` (기록이 없으면 `log=-`) |
 | `help` | 사용할 명령을 조회합니다. | `uedt-linux help` | `명령별 설명: uedt-linux help <명령>` |

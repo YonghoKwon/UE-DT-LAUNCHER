@@ -47,7 +47,7 @@ $rules = [ordered]@{
     '공용 PC 계정' = "$segment\\$segment"
     '공용 PC 폴더' = "[A-Za-z]:\\$segment(?:\\$segment)*"
 }
-$newLinux = $doc.Contains('uedt-linux-install() (')
+$newLinux = $doc.Contains('rollout-linux-install.py --new')
 if ($newLinux) {
     $rules.Add('Linux 새 PC 계정', $rules['Linux 계정'])
     $rules.Add('Linux 새 설치 상위 폴더', $rules['Linux 런처 폴더'])

@@ -52,16 +52,15 @@ def verify_new_linux_install_hash():
             zipped.writestr("rollout-linux-install.py", "open({!r}, 'w').close()".format(str(marker)))
         env = dict(os.environ, HOME=str(home))
         bad = blocks.linux_new_install_step(shlex.quote(str(home / "installs")), "0" * 64)
-        name = "uedt-linux-install demo-pc"
-        for call in (name, "if " + name + "; then exit 0; else exit $?; fi",
-                     name + " || exit $?", name + " && exit 0"):
-            result = subprocess.run(["bash", "-c", "set -e\n" + bad + "\n" + call], env=env,
+        for call in (bad, "if " + bad + "; then exit 0; else exit $?; fi",
+                     bad + " || exit $?", bad + " && exit 0"):
+            result = subprocess.run(["bash", "-c", "set -e\n" + call], env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
             assert result.returncode == 1 and b"checksum" in result.stderr, (call, result)
             assert not marker.exists() and not list(home.glob(".uedt-install.*")), call
         approved = hashlib.sha256(archive.read_bytes()).hexdigest()
         good = blocks.linux_new_install_step(shlex.quote(str(home / "installs")), approved)
-        subprocess.run(["bash", "-c", good + "\n" + name], env=env, check=True, timeout=30)
+        subprocess.run(["bash", "-c", good], env=env, check=True, timeout=30)
         assert marker.is_file() and not list(home.glob(".uedt-install.*"))
     print("PASS Linux install ZIP hash guards standalone, if, || and && calls")
 
@@ -2181,8 +2180,10 @@ def guide_125_device_tests(base):
         pc_name = "sample-client-01" if document == public else "demo-fresh"
         root = "~/uedt-launchers" if document == public else "/dt/demo-new"
         assert f"{root}/<새-PC-이름>/launcher.config.json" in chapter
-        assert f"uedt-linux-install '{pc_name}'" in commands
-        assert records["launcher-linux-x64.zip"][1] in next(c for c in commands if c.startswith("uedt-linux-install()"))
+        install = next(c for c in commands if "rollout-linux-install.py --new" in c)
+        assert f"n='{pc_name}'" in install
+        assert records["launcher-linux-x64.zip"][1] in install
+        assert len(install.splitlines()) <= 5 and max(map(len, install.splitlines())) <= 100
         for broken in (
             document.replace("# [패키징 서버] ", "# ", 1),
             re.sub(r"(?m)^\*\*🟦 패키징 서버\*\* · [^\n]+(?=\n\n\x60{3}bash)", "**장비**", document, count=1),
