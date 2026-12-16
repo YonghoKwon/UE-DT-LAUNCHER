@@ -1,0 +1,53 @@
+name: company-local
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/company-local.yml'
+      - 'Build-Company.cmd'
+      - 'Check-Company-Build.cmd'
+      - 'Directory.Build.props'
+      - 'global.json'
+      - 'packaging/**'
+      - 'scripts/**'
+      - 'src/**'
+      - 'tools/build-company-local.py'
+      - 'tools/company_local_*.py'
+      - 'tools/CompanyReleaseMetadata/**'
+      - 'tools/*rollout*.py'
+      - 'tools/build-dt-setup-bundle.py'
+      - 'tools/package-*.py'
+      - 'tools/release-paths.py'
+      - 'tools/test-company-local-windows.py'
+      - 'tools/vendor/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: company-local-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  company-local:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+      - name: Build and verify the company output without WSL
+        run: python tools/test-company-local-windows.py
+      - name: Keep the synthetic Rocky rehearsal input
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: company-local-rocky-input
+          path: ${{ runner.temp }}/company-local-proof/
+          retention-days: 1
+          if-no-files-found: error

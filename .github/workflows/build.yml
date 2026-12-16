@@ -67,6 +67,7 @@ jobs:
           python tools/check-headless-artifacts.py
           python tools/check-documentation.py
           python tools/test-company-rollout-guide.py
+          python tools/test-company-local-contracts.py
           python tools/test-markdown-anchors.py
 
       - name: Linux short command contracts
@@ -78,8 +79,13 @@ jobs:
       - name: Linux headless rendering prerequisites
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1 libfreetype6 fonts-dejavu-core
+          apt_sources=()
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            # The font libraries come from Ubuntu. The runner's optional Microsoft feed may lag image updates.
+            apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y libfontconfig1 libfreetype6 fonts-dejavu-core
 
       - name: Build
         run: dotnet build UeDtLauncher.sln -c Release --no-restore

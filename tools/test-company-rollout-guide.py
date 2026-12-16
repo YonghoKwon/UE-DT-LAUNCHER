@@ -1990,6 +1990,19 @@ def guide_124_tests(base):
     guide.server_tool_hashes(root / guide.SERVER, short=True, help_details=details)
     details["uedt-linux"] = short.check_cli_help("uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(),
                                                 "cmd_help")
+    local_values = {name: example for name, (_, example, _) in short.VALUES.items()}
+    local = short.render(guide.REPO, version, "", COMMIT, records, local_values, details,
+                         general_exe_sha256=sha, local=True)
+    guide.check_guide(local, records, details, local=True)
+    assert "회사 로컬 빌드" in local and "github.com" not in local
+    assert "server-upload/" in local and "key-verify" in local and "Convert-CompanyRollout" not in local
+    assert f"서버 번들 SHA-256 `{records[guide.SERVER][1]}`" in local
+    try:
+        guide.check_guide(local, records, details)
+    except ValueError as error:
+        assert "변환 명령" in str(error)
+    else:
+        raise AssertionError("Company-local guide passed the public guide contract.")
     for invalid in (None, "x" * 64, sha[:63]):
         try:
             short.render(guide.REPO, version, tag, COMMIT, records, help_details=details,

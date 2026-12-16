@@ -2,11 +2,42 @@
 
 > **이 PC에 맞게 바꿀 값**
 >
-> 승인된 원본 SHA와 소스 폴더, 대상 버전, 승인된 SDK·NuGet 원본·CA, WSL 배포판, 새 출력과 전송 확인 폴더, 새 이관 폴더를 확인합니다. Windows 저장소 루트에서 `git rev-parse --show-toplevel`, `git status --short`, `Get-PSDrive -PSProvider FileSystem`, `wsl.exe --list --verbose`로 현재 위치와 개발 환경을 찾습니다.
+> 회사 로컬 빌드는 회사 Git checkout, 대상 버전, 승인된 SDK·NuGet 원본·CA와 새 출력 폴더를 사용합니다. 소스 이관과 공개 릴리스 후보 작업에는 승인된 원본 SHA를 준비합니다. 공개 후보 조립용 WSL 배포판은 `wsl.exe --list --verbose`로 확인합니다.
 
-회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 아래 개발자 PC에서 수행합니다. 승인된 `main` SHA를 사용하고 로그와 산출물 SHA-256을 비공개 승인 기록에 남기세요.
+회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 개발자 PC에서 수행합니다. 빌드에서 확인한 소스 커밋과 산출물 SHA-256을 사내 기록에 남기세요.
 
-## Windows 개발자 PC에서 릴리스 만들기
+## 회사 개발 PC에서 빌드와 가이드 만들기
+
+Windows x64 개발 PC의 깨끗한 회사 Git checkout에서 실행합니다. 기본 경로는 WSL 없이 승인된 온라인 NuGet 원본과 기존 NuGet 캐시를 사용합니다. ELF 검사 도구는 소스에 포함된 SHA-256 고정 wheel을 사용합니다. 최초 이관은 아래 [단일 커밋 절차](#이력-없는-단일-커밋으로-이관)를 따릅니다.
+
+Windows PowerShell 5.1, Python 3.10 이상 x64, Git for Windows 및 `global.json`에 지정된 SDK가 필요합니다. Python은 현재 사용자용, Git은 PortableGit으로 준비할 수 있습니다. SDK는 오프라인 묶음에서도 사용할 수 있습니다. 현재 사용자에 도구를 준비하고 빌드하는 데 관리자 권한이 필요하지 않습니다. 회사가 모든 사용자용 설치나 시스템 인증서 변경을 요구하면 해당 작업은 IT 관리자에게 맡깁니다.
+
+| 할 일 | 저장소 루트에서 실행 | 정상 결과 |
+|---|---|---|
+| 준비물만 확인 | `Check-Company-Build.cmd` | 도구별 상태와 마지막 줄 `빌드 가능`. 빠진 항목에는 준비 방법이 표시됩니다. |
+| 회사 빌드와 가이드 만들기 | `Build-Company.cmd` | 기본 버전과 저장소 밖의 새 출력 폴더를 Enter로 확정합니다. 빌드가 끝나면 서버 코드, SHA-256, 업로드 폴더와 가이드 경로가 나옵니다. |
+
+두 파일은 탐색기에서 더블클릭할 수 있습니다. 각 실행에서만 PowerShell 실행 정책을 적용합니다. 빌드용 버전 기본값은 [회사 로컬 버전](../../packaging/company-local-version.txt)에서 읽습니다. 준비물 검사는 복원까지 확인하고 컴파일과 배포 파일 생성을 건너뜁니다. 로그인한 사용자의 `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout\site-values.json`을 읽고 비어 있는 회사 값만 묻습니다. 비밀번호, 키 암호, 토큰은 입력하지 않습니다.
+
+같은 출력 폴더에 회사용 가이드, `SHA256SUMS.txt`, `server-upload`의 업로드 파일 6개, `install`의 신규 설치용 파일과 SBOM이 생성됩니다. 사내 파일만 전송하고 해당 가이드의 서버 확인 코드로 반영합니다. 공개 Release 파일을 섞으면 해시가 다른 파일에서 서버 검사가 중단됩니다. 다음 번에 같은 버전을 빌드할 때도 새 폴더를 사용하세요.
+
+### 인터넷이 없는 회사 PC 준비
+
+인터넷이 되는 Windows PC에서 같은 소스와 승인 NuGet 원본으로 아래 명령을 한 번 실행합니다. 출력 폴더는 저장소 밖의 새 경로로 바꿉니다.
+
+```powershell
+.\Build-Company.cmd -PrepareOfflineBundle 'D:\DT\offline'
+```
+
+묶음의 `SHA256SUMS.txt` 해시를 승인된 경로에 기록합니다. 반입한 묶음에서 같은 파일을 `Get-FileHash`로 대조한 뒤 폴더 전체를 회사 PC의 `%LOCALAPPDATA%\UE-DT-Launcher\CompanyBuild\offline`에 둡니다. Python이나 Git이 없으면 묶음의 Python x64 설치 파일로 현재 사용자용 설치를 하거나 PortableGit을 사용자 폴더에 풀어 PATH에 넣습니다. SDK ZIP과 고정 SHA-256의 pyelftools wheel은 묶음에서 바로 사용합니다. [pyelftools 라이선스 고지](../../tools/licenses/PYELFTOOLS-NOTICE.txt)
+
+```powershell
+.\Check-Company-Build.cmd -OfflineBundle 'D:\DT\offline'
+```
+
+온라인 복원이 가능하면 `NuGet · 있음 · 온라인`, 연결할 수 없어 반입 폴더를 사용하면 `NuGet · 있음 · 오프라인`이 표시됩니다. 인터넷을 쓰지 않는 시험에는 `-OfflineOnly`를 붙입니다. 회사가 외부 NuGet 구성 파일을 제공하면 `-NuGetConfig`에 해당 경로를 지정하세요. 인증·인증서·서명 오류가 표시되면 승인 원본의 권한과 신뢰 CA를 확인합니다. 오프라인 묶음의 해시가 다르면 승인된 폴더를 다시 반입합니다.
+
+## Windows 개발자 PC에서 공개 릴리스 후보 만들기
 
 빌드 담당자는 승인된 커밋의 깨끗한 Windows x64 checkout, Windows Python 3와 `global.json`에 명시된 SDK를 사용합니다. 승인된 NuGet 원본에서 의존성과 win-x64·linux-x64 런타임 팩과 `Microsoft.Sbom.DotNetTool` 4.1.5를 복원할 수 있어야 합니다. WSL에서 Linux 게시본을 실행할 수 있어야 합니다. WSL Ubuntu x64에는 Python 3, Bash, GNU tar, sha256sum과 binutils의 readelf가 필요합니다.
 
@@ -306,6 +337,36 @@ tar -tf "$archive" &&
 회사 정책상 워크플로 파일의 반입이 금지되면 계약 시험·문서의 대체 경로가 검증될 때까지 이관을 보류합니다. Linux 실행 시험은 지정된 Linux x64 환경에서 수행하고 필요 시 승인된 서명 호스트에서 서명·시각·SBOM 증거를 남깁니다. 새 저장소의 NuGet 원본, 오프라인 복원, 신뢰 CA와 실제 설정은 담당자 승인 값으로 준비합니다.
 
 ### 새 로컬 저장소에서 커밋
+
+Windows만 있는 이관 PC에서는 승인된 TAR와 위에서 확인한 파일 목록을 준비합니다. 다음 블록은 Windows PowerShell에서 실행합니다. TAR 헤더에서 Linux 실행 비트를 읽어 Git 인덱스에 옮기므로 Windows 파일시스템의 권한에 의존하지 않습니다.
+
+```powershell
+$archive = 'D:\DT\approved-company-source.tar'
+$target = 'D:\DT\company-source'
+if (Test-Path -LiteralPath $target) { throw '새 이관 폴더를 지정하세요.' }
+$exclude = 'tools/docker/prod-server/bench'
+$executables = python -c 'import json,sys,tarfile; t=tarfile.open(sys.argv[1]); print(json.dumps([m.name for m in t if m.isfile() and m.mode & 0o111 and not m.name.startswith(sys.argv[2]+chr(47))]))' $archive $exclude
+if ($LASTEXITCODE -ne 0) { throw '승인 TAR의 실행 파일 목록을 확인하세요.' }
+$executables = $executables | ConvertFrom-Json
+New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null
+tar.exe --exclude=$exclude -xf $archive -C $target
+if ($LASTEXITCODE -ne 0) { throw 'TAR 압축 해제를 확인하세요.' }
+git -C $target init -b main
+if ($LASTEXITCODE -ne 0) { throw '새 Git 저장소 초기화를 확인하세요.' }
+git -C $target config core.autocrlf false
+git -C $target config core.filemode false
+git -C $target add -- .
+if ($LASTEXITCODE -ne 0) { throw '이관 파일의 Git 인덱스를 확인하세요.' }
+foreach ($file in $executables) {
+    git -C $target update-index --chmod=+x -- $file
+    if ($LASTEXITCODE -ne 0) { throw "Git 실행 비트를 확인하세요 · $file" }
+}
+git -C $target ls-files --stage
+```
+
+승인 목록, 파일 SHA-256과 실행 파일의 인덱스 모드 `100755`를 대조합니다. 승인된 뒤 `git -C $target commit -m "Import approved UE-DT Launcher source snapshot"`과 `git -C $target rev-list --count HEAD`를 실행합니다. 정상 결과는 커밋 수 `1`과 깨끗한 작업 트리입니다. 목록이 다르거나 모드가 누락되면 인수 전에 승인 TAR과 인덱스를 다시 확인합니다.
+
+### Linux에서 새 로컬 저장소 커밋
 
 감사 담당자가 반입 목록을 승인한 뒤 새 폴더에서 다음을 실행합니다. `git ls-files`가 승인 목록과 일치하는지 확인한 후 커밋합니다.
 

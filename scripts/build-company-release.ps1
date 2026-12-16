@@ -76,6 +76,7 @@ try {
             '--self-contained', 'true', "-p:PublishSingleFile=$($target.Single)", "-p:LauncherEdition=$($target.Edition)",
             "-p:LauncherVersion=$Version", '-p:LauncherOfficialBuild=false',
             "-p:LauncherCompanyPortableBuild=$($target.Single)", "-p:SourceRevisionId=$commit",
+            '-p:LauncherReleasePrivacy=true',
             '-o', (Join-Path $publish $target.Name)) | Out-Host
     }
     Import-Module (Join-Path $PSScriptRoot 'WindowsPackaging.psm1') -Force
@@ -147,6 +148,8 @@ try {
         throw 'Source checkout changed during packaging.'
     }
     Invoke-ReleaseTool python ($render + '--verify-only') | Out-Host
+    Invoke-ReleaseTool python @((Join-Path $repo 'tools/release-paths.py'), $assets,
+        '--forbid', $repo, '--forbid', $staging, '--forbid', $env:USERPROFILE) | Out-Host
     if ($privateStaging) { [IO.Directory]::Move($privateStaging, $privateOutput) }
     [IO.Directory]::Move($assets, $output)
     Write-Host "Unsigned company release: $output"

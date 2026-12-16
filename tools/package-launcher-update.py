@@ -12,6 +12,18 @@ from ci_text import configure_console
 configure_console()
 
 
+def write_package(output, general, developer, version, commit, platform):
+    output.mkdir()
+    archive = output / f"ue-dt-launcher-{version}-{platform}.zip"
+    build = version + "+" + commit
+    descriptor = dict(version=version, commit=commit, general=build, developer=build)
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as package:
+        package.write(general, general.name)
+        package.write(developer, developer.name)
+        package.writestr("launcher-build.json", json.dumps(descriptor))
+    return archive
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--general", required=True, type=Path)
@@ -40,13 +52,7 @@ def main():
         raise ValueError("Use matching native General and Developer publishes with a numeric version and full source revision.")
 
     output = args.output.resolve()
-    output.mkdir()
-    archive = output / f"ue-dt-launcher-{version}-{platform}.zip"
-    descriptor = dict(version=version, commit=commit, general=primary["version"], developer=secondary["version"])
-    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as package:
-        package.write(general, general.name)
-        package.write(developer, developer.name)
-        package.writestr("launcher-build.json", json.dumps(descriptor))
+    archive = write_package(output, general, developer, version, commit, platform)
     subprocess.run([str(general), "release-metadata", "--zip", str(archive), "--project-id", "ue-dt-launcher",
                     "--display-name", "UE-DT Launcher", "--version", version, "--environment", "prod",
                     "--channel", "stable", "--platform", platform, "--entry-point", general.name,
