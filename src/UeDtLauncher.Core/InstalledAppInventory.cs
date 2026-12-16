@@ -22,7 +22,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
     bool Supported, bool SharedFolders = false)
 {
     internal sealed record ResumeLocation(string AppPath, string StateDirectory, string Project,
-        string? Environment, string? Channel, bool Simple);
+        string? Environment, string? Channel, bool Simple, ReleaseSelection? Release = null);
 
     public const string ManagedMessage = "관리형 설치는 이 화면과 명령에서 조회할 수 없습니다. 관리자에게 문의하세요.";
     public long ConfirmedBytes => Folders.Where(folder => folder.RecordConfirmed).Sum(folder => folder.Bytes ?? 0);
@@ -233,8 +233,9 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
         private void AddVersioned(string path, string root, string project, string? environment, string? channel, string? version,
             string metadata, bool saved)
         {
-            if (environment is not null && channel is not null)
-                resumeLocations?.Add(new(path, metadata, project, environment, channel, Simple: false));
+            if (environment is not null && channel is not null && version is not null)
+                resumeLocations?.Add(new(path, metadata, project, environment, channel, Simple: false,
+                    new(project, environment, channel, Platform, version)));
             var statePath = Path.Combine(metadata, "install-state.json");
             var hasRecord = Exists(statePath, StateRoot) || Exists(Path.Combine(metadata, "installed-manifest.json"), StateRoot);
             if (hasRecord || saved || Exists(path, root))
@@ -522,7 +523,8 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var bytes = new byte[(int)length];
             stream.ReadExactly(bytes);
             if (stream.ReadByte() != -1) throw new InvalidDataException();
-            return JsonSerializer.Deserialize<T>(bytes, JsonFiles.Options) ?? throw new InvalidDataException();
+            return JsonSerializer.Deserialize<T>(OperatingSystem.IsWindows() && typeof(T) == typeof(LauncherConfig)
+                ? JsonFiles.WithoutUtf8Preamble(bytes) : bytes, JsonFiles.Options) ?? throw new InvalidDataException();
         }
 
         internal static FileAttributes? Attributes(string path, string allowedRoot)

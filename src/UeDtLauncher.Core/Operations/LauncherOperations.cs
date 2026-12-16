@@ -134,7 +134,23 @@ public sealed class OperationRegistry(string root)
         return (visible.OrderBy(status => status.Id, StringComparer.Ordinal).ToArray(), incomplete);
     }
 
-    internal void RequireRelocationIdle(ReleaseSelection? selection, RuntimeIdentity? peer = null, bool allowFailed = false)
+    internal (bool Blocked, OperationStatus? Visible) FindRunningAppOperation(RuntimeIdentity peer, params ReleaseSelection[] selections)
+    {
+        var blocked = false;
+        if (!Directory.Exists(root)) return (false, null);
+        foreach (var path in Directory.EnumerateFiles(root, "*.json"))
+        {
+            if (!IsOwned(path + ".active.lock")) continue;
+            var id = Path.GetFileNameWithoutExtension(path);
+            var record = ReadRecord(PathFor(id));
+            if (record.Selection is { } selection && !selections.Contains(selection)) continue;
+            blocked = true;
+            if (CanInspect(record, peer) && Inspect(id, peer) == record) return (true, record);
+        }
+        return (blocked, null);
+    }
+
+    internal void RequireRelocationIdle(ReleaseSelection? selection, RuntimeIdentity? peer = null)
     {
         if (!Directory.Exists(root)) return;
         var paths = Directory.EnumerateFiles(root, "*.json").Take(RecordLimit + 1).ToArray();
@@ -145,14 +161,14 @@ public sealed class OperationRegistry(string root)
             var record = ReadRecord(SafePath.ResolveInsideChecked(root, Path.GetFileName(path)));
             var active = IsOwned(path + ".active.lock");
             var matches = record.Selection == selection || (record.Selection is null && active);
-            if (!matches || !active && (record.Phase is "Completed" or "Discarded" || allowFailed && record.Phase == "Failed")) continue;
+            if (!matches || !active && (record.Phase is "Completed" or "Discarded")) continue;
             OperationStatus? visible = null;
             var id = Path.GetFileNameWithoutExtension(path);
             if (peer is not null)
             {
                 try
                 {
-                    var authorized = Inspect(id, peer);
+                    var authorized = Inspect(id, peer, omitOtherOwners: false, allowStoppedWindowsSession: !active);
                     if (authorized == (active ? record : ObserveInterruption(record))) visible = authorized;
                 }
                 catch (Exception error) when (error is UnauthorizedAccessException or InvalidDataException or FileNotFoundException)
@@ -196,7 +212,10 @@ public sealed class OperationRegistry(string root)
     }
     public OperationStatus Inspect(string id, RuntimeIdentity peer) => Inspect(id, peer, omitOtherOwners: false)!;
 
-    private OperationStatus? Inspect(string id, RuntimeIdentity peer, bool omitOtherOwners)
+    private static bool CanArchiveFromPreviousSession(OperationStatus record, RuntimeIdentity peer) =>
+        OperatingSystem.IsWindows() && record.Owner == peer.Owner;
+
+    private OperationStatus? Inspect(string id, RuntimeIdentity peer, bool omitOtherOwners, bool allowStoppedWindowsSession = false)
     {
         lock (gate)
         {
@@ -216,8 +235,12 @@ public sealed class OperationRegistry(string root)
                 throw new InvalidDataException("Operation record is incomplete.");
             if(record.Command is not ("update" or "repair") || (record.ManifestSha256 is { } digest && (digest.Length!=64 || !digest.All(Uri.IsHexDigit))))
                 throw new InvalidDataException("Operation binding is incomplete.");
-            if (omitOtherOwners && !CanInspect(record, peer)) return null;
-            Authorize(record, peer);
+            if (!CanInspect(record, peer) && !(allowStoppedWindowsSession && CanArchiveFromPreviousSession(record, peer) &&
+                !active.ContainsKey(id) && !IsOwned(path + ".active.lock")))
+            {
+                if (omitOtherOwners) return null;
+                Authorize(record, peer);
+            }
             if (archived) return record with { Phase = "Discarded" };
             if (!active.ContainsKey(id) && !IsOwned(path + ".active.lock")) record = ObserveInterruption(record);
             return record;
@@ -255,12 +278,13 @@ public sealed class OperationRegistry(string root)
     internal async Task ResolveRelocationRecordAsync(OperationStatus expected, RuntimeIdentity peer, Func<Task>? resume)
     {
         var path = PathFor(expected.Id);
-        if (expected.Phase is not ("Interrupted" or "Cancelled" or "Failed") || Inspect(expected.Id, peer) != expected)
+        if (expected.Phase is not ("Interrupted" or "Cancelled" or "Failed") ||
+            Inspect(expected.Id, peer, omitOtherOwners: false, allowStoppedWindowsSession: resume is null) != expected)
             throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
         using var ownership = new FileStream(SafePath.ResolveInsideChecked(root, expected.Id + ".json.active.lock"),
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var current = ReadRecord(path);
-        Authorize(current, peer);
+        if (resume is not null || !CanArchiveFromPreviousSession(current, peer)) Authorize(current, peer);
         if (ObserveInterruption(current) != expected)
             throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
         if (resume is not null) await resume();

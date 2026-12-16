@@ -12,6 +12,9 @@ public static class JsonFiles
         PropertyNameCaseInsensitive = true
     };
 
+    internal static ReadOnlySpan<byte> WithoutUtf8Preamble(ReadOnlySpan<byte> bytes) =>
+        bytes.StartsWith(System.Text.Encoding.UTF8.Preamble) ? bytes[3..] : bytes;
+
     public static async Task<T> ReadAsync<T>(string path, CancellationToken cancellationToken = default)
     {
         await using var stream = typeof(T) == typeof(LauncherConfig)

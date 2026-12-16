@@ -94,6 +94,8 @@ public sealed partial class MainWindow
                 AppRemovalText($"{app.Environment}/{app.Channel} · {app.Version ?? "버전 확인 불가"}" +
                     (app.Previous ? " · 이전 버전 보관" : "")), AppRemovalText(app.Path),
                 AppRemovalText(target.Block ?? (app.Previous ? "삭제하면 이 버전으로 바로 되돌릴 수 없습니다." : "")));
+            if (target.CommittedSwap is not null)
+                details.Children.Add(AppRemovalText("삭제를 확인하면 완료된 설치 교체 기록을 먼저 정리합니다."));
             if (target.PreservedPath is { } destination)
             {
                 var notice = SettingsPanel(AppRemovalText($"남긴 파일의 보존 위치\n{destination}"),

@@ -145,11 +145,31 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         new[] { config.InstallDir, config.StateRootDir, config.PortableShortInstallRoot, config.RuntimeData?.RootDirectory,
                 includeLogs || projectRemoval ? config.LogDir : null, projectRemoval ? configPath : null }
             .Concat(config.PortableInstallLocations?.Values.Select(location => location.InstallDirectory) ?? [])
-            .Concat(projectRemoval ? config.PortableInstallLayouts?.Keys
-                .Select(key => PortableInstallLocations.VersionedTrackRoot(config, key)) ?? [] : [])
+            .Concat(projectRemoval ? VersionedRegistrationTracks(config) : [])
             .Concat(config.Projects.Select(project => project.InstallPath))
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => LauncherPaths.ResolveConfigRelative(configPath, path!));
+
+    private static IEnumerable<string> VersionedRegistrationTracks(LauncherConfig config)
+    {
+        foreach (var key in config.PortableInstallLayouts?.Keys.AsEnumerable() ?? [])
+        {
+            var root = PortableInstallLocations.VersionedTrackRoot(config, key)!;
+            if (key.Split('/') is ["short", "track", var project, var environment, var channel, var platform] &&
+                Paths.Equals(platform, config.TargetPlatform))
+            {
+                try
+                {
+                    ReleaseSidecar.Segment(project);
+                    KnownValues.ValidateReleaseTuple(platform, environment, channel);
+                    root = SafePath.ResolveInside(root, $"{project}/{environment}/{channel}");
+                }
+                catch (Exception error) when (error is InvalidDataException or ArgumentException)
+                { /* Keep the whole configured root if its track cannot be resolved. */ }
+            }
+            yield return root;
+        }
+    }
 
     internal static bool Overlap(string first, string second) => Paths.Equals(first, second) ||
         SafePath.IsInside(first, second, SafePath.FileSystemComparison) ||
@@ -161,6 +181,7 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         Scan(path, () =>
         {
             using var input = Open(path);
+            SkipConfigurationPreamble(input);
             using var document = JsonDocument.Parse(input);
             if (document.RootElement.ValueKind == JsonValueKind.Object &&
                 document.RootElement.EnumerateObject().Any(p => ConfigurationProperties.Contains(p.Name)))
@@ -195,6 +216,7 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         Scan(path, () =>
         {
             using var input = Open(path);
+            SkipConfigurationPreamble(input);
             using var document = JsonDocument.Parse(input);
             AddConfiguration(path, document.RootElement);
         });
@@ -208,6 +230,20 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         if (stream.Length is > 0 and <= 2 * 1024 * 1024) return stream;
         stream.Dispose();
         throw new IOException("설정 파일의 크기를 확인하세요.");
+    }
+
+    internal static LauncherConfig ReadConfiguration(FileStream input)
+    {
+        SkipConfigurationPreamble(input);
+        return JsonSerializer.Deserialize<LauncherConfig>(input, JsonFiles.Options) ?? throw new InvalidDataException();
+    }
+
+    private static void SkipConfigurationPreamble(FileStream input)
+    {
+        if (!OperatingSystem.IsWindows() || input.Length < 3) return;
+        Span<byte> prefix = stackalloc byte[3];
+        input.ReadExactly(prefix);
+        if (!JsonFiles.WithoutUtf8Preamble(prefix).IsEmpty) input.Position = 0;
     }
 
     private void AddConfiguration(string path, JsonElement document)

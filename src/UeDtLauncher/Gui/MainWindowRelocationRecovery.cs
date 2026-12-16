@@ -50,7 +50,8 @@ public sealed partial class MainWindow
         if (operation.Selection is { } selection) details.Children.Add(KeyValue("작업 버전", selection.Version));
         if (blocked.Reason == RelocationBlock.Running) return;
 
-        if (LauncherUiOperations.CanResume(operation, operation.Selection))
+        var peer = RuntimeIdentities.Current();
+        if ((peer.Administrator || operation.Session == peer.Session) && LauncherUiOperations.CanResume(operation, operation.Selection))
             details.Children.Add(EnterpriseButton("이어서 진행", "install-location-operation-resume",
                 async (_, _) => await ResolveAsync(resume: true), tracked: false));
         details.Children.Add(EnterpriseButton("기록 정리", "install-location-operation-discard",
