@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime
 import json
+from importlib import import_module
 import os
 from pathlib import Path
 import shutil
@@ -16,7 +17,7 @@ from ci_text import configure_console
 from company_local_prerequisites import (
     READER_PROJECT, SBOM_VERSION, TARGETS, VERSION, WHEEL, WHEEL_PATH,
     RestoreError, check_wheel, digest, dotnet_environment, find_dotnet,
-    prepare_offline, restore, restore_target, snapshot_source, verify_offline,
+    prepare_offline, restore, restore_step, restore_target, run_build_step, snapshot_source, verify_offline,
 )
 import company_local_payload as payload
 from company_local_payload import guide
@@ -33,6 +34,9 @@ def outside_repo(path):
     resolved = path.expanduser().resolve()
     if resolved.is_relative_to(REPO) or REPO.is_relative_to(resolved):
         raise ValueError("저장소 밖의 별도 폴더를 지정하세요.")
+    for parent in (resolved, *resolved.parents):
+        if os.path.lexists(parent / ".git"):
+            raise ValueError("Git 작업 트리 밖의 폴더를 지정하세요.")
     return resolved
 
 
@@ -67,9 +71,26 @@ def read_company_values(values_file):
             raise ValueError("저장된 회사 값의 항목을 확인하세요.")
     missing = [name for name in guide.short_rollout_guide.VALUES if values.get(name) in (None, "")]
     for name in missing:
-        example = guide.short_rollout_guide.VALUES[name][1]
-        values[name] = input(f"{name} (예: {example}) ").strip()
+        values[name] = read_company_value(name)
     return guide.short_rollout_guide.validate_values(values), bool(missing)
+
+
+def read_company_value(name):
+    example = guide.short_rollout_guide.VALUES[name][1]
+    return input(f"{name} (예: {example}) ").strip()
+
+
+def validate_company_inputs(source, version, commit, values, changed):
+    while True:
+        try:
+            payload.check_guide_inputs(source, version, commit, values)
+            return changed
+        except guide.short_rollout_guide.CompanyCommandLength as error:
+            print(str(error))
+            for name in error.fields:
+                values[name] = read_company_value(name)
+            guide.short_rollout_guide.validate_values(values)
+            changed = True
 
 
 def save_company_values(file, values):
@@ -173,8 +194,8 @@ def make_windows_archives(source, publish, assets):
     )
     env = {**os.environ, "UEDT_LOCAL_WINDOWS_MODULE": str(source / "scripts/WindowsPackaging.psm1"),
            "UEDT_LOCAL_PUBLISH": str(publish), "UEDT_LOCAL_ASSETS": str(assets)}
-    subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
-                   cwd=source, env=env, check=True)
+    run_build_step([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+                   source, env, "Windows 설치 ZIP 조립")
 
 
 def build_payloads(work, tools, version, sdk_version):
@@ -184,30 +205,30 @@ def build_payloads(work, tools, version, sdk_version):
     assets.mkdir()
     for target in TARGETS:
         restore_target(dotnet, target, source, env, config, offline)
-        subprocess.run([dotnet, "publish", target.project_path(), "--no-restore", "--disable-build-servers",
+        run_build_step([dotnet, "publish", target.project_path(), "--no-restore", "--disable-build-servers",
                         "--runtime", target.rid,
                         *target.properties(), f"-p:LauncherVersion={version}", "-p:LauncherOfficialBuild=false",
                         f"-p:LauncherCompanyPortableBuild={str(target.single_file).lower()}",
-                        f"-p:SourceRevisionId={commit}", "-o", publish / target.name],
-                       cwd=source, env=env, check=True)
+                        f"-p:SourceRevisionId={commit}", "-p:LauncherReleasePrivacy=true", "-o", publish / target.name],
+                       source, env, f"{target.name} 게시")
     reader_output = work / "metadata-reader"
     reader = reader_output / "CompanyReleaseMetadata.dll"
-    subprocess.run([dotnet, "restore", READER_PROJECT, "--disable-build-servers",
-                    *([] if config is None else ["--configfile", config]),
-                    *(["-p:NuGetAudit=false"] if offline else [])], cwd=source, env=env, check=True)
-    subprocess.run([dotnet, "build", READER_PROJECT, "--no-restore", "--disable-build-servers",
+    restore_step(dotnet, ["restore", READER_PROJECT, "--disable-build-servers",
+                          *(["-p:NuGetAudit=false"] if offline else [])],
+                 source, env, "빌드 정보 확인 도구 복원", config, offline=offline)
+    run_build_step([dotnet, "build", READER_PROJECT, "--no-restore", "--disable-build-servers",
                     "-c", "Release", "-o", reader_output],
-                   cwd=source, env=env, check=True)
+                   source, env, "빌드 정보 확인 도구 빌드")
     payload.verify_identity(dotnet, reader, publish, version, commit)
     make_windows_archives(source, publish, assets)
     payload.assemble(work, version, commit, sdk_version, dotnet, reader)
     (assets / "SHA256SUMS.txt").unlink()
-    subprocess.run([sbom, "generate", "-b", assets, "-bc", source, "-pn", "UeDtLauncher", "-pv", version,
+    run_build_step([sbom, "generate", "-b", assets, "-bc", source, "-pn", "UeDtLauncher", "-pv", version,
                     "-ps", "UE-DT", "-nsb", "https://ue-dt.local/sbom", "-mi", "SPDX:2.2"],
-                   cwd=source, env=env, check=True)
+                   source, env, "SBOM 생성")
     validation = work / "sbom-validation.json"
-    subprocess.run([sbom, "validate", "-b", assets, "-o", validation, "-mi", "SPDX:2.2"],
-                   cwd=source, env=env, check=True)
+    run_build_step([sbom, "validate", "-b", assets, "-o", validation, "-mi", "SPDX:2.2"],
+                   source, env, "SBOM 검증")
     if json.loads(validation.read_bytes()).get("Result") != "Success":
         raise ValueError("SBOM 검증 결과를 확인하세요.")
     (assets / "_manifest/spdx_2.2/manifest.spdx.json").rename(assets / f"ue-dt-launcher-{version}.spdx.json")
@@ -216,6 +237,8 @@ def build_payloads(work, tools, version, sdk_version):
 
 
 def save_release(work, output, assets, version, commit, values):
+    outside_repo(output)
+    import_module("release-paths").verify_assets(assets, (work, REPO, Path.home()))
     document, records = payload.render_guide(assets, version, commit, values)
     release = work / "release"
     guide.prepare_private_staging(release)
@@ -261,7 +284,10 @@ def main():
     if os.name != "nt":
         raise ValueError("Windows x64 PowerShell에서 실행하세요.")
     if args.nuget_config:
-        args.nuget_config = args.nuget_config.resolve(strict=True)
+        try:
+            args.nuget_config = args.nuget_config.resolve(strict=True)
+        except OSError:
+            raise ValueError("지정한 NuGet 설정 파일을 확인하세요.") from None
     sdk_version = json.loads((REPO / "global.json").read_bytes())["sdk"]["version"]
     if args.prepare_offline_bundle:
         output = new_output(args.prepare_offline_bundle)
@@ -285,6 +311,7 @@ def main():
         answer = input(f"새 출력 폴더 [{default_output}] ").strip()
         output_arg = Path(answer) if answer else default_output
     output = new_output(output_arg) if output_arg else outside_repo(default_output)
+    values_file = outside_repo(SITE_VALUES) if not args.check_only else None
     parent = output.parent
     parent.mkdir(parents=True, exist_ok=True)
     with work_directory(parent, ".uedt-local-") as work:
@@ -301,8 +328,8 @@ def main():
                 continue
             if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ValueError("회사 값 폴더의 경로를 확인하세요. 링크는 사용할 수 없습니다.")
-        values_file = outside_repo(SITE_VALUES)
         values, changed = read_company_values(values_file)
+        changed = validate_company_inputs(tools[1], version, tools[2], values, changed)
         assets, commit = build_payloads(work, tools, version, sdk_version)
         save_release(work, output, assets, version, commit, values)
         if changed:

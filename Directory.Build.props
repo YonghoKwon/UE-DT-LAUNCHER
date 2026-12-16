@@ -15,6 +15,11 @@
     <Product>UE-DT Launcher</Product>
     <Copyright>Copyright © UE-DT 2026</Copyright>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(LauncherReleasePrivacy)' == 'true'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'UeDtLauncher'">
     <LauncherEdition Condition="'$(LauncherEdition)' == ''">General</LauncherEdition>
     <BaseIntermediateOutputPath>obj/$(LauncherEdition)/</BaseIntermediateOutputPath>

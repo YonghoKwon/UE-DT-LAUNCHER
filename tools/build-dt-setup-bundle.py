@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -68,13 +69,18 @@ def valid_name(path):
     return all(re.fullmatch(r"[A-Za-z0-9_.+-]+", part) for part in path.parts)
 
 
+def is_linked(path):
+    return path.is_symlink() or bool(
+        getattr(path.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def payload_inventory(source, executable):
-    if not source.is_dir() or source.is_symlink():
+    if not source.is_dir() or is_linked(source):
         raise ValueError("Expected an unlinked publish directory: {}".format(source))
     files = {}
     for entry in source.rglob("*"):
         relative = entry.relative_to(source)
-        if not valid_name(relative) or entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+        if not valid_name(relative) or is_linked(entry) or not (entry.is_file() or entry.is_dir()):
             raise ValueError("Unexpected publish entry: {}".format(entry))
         if entry.is_file() and entry.suffix != ".pdb":
             files[relative] = entry
@@ -131,13 +137,15 @@ def archive_owner(member):
 def stage_launcher_checksums(stage, launcher_dir, version):
     if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})", version):
         raise ValueError("Invalid launcher version: {}".format(version))
+    if not launcher_dir.is_dir() or is_linked(launcher_dir):
+        raise ValueError("Expected an unlinked launcher asset directory.")
     files = {}
     for platform in ("linux-x64", "windows-x64"):
         prefix = "ue-dt-launcher-{}-{}".format(version, platform)
         for ext in (".zip", ".release.json"):
             name = prefix + ext
             path = launcher_dir / name
-            if not path.is_file() or path.is_symlink() or path.stat().st_size <= 0:
+            if not path.is_file() or is_linked(path) or path.stat().st_size <= 0:
                 raise ValueError("Missing launcher update asset for checksums: {}".format(path))
             files[name] = {"size": path.stat().st_size, "sha256": sha256(path)}
     payload = json.dumps({"schemaVersion": 1, "version": version, "files": files},

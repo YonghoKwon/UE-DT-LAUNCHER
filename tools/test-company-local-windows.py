@@ -1,5 +1,6 @@
 """Smoke-test the default online build with no WSL command on the Windows PATH."""
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import re
 
 from ci_text import configure_console
 from short_rollout_guide import VALUES
@@ -24,7 +26,7 @@ def main():
     sdk = Path(shutil.which("dotnet.exe")).parent
     path = os.pathsep.join(map(str, (sdk, python, python / "Scripts", git, system)))
     assert shutil.which("wsl.exe", path=path) is None
-    with tempfile.TemporaryDirectory(prefix="uedt-company-ci-", ignore_cleanup_errors=True) as directory:
+    with tempfile.TemporaryDirectory(prefix="uedt-ci-synthetic-account-183-", ignore_cleanup_errors=True) as directory:
         root = Path(directory)
         appdata = root / "profile"
         values_file = appdata / "UE-DT-Launcher/CompanyRollout/site-values.json"
@@ -60,6 +62,18 @@ def main():
             records[name] = digest
         assert all(f"server-upload/{name}" in records for name in expected)
         assert records["server-upload/ue-dt-server-rhel84.tar.gz"] in guide
+        scanner = import_module("release-paths")
+        for folder in (upload, release / "install"):
+            scanner.verify_assets(folder, (root.name, "uedt-ci-synthetic-account-183-"))
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            # The handoff contains only synthetic binaries and the two value-free update commands.
+            evidence = Path(os.environ["RUNNER_TEMP"]) / "company-local-proof"
+            shutil.copytree(upload, evidence / "server-upload")
+            shutil.copyfile(release / "install/BUILD-INFO.json", evidence / "BUILD-INFO.json")
+            server, = re.findall(r"^uedt-server update --code [0-9a-f]{16}$", guide, re.M)
+            linux, = re.findall(r"^uedt-linux update$", guide, re.M)
+            (evidence / "update-blocks.json").write_text(
+                json.dumps({"server": server + "\n", "linux": linux + "\n"}), encoding="utf-8")
     print("PASS the default Windows company build produced the six upload files and local rollout guide.")
 
 

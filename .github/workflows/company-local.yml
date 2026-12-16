@@ -19,6 +19,7 @@ on:
       - 'tools/*rollout*.py'
       - 'tools/build-dt-setup-bundle.py'
       - 'tools/package-*.py'
+      - 'tools/release-paths.py'
       - 'tools/test-company-local-windows.py'
       - 'tools/vendor/**'
 
@@ -42,3 +43,10 @@ jobs:
           global-json-file: global.json
       - name: Build and verify the company output without WSL
         run: python tools/test-company-local-windows.py
+      - name: Keep the synthetic Rocky rehearsal input
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: company-local-rocky-input
+          path: ${{ runner.temp }}/company-local-proof/
+          retention-days: 1
+          if-no-files-found: error

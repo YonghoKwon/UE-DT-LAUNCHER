@@ -308,7 +308,14 @@ def bash_commands(block):
         yield bash_first_command(command)[0]
 
 
-def check_short_guide(text, approved_hashes, *, local=False):
+class CompanyCommandLength(ValueError):
+    def __init__(self, fields):
+        self.fields = fields
+        super().__init__("명령이 100자를 넘습니다. 아래 회사 값의 더 짧은 경로 또는 이름을 입력하세요 · " +
+                         ", ".join(fields))
+
+
+def check_short_guide(text, approved_hashes, *, local=False, company_values=None):
     """Reject unsafe sequencing, broken navigation and non-copyable commands."""
     version = GUIDE_VERSION.match(text)
     require(version, "가이드 버전")
@@ -344,6 +351,7 @@ def check_short_guide(text, approved_hashes, *, local=False):
     require(len(ids) == len(set(ids)), "가이드 앵커 중복")
     explicit_links = set(re.findall(r"\]\(#([a-z][a-z0-9-]*)\)", FENCE.sub("", text)))
     require(explicit_links <= set(ids), "가이드 이동 링크에 앵커 없음")
+    long_fields = set()
     for index, chapter in enumerate(chapters):
         body = text[chapter.end():chapters[index + 1].start() if index + 1 < len(chapters) else len(text)]
         first_step = STEP.search(body)
@@ -413,8 +421,10 @@ def check_short_guide(text, approved_hashes, *, local=False):
                 for line in lines:
                     exempt = any(re.search(r"(?<![0-9a-f])" + sha + r"(?![0-9a-f])", line)
                                  for sha in approved_hashes)
-                    require(len(line) <= 100 or (exempt and not (is_linux_repair or is_first_start)),
-                            f"{label} · 한 줄 100자")
+                    if len(line) > 100 and not (exempt and not (is_linux_repair or is_first_start)):
+                        fields = {name for name, value in (company_values or {}).items() if value in line}
+                        require(local and fields, f"{label} · 한 줄 100자")
+                        long_fields.update(fields)
         require(required == [(i, len(required)) for i in range(1, len(required) + 1)],
                 f"{chapter[1]}장 단계 번호")
         if chapter[1] == "10":
@@ -466,6 +476,8 @@ def check_short_guide(text, approved_hashes, *, local=False):
             "단계 밖 명령 또는 닫히지 않은 블록")
     issues = list(shell_block_errors(text))
     require(not issues, "붙여넣기 점검 · " + repr(issues))
+    if long_fields:
+        raise CompanyCommandLength(tuple(name for name in VALUES if name in long_fields))
 
 
 def local_template(template, server_sha):

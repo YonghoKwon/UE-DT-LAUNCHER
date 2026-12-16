@@ -27,8 +27,17 @@ ELF_NOTICE = "PYELFTOOLS-NOTICE.txt"
 SBOM_PACKAGE = "Microsoft.Sbom.DotNetTool"
 SBOM_VERSION = "4.1.5"
 OFFLINE_CONFIG = "<configuration><packageSources><clear/><add key=\"bundle\" value=\"feed\"/></packageSources></configuration>\n"
-AUTH_ERROR = re.compile(r"(?i)\b(?:401|403|407|NU30\d\d|NU31\d\d)\b|\b(?:SSL|TLS|certificate|authentication|forbidden|unauthorized)\b")
-UNAVAILABLE = re.compile(r"(?i)\bNU1301\b|proxy|timed out|no connection|name resolution")
+AUTH_ERROR = re.compile(
+    r"\b(?:401|403|407|NU30\d\d|NU31\d\d)\b|"
+    r"\b(?:SSL|TLS|certificate|authentication|forbidden|unauthorized|signature)\b|"
+    r"인증|서명|접근\s*거부|권한", re.I)
+UNAVAILABLE = re.compile(
+    r"connection (?:was )?refused|actively refused|no such host|name or service not known|"
+    r"(?:temporary failure in |failed to resolve |failure in )name resolution|"
+    r"(?:connection|request) (?:has )?timed out|network is unreachable|"
+    r"연결(?:이|을)?\s*거부|호스트(?:를| 이름을)?\s*찾을 수 없|"
+    r"이름\s*확인\s*실패|연결\s*시간(?:이)?\s*초과|네트워크(?:에)?\s*연결할 수 없", re.I)
+SOURCE_ERROR = re.compile(r"(?m)(?=^[^\r\n]*\bNU1301\b(?![ \t]*:[ \t]{2}))")
 VERSION = re.compile(r"(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})", re.ASCII)
 
 
@@ -136,19 +145,35 @@ def snapshot_source(repo, git, work):
 class RestoreError(Exception):
     def __init__(self, step, result, *, offline=False):
         self.step = step
-        self.unavailable = bool(UNAVAILABLE.search(result))
         self.trust = bool(AUTH_ERROR.search(result))
-        codes = sorted(set(re.findall(r"\bNU\d{4}\b", result)))
+        source_errors = [part for part in SOURCE_ERROR.split(result) if re.search(r"\bNU1301\b", part)]
+        self.unavailable = not self.trust and all(UNAVAILABLE.search(part) for part in (source_errors or [result]))
+        codes = diagnostic_codes(result)
         hint = " · " + ", ".join(codes) if codes else ""
         if self.trust:
             reason = "인증·인증서·서명 오류. 승인된 원본의 권한과 신뢰 CA를 확인하세요."
         elif self.unavailable and not offline:
             reason = "공급원에 연결할 수 없습니다. 인터넷 또는 오프라인 묶음을 확인하세요."
         elif not offline:
-            reason = "패키지 복원에 실패했습니다. 승인된 NuGet 원본과 필요한 패키지를 확인하세요."
+            reason = "패키지 복원 원인을 확인하세요. 승인된 NuGet 원본의 연결·인증 및 필요한 패키지를 확인하세요."
         else:
             reason = "오프라인 복원에 실패했습니다. 반입 폴더와 디스크 상태를 확인하세요."
         super().__init__(f"{step} · {reason}{hint}")
+
+
+def diagnostic_codes(output):
+    return sorted(set(re.findall(r"\b(?:NU|CS|MSB|NETSDK)\d{4}\b", output)))
+
+
+def run_build_step(argv, source, env, step):
+    result = subprocess.run(argv, cwd=source, env=env, capture_output=True,
+                            encoding="utf-8", errors="replace")
+    codes = diagnostic_codes(result.stdout + result.stderr)
+    if result.returncode:
+        hint = " · " + ", ".join(codes) if codes else ""
+        raise ValueError(f"{step} · 종료 코드 {result.returncode}{hint}. 승인된 SDK·NuGet 원본과 소스 상태를 확인하세요.")
+    if codes:
+        print(f"{step} · " + ", ".join(codes))
 
 
 def restore_step(dotnet, args, source, env, step, config, *, offline=False):

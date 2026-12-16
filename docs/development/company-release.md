@@ -338,6 +338,36 @@ tar -tf "$archive" &&
 
 ### 새 로컬 저장소에서 커밋
 
+Windows만 있는 이관 PC에서는 승인된 TAR와 위에서 확인한 파일 목록을 준비합니다. 다음 블록은 Windows PowerShell에서 실행합니다. TAR 헤더에서 Linux 실행 비트를 읽어 Git 인덱스에 옮기므로 Windows 파일시스템의 권한에 의존하지 않습니다.
+
+```powershell
+$archive = 'D:\DT\approved-company-source.tar'
+$target = 'D:\DT\company-source'
+if (Test-Path -LiteralPath $target) { throw '새 이관 폴더를 지정하세요.' }
+$exclude = 'tools/docker/prod-server/bench'
+$executables = python -c 'import json,sys,tarfile; t=tarfile.open(sys.argv[1]); print(json.dumps([m.name for m in t if m.isfile() and m.mode & 0o111 and not m.name.startswith(sys.argv[2]+"/")]))' $archive $exclude
+if ($LASTEXITCODE -ne 0) { throw '승인 TAR의 실행 파일 목록을 확인하세요.' }
+$executables = $executables | ConvertFrom-Json
+New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null
+tar.exe --exclude=$exclude -xf $archive -C $target
+if ($LASTEXITCODE -ne 0) { throw 'TAR 압축 해제를 확인하세요.' }
+git -C $target init -b main
+if ($LASTEXITCODE -ne 0) { throw '새 Git 저장소 초기화를 확인하세요.' }
+git -C $target config core.autocrlf false
+git -C $target config core.filemode false
+git -C $target add -- .
+if ($LASTEXITCODE -ne 0) { throw '이관 파일의 Git 인덱스를 확인하세요.' }
+foreach ($file in $executables) {
+    git -C $target update-index --chmod=+x -- $file
+    if ($LASTEXITCODE -ne 0) { throw "Git 실행 비트를 확인하세요 · $file" }
+}
+git -C $target ls-files --stage
+```
+
+승인 목록, 파일 SHA-256과 실행 파일의 인덱스 모드 `100755`를 대조합니다. 승인된 뒤 `git -C $target commit -m "Import approved UE-DT Launcher source snapshot"`과 `git -C $target rev-list --count HEAD`를 실행합니다. 정상 결과는 커밋 수 `1`과 깨끗한 작업 트리입니다. 목록이 다르거나 모드가 누락되면 인수 전에 승인 TAR과 인덱스를 다시 확인합니다.
+
+### Linux에서 새 로컬 저장소 커밋
+
 감사 담당자가 반입 목록을 승인한 뒤 새 폴더에서 다음을 실행합니다. `git ls-files`가 승인 목록과 일치하는지 확인한 후 커밋합니다.
 
 ```bash

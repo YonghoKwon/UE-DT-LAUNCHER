@@ -94,9 +94,12 @@ def verify_identity(dotnet, reader, publish, version, commit):
                          ("cli", "UeDtLauncher"), ("server", "UeDtLauncher.DistributionServer")):
         executable = publish / target / name
         single_file = target.startswith("linux")
+        if bundle_builder.is_linked(executable):
+            raise ValueError(f"Unexpected linked apphost: {executable}")
         with executable.open("rb") as stream:
-            if stream.read(4) != b"\x7fELF":
-                raise ValueError(f"Expected Linux apphost: {executable}")
+            header = stream.read(20)
+            if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\0":
+                raise ValueError(f"Expected Linux x86-64 apphost: {executable}")
         identity = version + ("+" if single_file else "-unsigned-dev+") + commit
         payload = executable if single_file else executable.with_name(name + ".dll")
         subprocess.run([dotnet, reader, "bundle" if single_file else "assembly", payload, name, identity],
@@ -104,6 +107,8 @@ def verify_identity(dotnet, reader, publish, version, commit):
     for target, file in (("windows", "UeDtLauncher.exe"),
                          ("windows-developer", "UeDtLauncher.Developer.exe")):
         executable = publish / target / file
+        if bundle_builder.is_linked(executable):
+            raise ValueError(f"Unexpected linked apphost: {executable}")
         with executable.open("rb") as stream:
             header = stream.read(64)
             if len(header) != 64 or header[:2] != b"MZ":
@@ -145,3 +150,19 @@ def render_guide(assets, version, commit, values):
                                               general_exe_sha256=general_hash, local=True)
     guide.check_guide(document, records, details, local=True)
     return document, records
+
+
+def check_guide_inputs(source, version, commit, values):
+    short = guide.short_rollout_guide
+    details = {}
+    for program, path, function in (
+            ("uedt-server", "packaging/linux/dt-setup/tools/uedt-server", "print_help"),
+            ("uedt-linux", "scripts/uedt-linux", "cmd_help")):
+        details[program] = short.check_cli_help(program, (source / path).read_bytes(), function)
+    # Fixed-width placeholders preserve the lengths of the finished guide's asset hashes.
+    names = (guide.SERVER, "launcher-linux-x64.zip", "launcher-win-x64.zip", "prepare-launcher-folder.ps1")
+    records = {name: (1, str(index) * 64) for index, name in enumerate(names, 1)}
+    document = short.render(source, version, "", commit, records, values, details,
+                            general_exe_sha256="5" * 64, local=True)
+    short.check_short_guide(document, {digest for _, digest in records.values()}, local=True,
+                            company_values=values)
