@@ -8,12 +8,14 @@ import subprocess
 import sys
 import tempfile
 
+from ci_text import configure_console
 from short_rollout_guide import VALUES
 
 REPO = Path(__file__).resolve().parents[1]
 
 
 def main():
+    configure_console()
     if os.name != "nt":
         raise SystemExit("This proof runs on Windows.")
     system = Path(os.environ["SystemRoot"])
