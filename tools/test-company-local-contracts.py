@@ -1,7 +1,6 @@
 """Targeted safety contracts for the company release tooling."""
 from importlib import import_module
 import io
-import json
 from pathlib import Path
 import struct
 import subprocess

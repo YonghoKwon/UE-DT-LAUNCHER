@@ -90,11 +90,13 @@ def audit_bundle(archive, _scratch):
 
 
 def verify_identity(dotnet, reader, publish, version, commit):
+    if bundle_builder.is_linked(publish):
+        raise ValueError("Unexpected linked publish root.")
     for target, name in (("linux", "UeDtLauncher"), ("linux-developer", "UeDtLauncher.Developer"),
                          ("cli", "UeDtLauncher"), ("server", "UeDtLauncher.DistributionServer")):
         executable = publish / target / name
         single_file = target.startswith("linux")
-        if bundle_builder.is_linked(executable):
+        if bundle_builder.is_linked(executable.parent) or bundle_builder.is_linked(executable):
             raise ValueError(f"Unexpected linked apphost: {executable}")
         with executable.open("rb") as stream:
             header = stream.read(20)
@@ -107,7 +109,7 @@ def verify_identity(dotnet, reader, publish, version, commit):
     for target, file in (("windows", "UeDtLauncher.exe"),
                          ("windows-developer", "UeDtLauncher.Developer.exe")):
         executable = publish / target / file
-        if bundle_builder.is_linked(executable):
+        if bundle_builder.is_linked(executable.parent) or bundle_builder.is_linked(executable):
             raise ValueError(f"Unexpected linked apphost: {executable}")
         with executable.open("rb") as stream:
             header = stream.read(64)
