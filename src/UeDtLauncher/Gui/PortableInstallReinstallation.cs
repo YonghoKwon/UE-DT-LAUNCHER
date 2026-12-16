@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace UeDtLauncher.Gui;
 
@@ -9,7 +10,8 @@ internal sealed partial class PortableInstallLocation
     internal static readonly AsyncLocal<Action<string>?> ReinstallBoundary = new(); // Test seam.
 
     internal sealed record ReinstallIntent(string Generation, string Root, string SourceId,
-        string ManifestHash, bool Verified = false);
+        string ManifestHash, bool Verified = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Activated = false);
     internal sealed record ReinstallPlan(Destination Destination, LauncherConfig Target, ManifestDocument Manifest,
         string Key, string Journal, ReinstallIntent Intent, bool Resuming, LauncherConfig? UnmovedTarget = null);
 
@@ -210,8 +212,29 @@ internal sealed partial class PortableInstallLocation
                 RequireSimpleReinstallSource(source);
                 if (unmovedTarget is not null) RequireUninstalledTarget(unmovedTarget);
                 ValidateTargetInventory(plan, allowOwner: false);
+                if (OperatingSystem.IsWindows() && plan.Target.SimpleLayout is null && plan.Target.SelectedRelease is { } release)
+                {
+                    VersionedReinstallHistory.RememberActiveGeneration(unmovedTarget ?? source, release, token);
+                    ReinstallBoundary.Value?.Invoke("history-recorded");
+                    EnsureUnchanged();
+                }
             });
         });
+
+        if (OperatingSystem.IsWindows() && plan.Target.SimpleLayout is null && plan.Target.SelectedRelease is not null)
+        {
+            try
+            {
+                if (await ReadReinstallIntentAsync(plan.Journal, CancellationToken.None) != intent)
+                    throw new InvalidDataException("재설치 준비 기록이 바뀌었습니다.");
+                await JsonFiles.WriteAsync(plan.Journal, intent with { Activated = true }, CancellationToken.None);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+            {
+                // The saved generation remains the confirmation of an activated installation.
+                progress(new LauncherProgress("Recovery", "새 설치 위치는 적용됐습니다. 재설치 이력에 완료 상태를 기록하지 못했습니다."));
+            }
+        }
     }
 
     private static async Task<Destination> CheckReinstallSpaceAsync(Destination plan, LauncherManifest manifest,

@@ -302,6 +302,85 @@ public sealed class PortableUninstallTests
         Assert.False(File.Exists(oldOwn));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnotherRegistrationsTrackProtectsCurrentAndPreviousAppDuringUninstall(bool versioned)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var settings = fixture.Settings();
+        var other = fixture.Settings();
+        other.InstallDir = Path.Combine(fixture.Path, "other-apps");
+        other.StateRootDir = Path.Combine(fixture.Path, "other-state");
+        other.LogDir = Path.Combine(fixture.Path, "other-logs");
+        other.Security.CredentialName = "other-pc";
+        string current;
+        string? previous = null;
+        if (versioned)
+        {
+            current = await fixture.AddApp();
+            other.PortableInstallLayouts = new()
+            {
+                [PortableInstallLocations.ShortKey("fixture", "prod", "stable", "windows-x64")] = settings.InstallDir
+            };
+        }
+        else
+        {
+            var layout = await fixture.ConfigureSimpleApp("fixture-pc");
+            fixture.InstallSimpleApp(layout, "1.0.0");
+            current = fixture.InstallSimpleApp(layout, "1.1.0");
+            previous = Path.Combine(layout.Previous, Path.GetFileName(current));
+            other.PortableInstallLocations = new()
+            {
+                [PortableInstallLocations.TrackSimpleKey("fixture", "prod", "stable", "windows-x64")] =
+                    new(layout.Root, Guid.Empty.ToString("N"))
+            };
+        }
+        var otherConfig = Path.Combine(Path.GetDirectoryName(fixture.Configuration)!, "other-config.json");
+        await JsonFiles.WriteAsync(otherConfig, other);
+        var plan = fixture.Plan(apps: true);
+        Assert.Empty(plan.Blocks);
+        Assert.Contains(plan.Entries, entry => Path.GetDirectoryName(current) == entry.Path && !entry.Remove && entry.Reason.Contains("공유"));
+        if (previous is not null)
+            Assert.Contains(plan.Entries, entry => Path.GetDirectoryName(previous) == entry.Path && !entry.Remove && entry.Reason.Contains("공유"));
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.True(File.Exists(current));
+        if (previous is not null) Assert.True(File.Exists(previous));
+        Assert.True(File.Exists(otherConfig));
+        Assert.False(File.Exists(fixture.Configuration));
+    }
+
+    [Fact]
+    public async Task DifferentVersionedTrackUnderSameRootDoesNotProtectUnrelatedApp()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var payload = await fixture.AddApp();
+        var other = fixture.Settings();
+        var sharedRoot = other.InstallDir;
+        other.InstallDir = Path.Combine(fixture.Path, "other-apps");
+        other.StateRootDir = Path.Combine(fixture.Path, "other-state");
+        other.LogDir = Path.Combine(fixture.Path, "other-logs");
+        other.Security.CredentialName = "other-pc";
+        other.PortableInstallLayouts = new()
+        {
+            [PortableInstallLocations.ShortKey("fixture", "dev", "stable", "windows-x64")] = sharedRoot
+        };
+        var otherConfig = Path.Combine(Path.GetDirectoryName(fixture.Configuration)!, "other-config.json");
+        await JsonFiles.WriteAsync(otherConfig, other);
+        var plan = fixture.Plan(apps: true);
+        Assert.Empty(plan.Blocks);
+        Assert.Contains(plan.Entries, entry => entry.Path == payload && entry.Remove);
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.False(File.Exists(payload));
+        Assert.True(File.Exists(otherConfig));
+    }
+
     [Fact]
     public async Task OtherEditionAndSharedPathsAndKeysRemain()
     {

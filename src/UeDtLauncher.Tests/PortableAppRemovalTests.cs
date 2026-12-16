@@ -13,6 +13,325 @@ namespace UeDtLauncher.Tests;
 [Collection(ProcessAndStorageCollection.Name)]
 public sealed class PortableAppRemovalTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CommittedSwapIsFinalizedBeforeRemovingPreviousAndInstallingAgain(bool all, bool changeCurrentAfterApproval)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc");
+        fixture.InstallSimpleApp(layout, "1.0.0");
+        var first = layout.ReadInstallation(layout.Root)!;
+        var payload = fixture.InstallSimpleApp(layout, "1.1.0");
+        var second = layout.ReadInstallation(layout.Root)!;
+        var journal = new SimpleFolderSwap.Journal(second.Stamp, second.Stamp, true, first.Stamp,
+            false, null, Rollback: false, Committed: true);
+        await JsonFiles.WriteAsync(layout.JournalPath, journal);
+
+        var reader = Reader(fixture);
+        var plan = reader.ReadAppRemoval("fixture", all ? null : layout.Previous, default);
+        Assert.All(plan.Targets, target => Assert.Null(target.Block));
+        Assert.Equal(journal, await JsonFiles.ReadAsync<SimpleFolderSwap.Journal>(layout.JournalPath));
+        if (changeCurrentAfterApproval) await File.WriteAllTextAsync(payload, "changed after approval");
+        Assert.Equal(changeCurrentAfterApproval, reader.ApplyAppRemoval(plan, includeData: false).Incomplete);
+        _ = SimpleFolderSwap.Recover(layout);
+        Assert.False(File.Exists(layout.JournalPath));
+        Assert.False(Directory.Exists(layout.Previous));
+        if (changeCurrentAfterApproval)
+        {
+            Assert.Equal("changed after approval", await File.ReadAllTextAsync(payload));
+            await File.WriteAllTextAsync(payload, "1.1.0");
+            var retry = reader.ReadAppRemoval("fixture", layout.Root, default);
+            Assert.False(reader.ApplyAppRemoval(retry, includeData: false).Incomplete);
+        }
+        Assert.Equal(!all, File.Exists(payload));
+        var latest = fixture.InstallSimpleApp(layout, "1.2.0");
+        Assert.Equal("1.2.0", await File.ReadAllTextAsync(latest));
+    }
+
+    [Theory]
+    [InlineData("current")]
+    [InlineData("all")]
+    [InlineData("uninstall")]
+    public async Task InterruptedVersionedReinstallProtectsSourceUntilConfigurationActivatesTarget(string scope)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var payload = await fixture.AddApp();
+        var source = Path.GetDirectoryName(payload)!;
+        var target = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", "2.0.0");
+        var settings = fixture.Settings();
+        var journal = Path.Combine(settings.StateRootDir, target.ReleaseId, "reinstall.json");
+        var intent = new Gui.PortableInstallLocation.ReinstallIntent(Guid.NewGuid().ToString("N"),
+            Path.Combine(fixture.Path, "new-location"), RuntimeStore.InstallationId(new LauncherConfig { InstallDir = source }), new string('a', 64));
+        var reader = Reader(fixture);
+        var path = scope == "current" ? source : null;
+        var approved = reader.ReadAppRemoval("fixture", path, default);
+        var approvedUninstall = fixture.Plan(apps: true);
+        await JsonFiles.WriteAsync(journal, intent);
+
+        AssertProtected();
+        await JsonFiles.WriteAsync(journal, intent with { Verified = true });
+        AssertProtected();
+
+        PortableInstallLocations.Set(settings, target.ReleaseId, new(Path.Combine(intent.Root, target.ReleaseId), intent.Generation));
+        await JsonFiles.WriteAsync(fixture.Configuration, settings);
+        AssertSourceAvailable();
+        var laterRoot = Path.Combine(fixture.Path, "later-location");
+        var laterGeneration = Guid.NewGuid().ToString("N");
+        PortableInstallLocations.Set(settings, target.ReleaseId, new(Path.Combine(laterRoot, target.ReleaseId), laterGeneration));
+        await JsonFiles.WriteAsync(fixture.Configuration, settings);
+        var successor = intent with
+        {
+            Root = laterRoot,
+            Generation = laterGeneration,
+            Verified = true,
+            SourceId = RuntimeStore.InstallationId(new LauncherConfig { InstallDir = Path.Combine(intent.Root, target.ReleaseId) })
+        };
+        var successorPath = Path.Combine(Path.GetDirectoryName(journal)!, "loc", intent.Generation, "reinstall.json");
+        await JsonFiles.WriteAsync(successorPath, successor);
+        AssertSourceAvailable();
+        Assert.True(File.Exists(journal));
+        var old = await File.ReadAllTextAsync(journal);
+        Assert.DoesNotContain("activated", old);
+
+        PortableInstallLocations.Set(settings, target.ReleaseId,
+            new(Path.Combine(fixture.Path, "unproven-location", target.ReleaseId), Guid.NewGuid().ToString("N")));
+        await JsonFiles.WriteAsync(fixture.Configuration, settings);
+        if (scope == "uninstall") Assert.Contains(fixture.Plan(apps: true).Blocks, block => block.Contains("완료 여부"));
+        else
+        {
+            var reason = Assert.Single(reader.ReadAppRemoval("fixture", path, default).Targets).Block;
+            Assert.Contains("완료 여부", reason);
+            Assert.DoesNotContain("재설치를 마친", reason);
+        }
+        await JsonFiles.WriteAsync(journal, intent with { Verified = true, Activated = true });
+        AssertSourceAvailable();
+
+        void AssertSourceAvailable()
+        {
+            if (scope == "uninstall") Assert.Empty(fixture.Plan(apps: true).Blocks);
+            else Assert.Null(Assert.Single(reader.ReadAppRemoval("fixture", path, default).Targets).Block);
+        }
+
+        void AssertProtected()
+        {
+            if (scope == "uninstall")
+            {
+                Assert.Contains(fixture.Plan(apps: true).Blocks, block => block.Contains("reinstall.json"));
+                Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(approvedUninstall));
+            }
+            else
+            {
+                Assert.Contains("reinstall.json", Assert.Single(reader.ReadAppRemoval("fixture", path, default).Targets).Block);
+                Assert.True(reader.ApplyAppRemoval(approved, includeData: true).Incomplete);
+            }
+            Assert.True(File.Exists(payload));
+        }
+    }
+
+    public static IEnumerable<object[]> StoppedOperationCases() =>
+        from phase in new[] { "Pending", "Downloading", "Applying", "Cancelling", "Cancelled", "Failed", "Completed" }
+        from laterInstall in new[] { false, true }
+        from differentSession in new[] { false, true }
+        from scope in new[] { "current", "previous", "all" }
+        select new object[] { phase, laterInstall, differentSession, scope };
+
+    public static IEnumerable<object[]> StoppedOperationTopologyCases() =>
+        from topology in new[] { "short", "versioned" }
+        from phase in new[] { "Cancelled", "Downloading", "Completed" }
+        from scope in new[] { "current", "previous", "all" }
+        select new object[] { topology, phase, scope };
+
+    [Theory]
+    [MemberData(nameof(StoppedOperationTopologyCases))]
+    public async Task StoppedOperationHistoryAllowsRemovalInShortAndVersionedLayouts(string topology, string phase, string scope)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        string current;
+        string previous;
+        if (topology == "short")
+        {
+            var settings = fixture.Settings();
+            settings.PortableShortInstallRoot = Path.Combine(fixture.Path, "short-apps");
+            await JsonFiles.WriteAsync(fixture.Configuration, settings);
+            var layout = SimpleInstallLayout.Find(settings, "fixture", "windows-x64")!;
+            Assert.True(layout.IsShort);
+            fixture.InstallSimpleApp(layout, "1.0.0");
+            current = fixture.InstallSimpleApp(layout, "1.1.0");
+            previous = Path.Combine(layout.Previous, Path.GetFileName(current));
+        }
+        else
+        {
+            current = await fixture.AddApp();
+            var backup = Directory.CreateDirectory(Path.Combine(fixture.Metadata, "backups", "20000101000001")).FullName;
+            previous = Path.Combine(backup, Path.GetFileName(current));
+            File.Copy(current, previous);
+            await BackupManager.WriteBackupMetadataAsync(backup, new BackupInfo
+                { PreviousVersion = "1.0.0", NewVersion = "1.0.0", AddedPaths = [] },
+                Path.Combine(fixture.Metadata, "installed-manifest.json"), Path.Combine(fixture.Metadata, "install-state.json"),
+                default, includeInventoryDigest: true);
+        }
+        var version = topology == "short" && scope != "previous" ? "1.1.0" : "1.0.0";
+        var selection = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", version);
+        var registry = new OperationRegistry(Path.Combine(fixture.Settings().StateRootDir, "operations"));
+        var owner = RuntimeIdentities.Current() with { Session = "987654" };
+        var id = Guid.NewGuid().ToString("N");
+        using (var operation = registry.Begin(id, owner, selection)) operation.Phase(phase);
+        var path = scope switch { "current" => Path.GetDirectoryName(current), "previous" => Path.GetDirectoryName(previous), _ => null };
+        var reader = Reader(fixture);
+        var plan = reader.ReadAppRemoval("fixture", path, default);
+        Assert.Equal(scope == "all" ? 2 : 1, plan.Targets.Length);
+        Assert.All(plan.Targets, target => Assert.Null(target.Block));
+        Assert.False(reader.ApplyAppRemoval(plan, includeData: false).Incomplete);
+        Assert.Equal(scope == "previous", File.Exists(current));
+        Assert.Equal(scope == "current", File.Exists(previous));
+        Assert.Equal(phase == "Downloading" ? "Interrupted" : phase, registry.Inspect(id, owner).Phase);
+    }
+
+    [Theory]
+    [MemberData(nameof(StoppedOperationCases))]
+    public async Task StoppedOperationHistoryDoesNotBlockAppRemoval(string phase, bool laterInstall,
+        bool differentSession, string scope)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc");
+        if (!laterInstall) InstallVersions();
+        var registry = new OperationRegistry(Path.Combine(fixture.Settings().StateRootDir, "operations"));
+        var owner = RuntimeIdentities.Current() with { Administrator = false };
+        var writer = differentSession ? owner with { Session = "987654" } : owner;
+        var version = scope == "previous" ? "1.0.0" : "1.1.0";
+        var selection = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", version);
+        var id = Guid.NewGuid().ToString("N");
+        using (var operation = registry.Begin(id, writer, selection)) operation.Phase(phase);
+        if (laterInstall)
+        {
+            using var success = registry.Begin(Guid.NewGuid().ToString("N"), owner, selection);
+            InstallVersions();
+            success.Finish(committed: true);
+        }
+
+        var path = scope switch { "current" => layout.Root, "previous" => layout.Previous, _ => null };
+        var plan = Reader(fixture).ReadAppRemoval("fixture", path, default);
+        Assert.Equal(scope == "all" ? 2 : 1, plan.Targets.Length);
+        Assert.All(plan.Targets, target => Assert.Null(target.Block));
+        Assert.False(Reader(fixture).ApplyAppRemoval(plan, includeData: false).Incomplete);
+        const string payload = "isolated-app-fixture.exe";
+        Assert.Equal(scope == "previous", File.Exists(Path.Combine(layout.Root, payload)));
+        Assert.Equal(scope == "current", File.Exists(Path.Combine(layout.Previous, payload)));
+        var unchanged = registry.Inspect(id, writer);
+        Assert.Equal(phase is "Pending" or "Downloading" or "Applying" or "Cancelling" ? "Interrupted" : phase,
+            unchanged.Phase);
+
+        void InstallVersions()
+        {
+            fixture.InstallSimpleApp(layout, "1.0.0");
+            fixture.InstallSimpleApp(layout, "1.1.0");
+        }
+    }
+
+    [Fact]
+    public async Task BomConfigurationSupportsInventoryAppRemovalAndLauncherRemoval()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var payload = await fixture.AddApp();
+        var app = Path.GetDirectoryName(payload)!;
+        var json = await File.ReadAllTextAsync(fixture.Configuration);
+        await File.WriteAllTextAsync(fixture.Configuration, json, new System.Text.UTF8Encoding(true));
+        Assert.Single(InstalledAppInventory.Read(fixture.Configuration).Folders);
+
+        var plan = Reader(fixture).ReadAppRemoval("fixture", app, default);
+        await File.WriteAllTextAsync(fixture.Configuration, json, new System.Text.UTF8Encoding(false));
+        Assert.Throws<PortableUninstall.Refused>(() => Reader(fixture).ApplyAppRemoval(plan, includeData: false));
+        Assert.True(File.Exists(payload));
+        await File.WriteAllTextAsync(fixture.Configuration, json, new System.Text.UTF8Encoding(true));
+        plan = Reader(fixture).ReadAppRemoval("fixture", app, default);
+        Assert.False(Reader(fixture).ApplyAppRemoval(plan, includeData: false).Incomplete);
+        Assert.False(File.Exists(payload));
+
+        var uninstall = fixture.Plan();
+        Assert.Empty(uninstall.Blocks);
+        await File.WriteAllTextAsync(fixture.Configuration, json, new System.Text.UTF8Encoding(false));
+        Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(uninstall));
+        Assert.True(File.Exists(fixture.Configuration));
+        await File.WriteAllTextAsync(fixture.Configuration, json, new System.Text.UTF8Encoding(true));
+        uninstall = fixture.Plan();
+        Assert.Equal(0, fixture.Execute(uninstall));
+        Assert.False(File.Exists(fixture.Configuration));
+    }
+
+    [Theory]
+    [InlineData("current", "operation")]
+    [InlineData("previous", "operation")]
+    [InlineData("all", "operation")]
+    [InlineData("current", "swap.json")]
+    [InlineData("previous", "swap.json")]
+    [InlineData("all", "swap.json")]
+    [InlineData("current", "transaction.json")]
+    [InlineData("previous", "transaction.json")]
+    [InlineData("all", "transaction.json")]
+    [InlineData("current", "reinstall.json")]
+    [InlineData("previous", "reinstall.json")]
+    [InlineData("all", "reinstall.json")]
+    public async Task LiveWorkAndRecoveryKeepFilesInEveryRemovalScope(string scope, string work)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc");
+        fixture.InstallSimpleApp(layout, "1.0.0");
+        var current = fixture.InstallSimpleApp(layout, "1.1.0");
+        var previous = Path.Combine(layout.Previous, Path.GetFileName(current));
+        var path = scope switch { "current" => layout.Root, "previous" => layout.Previous, _ => null };
+        var reader = Reader(fixture);
+        var approved = reader.ReadAppRemoval("fixture", path, default);
+        var id = Guid.NewGuid().ToString("N");
+        var registry = new OperationRegistry(Path.Combine(fixture.Settings().StateRootDir, "operations"));
+        var selection = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", "1.1.0");
+        using var operation = work == "operation" ? registry.Begin(id, RuntimeIdentities.Current(), selection, command: "repair") : null;
+        operation?.Phase("Downloading");
+        var journal = Path.Combine(layout.StateDirectory, work);
+        switch (work)
+        {
+            case "swap.json":
+                await JsonFiles.WriteAsync(journal, new SimpleFolderSwap.Journal(id, id, true,
+                    layout.ReadInstallation(layout.Root)!.Stamp, true, layout.ReadInstallation(layout.Previous)!.Stamp,
+                    Rollback: false, Committed: false));
+                break;
+            case "transaction.json":
+                await JsonFiles.WriteAsync(journal, new UpdateTransactionJournal { Status = UpdateTransactionStatus.Applying });
+                break;
+            case "reinstall.json":
+                await JsonFiles.WriteAsync(journal, new Gui.PortableInstallLocation.ReinstallIntent(id, layout.Root, "source", new string('A', 64)));
+                break;
+        }
+        var content = operation is null ? await File.ReadAllBytesAsync(journal) : null;
+        var blocked = reader.ReadAppRemoval("fixture", path, default);
+        Assert.Equal(approved.Targets.Length, blocked.Targets.Length);
+        Assert.All(blocked.Targets, target =>
+        {
+            Assert.Contains(operation is null ? work : id, target.Block);
+            Assert.Contains("단계", target.Block);
+            Assert.Contains("시각", target.Block);
+        });
+        Assert.True(reader.ApplyAppRemoval(approved, includeData: true).Incomplete);
+        Assert.Equal("1.1.0", await File.ReadAllTextAsync(current));
+        Assert.Equal("1.0.0", await File.ReadAllTextAsync(previous));
+        if (content is not null) Assert.Equal(content, await File.ReadAllBytesAsync(journal));
+    }
+
     [Fact]
     public async Task CurrentUsersAppOnInheritedModifyAclCanBeRemoved()
     {

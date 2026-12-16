@@ -37,6 +37,29 @@ public sealed class LauncherOperationTests : IDisposable
         registry.Cancel(id, owner); operation.Finish(true);
         Assert.Equal("Completed", registry.Inspect(id, owner).Phase);
     }
+
+    [Fact]
+    public async Task WindowsRelocationAllowsSameAccountToArchiveStoppedWorkFromPreviousSession()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var registry = new OperationRegistry(root);
+        var id = Guid.NewGuid().ToString("N");
+        var relogged = owner with { Session = "new-session" };
+        using (var operation = registry.Begin(id, owner, Release))
+        {
+            Assert.Null(Assert.Throws<RelocationBlockedException>(() => registry.RequireRelocationIdle(Release, relogged)).Operation);
+            operation.Phase("Applying");
+        }
+        Assert.Null(Assert.Throws<RelocationBlockedException>(() =>
+            registry.RequireRelocationIdle(Release, relogged with { Owner = "another" })).Operation);
+        var stopped = Assert.Throws<RelocationBlockedException>(() => registry.RequireRelocationIdle(Release, relogged)).Operation;
+        Assert.NotNull(stopped);
+        Assert.Equal("Interrupted", stopped.Phase);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            registry.ResolveRelocationRecordAsync(stopped, relogged, () => throw new Exception("Unexpected resume")));
+        await registry.ResolveRelocationRecordAsync(stopped, relogged, resume: null);
+        Assert.Equal("Discarded", registry.Inspect(id, owner).Phase);
+    }
     [Fact]
     public void RestartNeverConvertsActiveRecordsIntoSuccessAndSelectionIsPinned()
     {
