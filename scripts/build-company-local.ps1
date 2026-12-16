@@ -11,17 +11,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$python = Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$python = $null
 $pythonArguments = @()
-if ($python) {
-    $pythonArguments = @('-3')
-} else {
-    $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-}
-if ($python) {
-    $versionProbe = & $python.Source @pythonArguments --version 2>$null
-    if ($LASTEXITCODE -ne 0 -or $versionProbe -notmatch '^Python 3\.(?:1[0-9]|[2-9][0-9])\.') {
-        $python = $null
+foreach ($candidate in @(Get-Command python.exe, py.exe -All -CommandType Application -ErrorAction SilentlyContinue)) {
+    if ($candidate.Source -match '\\Microsoft\\WindowsApps\\') { continue }
+    $candidateArguments = @()
+    if ($candidate.Name -eq 'py.exe') { $candidateArguments = @('-3') }
+    $versionProbe = & $candidate.Source @candidateArguments --version 2>$null
+    if ($LASTEXITCODE -eq 0 -and $versionProbe -match '^Python 3\.(?:1[0-9]|[2-9][0-9])\.') {
+        $python = $candidate
+        $pythonArguments = $candidateArguments
+        break
     }
 }
 if (!$python) {
