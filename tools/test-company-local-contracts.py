@@ -112,6 +112,16 @@ def build_failure_guidance(work):
         ("error MSB3021: 다른 프로세스가 파일을 사용 중입니다.", "파일 사용 중", "편집기"),
         ("error MSB3021: [WinError 5]", "권한 부족", "쓰기 권한"),
         ("Access is denied.", "권한 부족", "쓰기 권한"),
+        (f'{work}/probe.proj(4,5): error MSB3021: Unable to copy file "source.txt" to '
+         f'"{private}". Access to the path \'{private}\' is denied.', "권한 부족", "쓰기 권한"),
+        (f'{work}/probe.proj(4,5): error MSB3021: "source.txt" 파일을 "{private}"(으)로 복사할 수 없습니다. '
+         f"'{private}' 경로에 대한 액세스가 거부되었습니다.", "권한 부족", "쓰기 권한"),
+        (f'{work}/probe.proj(4,5): error MSB3021: Unable to copy file "source.txt" to '
+         f'"{private}". The process cannot access the file \'{private}\' because it is being used by another process.',
+         "파일 사용 중", "편집기"),
+        (f'{work}/probe.proj(4,5): error MSB3021: Unable to copy file "source.txt" to '
+         f'"{private}". There is not enough space on the disk. : \'{private}\'',
+         "디스크 공간 부족", "D:"),
         (f"{compiler_file}(12,8): error CS1002: ; expected", "C# 컴파일 오류", "src/Launcher.cs:12 · CS1002"),
         ("error NETSDK1047: synthetic failure", "종료 코드 1", "NETSDK1047"),
     )

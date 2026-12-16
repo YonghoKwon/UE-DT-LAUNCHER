@@ -176,8 +176,9 @@ BUILD_FAILURES = (
     (r"being used by another process|used by another program|sharing violation|lock violation|"
      r"(?:다른|또 다른)\s*(?:프로세스|프로그램)[^\r\n]*사용 중|공유 위반|잠금 위반",
      {32, 33}, {errno.EBUSY}, "locked"),
-    (r"access (?:is )?denied|permission denied|unauthorizedaccessexception|"
-     r"액세스가?\s*거부|접근이?\s*거부|권한이?\s*(?:없|부족)",
+    (r"access (?:is )?denied|access to the path [^\r\n]+? is denied|"
+     r"permission denied|unauthorizedaccessexception|"
+     r"(?:액세스|접근)(?:가|이)?\s*(?:[^\r\n]+?\s+)?거부|권한이?\s*(?:없|부족)",
      {5, 1314}, {errno.EACCES, errno.EPERM}, "permission"),
 )
 COMPILER_LOCATION = re.compile(
