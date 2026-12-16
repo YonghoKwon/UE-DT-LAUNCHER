@@ -609,9 +609,10 @@ public sealed partial class OperationsConsole
     private static string CredentialStatus(bool revoked, bool expired) =>
         revoked ? "폐기됨" : expired ? "만료" : "사용 중";
 
-    private void WriteHiddenRegistrations(int revoked, int expired)
+    private void WriteHiddenRegistrations(int revoked, int expired, int noCredential = 0)
     {
-        output.WriteLine($"폐기 {revoked}개 숨김" + (expired == 0 ? "" : $" · 만료 {expired}개 숨김"));
+        output.WriteLine($"폐기 {revoked}개 숨김" + (expired == 0 ? "" : $" · 만료 {expired}개 숨김") +
+            (noCredential == 0 ? "" : $" · 자격 없음 {noCredential}개 숨김"));
     }
 
     private async Task CredentialsAsync(CancellationToken token)

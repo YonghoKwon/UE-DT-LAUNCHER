@@ -41,12 +41,13 @@ public sealed partial class OperationsConsole
         }
         var revoked = clients.Count(row => row.Status == "폐기됨");
         var expired = clients.Count(row => row.Status == "만료");
-        var visible = clients.Where(row => row.Status is "사용 중" or "키 없음").ToArray();
+        var visible = clients.Where(row => row.Status == "사용 중").ToArray();
+        var hidden = clients.Length > visible.Length;
         WriteRows(visible);
-        if (revoked + expired > 0) WriteHiddenRegistrations(revoked, expired);
+        if (hidden) WriteHiddenRegistrations(revoked, expired, clients.Length - visible.Length - revoked - expired);
         var pick = "목록 번호 또는 id:<등록 ID>";
         var back = " [Enter 또는 0 돌아가기]";
-        var answer = await PromptAsync(pick + (revoked + expired > 0 ? " | a 모두 보기" : "") + back, token);
+        var answer = await PromptAsync(pick + (hidden ? " | a 모두 보기" : "") + back, token);
         var showAll = answer is "a" or "A";
         if (showAll)
         {
