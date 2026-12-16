@@ -11,6 +11,9 @@ import subprocess
 import urllib.error
 import urllib.request
 import zipfile
+from ci_text import configure_console
+
+configure_console()
 
 SDK_HASH = "cce1dc5cfb2c5b73ddd9d3658f6009deb85be3a58dbec44a6dfe3910bb32b044ad2fc6bb28c77aded70c73270a204d207fe790dcb82ffca6c7b42c1335b51c21"
 WHEEL = "pyelftools-0.32-py3-none-any.whl"
@@ -130,7 +133,7 @@ def snapshot_source(repo, git, work):
     prior = subprocess.check_output([git, "status", "--porcelain", "--untracked-files=all"], cwd=repo)
     if prior:
         raise ValueError("저장되지 않은 소스 변경이 있습니다. 깨끗한 회사 Git checkout에서 실행하세요.")
-    commit = subprocess.check_output([git, "rev-parse", "--verify", "HEAD"], cwd=repo, text=True).strip()
+    commit = subprocess.check_output([git, "rev-parse", "--verify", "HEAD"], cwd=repo, encoding="ascii").strip()
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("소스 커밋을 확인하세요.")
     source = work / "source"

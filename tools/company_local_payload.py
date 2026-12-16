@@ -45,7 +45,7 @@ def elf_audit(inventory):
 
 
 def audit_bundle(archive, _scratch):
-    with tarfile.open(archive, "r:gz") as package:
+    with tarfile.TarFile.gzopen(archive, "r") as package:
         files, directories = {}, set()
         for member in package:
             parts = PurePosixPath(member.name).parts

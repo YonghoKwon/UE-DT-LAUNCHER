@@ -13,11 +13,11 @@ import re
 from ci_text import configure_console
 from short_rollout_guide import VALUES
 
+configure_console()
 REPO = Path(__file__).resolve().parents[1]
 
 
 def main():
-    configure_console()
     if os.name != "nt":
         raise SystemExit("This proof runs on Windows.")
     system = Path(os.environ["SystemRoot"])
@@ -34,7 +34,7 @@ def main():
         values_file.write_text(json.dumps({name: field[1] for name, field in VALUES.items()},
                                           ensure_ascii=False), encoding="utf-8")
         env = {**os.environ, "PATH": path, "LOCALAPPDATA": str(appdata), "TEMP": str(root), "TMP": str(root)}
-        commit = subprocess.check_output([git / "git.exe", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+        commit = subprocess.check_output([git / "git.exe", "rev-parse", "HEAD"], cwd=REPO, encoding="ascii").strip()
         result = subprocess.run([system / "System32/cmd.exe", "/d", "/c", "Build-Company.cmd"],
                                 cwd=REPO, env=env, input=b"\r\n\r\n\r\n", stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=20 * 60)

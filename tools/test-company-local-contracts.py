@@ -115,7 +115,7 @@ def nested_archive():
     with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("UeDtLauncher.exe", bundle)
     outer = io.BytesIO()
-    with tarfile.open(fileobj=outer, mode="w:gz") as archive:
+    with tarfile.TarFile.gzopen(None, mode="w", fileobj=outer) as archive:
         member = tarfile.TarInfo("nested.zip")
         member.size = len(zipped.getvalue())
         archive.addfile(member, io.BytesIO(zipped.getvalue()))

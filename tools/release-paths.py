@@ -7,6 +7,9 @@ import tarfile
 import zipfile
 import zlib
 from pathlib import Path
+from ci_text import configure_console
+
+configure_console()
 
 BUNDLE_SIGNATURE = bytes.fromhex("8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae")
 CODEVIEW = re.compile(rb"RSDS.{20}([ -~\x80-\xff]{3,1024}\.pdb)\x00", re.DOTALL | re.IGNORECASE)
@@ -92,7 +95,7 @@ def findings(data, paths, historical=False, depth=0):
                 if not member.is_dir():
                     yield from findings(archive.read(member), paths, historical, depth + 1)
     elif data.startswith(b"\x1f\x8b"):
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        with tarfile.TarFile.gzopen(None, mode="r", fileobj=io.BytesIO(data)) as archive:
             for member in archive:
                 if member.isfile():
                     with archive.extractfile(member) as stream:

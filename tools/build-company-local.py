@@ -22,6 +22,7 @@ from company_local_prerequisites import (
 import company_local_payload as payload
 from company_local_payload import guide
 
+configure_console()
 REPO = Path(__file__).resolve().parents[1]
 STORE = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "UE-DT-Launcher"
 BUILD_HOME = STORE / "CompanyBuild"
@@ -270,7 +271,6 @@ def save_release(work, output, assets, version, commit, values):
 
 
 def main():
-    configure_console()
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true")
