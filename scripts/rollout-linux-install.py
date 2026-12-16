@@ -539,25 +539,42 @@ def auto_secure_upload(upload):
             os.close(up_fd)
 
 
-def install_short_command(launcher, config):
+def install_short_command(launcher, config, required=False):
     try:
         probe = subprocess.run(
             [str(launcher), "install-cli", "--help"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
         if probe.returncode != 0 or b"install-cli" not in probe.stdout:
-            return
-        result = subprocess.run(
-            [str(launcher), "install-cli", "--launcher", str(launcher), "--config", str(config)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        output = result.stdout.decode("utf-8", errors="replace").strip()
-        if result.returncode == 0:
-            if output:
-                message(output)
-            return
-        detail = result.stderr.decode("utf-8", errors="replace").strip() or output or "rc={}".format(result.returncode)
+            if not required:
+                return 0
+            rc = probe.returncode or 4
+            detail = "승인 ZIP의 런처가 install-cli를 지원하는지 확인하세요."
+        else:
+            result = subprocess.run(
+                [str(launcher), "install-cli", "--launcher", str(launcher), "--config", str(config)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            output = result.stdout.decode("utf-8", errors="replace").strip()
+            if result.returncode == 0:
+                if output:
+                    message(output)
+                return 0
+            rc = result.returncode
+            detail = result.stderr.decode("utf-8", errors="replace").strip() or output or "rc={}".format(rc)
     except subprocess.TimeoutExpired:
+        rc = 124
         detail = "{} install-cli 응답을 기다리다 시간이 초과됐습니다.".format(launcher)
+    except OSError as error:
+        if not required:
+            raise
+        rc = 1
+        detail = str(error)
+    if required:
+        message("~/bin/uedt-linux 등록 실패 · " + detail.splitlines()[0], sys.stderr)
+        message("기존 명령 파일과 등록 요청은 직접 지우지 마세요. 위 원인을 해결한 뒤 같은 uedt-linux-install 명령을 실행하세요.",
+                sys.stderr)
+        return rc if rc > 0 else 128 - rc
     message("안내 · ~/bin/uedt-linux 설치를 건너뛰었습니다(런처 설치와 등록은 계속됩니다): " + detail, sys.stderr)
+    return 0
 
 
 def new_install(upload, install_root, name):
@@ -691,7 +708,9 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None, *
                 return rc
             publish(receipt, portable["file_digest"](launcher, portable["ARCHIVE_LIMIT"]).encode("ascii"))
         if rejection is None:
-            install_short_command(launcher, config)
+            rc = install_short_command(launcher, config, required=request_only)
+            if rc:
+                return rc
 
         directory_path(request)
         if request.exists():

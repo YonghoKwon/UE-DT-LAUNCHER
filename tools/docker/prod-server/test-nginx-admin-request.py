@@ -58,24 +58,34 @@ def main():
             return result.stdout
 
         def wait_http(host, expected):
+            header = ["-H", "Host: " + host] if host else []
             for _ in range(30):
                 response = subprocess.check_output(
-                    ["curl", "--noproxy", "*", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
-                     "-H", "Host: " + host, "http://127.0.0.1/api/v1/catalog"]).decode("ascii")
+                    ["curl", "--http1.0", "--noproxy", "*", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
+                     *header, "http://127.0.0.1/api/v1/catalog"]).decode("ascii")
                 if response == expected:
                     return
                 time.sleep(.1)
             raise AssertionError((host, expected, response))
 
-        other.write_text("server { listen 80 default_server; server_name old.example; return 204; }\n")
+        other.write_text("server { listen 80; server_name old.example; return 204; }\n")
         subprocess.run(["nginx"], env=env, check=True)
         try:
             candidate.write_text(fixture)
-            assert "backup=" not in execute(0)
-            assert "server_name " + HOST + ";" in site.read_text()
-            assert "default_server" in other.read_text()
-            wait_http(HOST, "401")
-            wait_http("old.example", "204")
+            for listen in ("listen 80;", "listen 80 default_server;"):
+                if site.exists():
+                    site.unlink()
+                default = "server { " + listen + " server_name old.example; return 204; }\n"
+                other.write_text(default)
+                for attempt in range(2):
+                    stdout = execute(0)
+                    assert ("backup=" in stdout) == (attempt == 1), stdout
+                    assert "server_name " + HOST + ";" in site.read_text()
+                    assert "default_server" not in site.read_text()
+                    assert other.read_text() == default
+                    wait_http(HOST, "401")
+                    for host in ("old.example", "unmapped.example", ""):
+                        wait_http(host, "204")
 
             site.unlink()
             other.unlink()

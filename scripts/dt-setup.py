@@ -1598,8 +1598,13 @@ source_file=/root/ue-dt-updates.candidate
 host=APPROVED_HOST
 [ -f "$source_file" ] && [ ! -L "$source_file" ] && [ ! -L "$site" ] || exit 1
 backup=
+named_site=true
 if [ -e "$site" ]; then
     [ -f "$site" ] || exit 1
+    if ! grep -Fxq '    # uedt-admin-request: named site' "$site" &&
+       ! { grep -Fxq '    listen 80;' "$site" && grep -Fxq "    server_name $host;" "$site"; }; then
+        named_site=false
+    fi
     backup=$(mktemp /etc/nginx/ue-dt-updates.before.XXXXXXXX)
     cp -a -- "$site" "$backup"
     printf 'backup=%s\n' "$backup"
@@ -1607,16 +1612,16 @@ fi
 candidate=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.XXXXXXXX)
 trap 'rm -f -- "$candidate"' EXIT
 install -o root -g root -m 0644 "$source_file" "$candidate"
-if [ -z "$backup" ]; then
+if [ "$named_site" = true ]; then
     sed -i -e 's/^    listen 80 default_server;$/    listen 80;/' \
-           -e "s/^    server_name _;$/    server_name $host;/" "$candidate"
+           -e "s/^    server_name _;$/    # uedt-admin-request: named site\n    server_name $host;/" "$candidate"
     grep -Fx "    server_name $host;" "$candidate" >/dev/null
 fi
 mv -T -- "$candidate" "$site"
 if result=$(nginx -t 2>&1); then status=0; else status=$?; fi
 printf '%s\n' "$result"
 if [ "$status" -ne 0 ] ||
-   { [ -z "$backup" ] && grep -Fq "conflicting server name \"$host\" on " <<<"$result"; } ||
+   { [ "$named_site" = true ] && grep -Fq "conflicting server name \"$host\" on " <<<"$result"; } ||
    ! systemctl reload nginx; then
     if [ -n "$backup" ]; then
         cp -a -- "$backup" "$candidate"
@@ -1640,7 +1645,7 @@ restore=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.restore.XXXXXXXX) &&
 """
     lines = [
         "Keep any separate nginx port-80 default vhost and preserve its original file.",
-        "If the site file is absent, the new vhost serves the approved public hostname.",
+        "A new site serves the approved public hostname and keeps that role when reapplied.",
         "Proxy signed Catalog, challenge and release requests to 127.0.0.1:18500.",
         "Use {} for legacy static clients at {}.".format(mode, config["publicUrl"]),
         "",
