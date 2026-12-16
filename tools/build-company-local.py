@@ -12,8 +12,8 @@ from uuid import uuid4
 
 from ci_text import configure_console
 from company_local_prerequisites import (
-    AUTH_ERROR, READER_PROJECT, SBOM_VERSION, TARGETS, VERSION, WHEEL, WHEEL_HASH, WHEEL_URL,
-    RestoreError, check_wheel, digest, dotnet_environment, fetch, find_dotnet,
+    READER_PROJECT, SBOM_VERSION, TARGETS, VERSION, WHEEL, WHEEL_PATH,
+    RestoreError, check_wheel, digest, dotnet_environment, find_dotnet,
     prepare_offline, restore, restore_target, snapshot_source, verify_offline,
 )
 import company_local_payload as payload
@@ -92,32 +92,20 @@ def run_prerequisites(args, work, sdk_version, offline):
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         dotnet = None
         rows[".NET SDK"] = (False, "", str(error))
-    wheel = work / WHEEL
-    online_wheel_error = None
+    wheel = None
     offline_message = ""
     mode = "온라인"
-    if not args.offline_only:
-        try:
-            fetch(WHEEL_URL, wheel, WHEEL_HASH)
-        except (OSError, ValueError) as error:
-            online_wheel_error = error
-    if args.offline_only or online_wheel_error is not None:
-        if isinstance(online_wheel_error, ValueError) or (
-                online_wheel_error is not None and AUTH_ERROR.search(str(online_wheel_error))):
-            offline_message = "온라인 검사 도구의 신뢰 오류 · 승인된 Python 원본과 CA를 확인하세요."
-        try:
-            wheel = check_wheel(offline / WHEEL)
-        except ValueError as error:
-            wheel = None
-            rows["ELF 검사"] = (False, "", str(error) + (f" · {offline_message}" if offline_message else ""))
-    if wheel:
-        rows["ELF 검사"] = (True, f"pyelftools 0.32{(' · ' + offline_message) if offline_message else ''}", "")
+    try:
+        wheel = check_wheel((offline / WHEEL) if args.offline_only else ((source or REPO) / WHEEL_PATH))
+        rows["ELF 검사"] = (True, "pyelftools 0.32 · SHA-256 확인", "")
+    except (OSError, ValueError):
+        rows["ELF 검사"] = (False, "", "소스 또는 반입 폴더의 pyelftools 0.32 wheel을 확인하세요.")
     env = nuget_config = sbom = None
     if dotnet and source:
         online_work = work / "online"
         if not args.offline_only:
             try:
-                env = dotnet_environment(online_work, dotnet)
+                env = dotnet_environment(online_work, dotnet, isolated=False)
                 nuget_config = args.nuget_config
                 sbom = restore(dotnet, source, env, online_work, nuget_config)
             except RestoreError as error:

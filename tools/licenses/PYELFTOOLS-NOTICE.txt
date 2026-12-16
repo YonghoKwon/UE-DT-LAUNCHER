@@ -1,4 +1,5 @@
 pyelftools 0.32 (https://github.com/eliben/pyelftools/tree/v0.32)
+Wheel source: https://pypi.org/project/pyelftools/0.32/#files
 
 Original pyelftools LICENSE:
 

@@ -15,7 +15,7 @@ import zipfile
 SDK_HASH = "cce1dc5cfb2c5b73ddd9d3658f6009deb85be3a58dbec44a6dfe3910bb32b044ad2fc6bb28c77aded70c73270a204d207fe790dcb82ffca6c7b42c1335b51c21"
 WHEEL = "pyelftools-0.32-py3-none-any.whl"
 WHEEL_HASH = "013df952a006db5e138b1edf6d8a68ecc50630adbd0d83a2d41e7f846163d738"
-WHEEL_URL = "https://files.pythonhosted.org/packages/af/43/700932c4f0638c3421177144a2e86448c0d75dbaee2c7936bda3f9fd0878/" + WHEEL
+WHEEL_PATH = Path("tools/vendor") / WHEEL
 BOOTSTRAP_FILES = (
     ("python-3.12.10-amd64.exe", "https://www.python.org/ftp/python/3.12.10/",
      "67b5635e80ea51072b87941312d00ec8927c4db9ba18938f7ad2d27b328b95fb"),
@@ -84,11 +84,12 @@ def check_wheel(path):
     return path
 
 
-def dotnet_environment(work, dotnet):
-    return {**os.environ, "DOTNET_ROOT": str(dotnet.parent), "DOTNET_CLI_HOME": str(work / "dotnet-home"),
-            "DOTNET_GENERATE_ASPNET_CERTIFICATE": "false", "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-            "DOTNET_NOLOGO": "1", "NUGET_PACKAGES": str(work / "packages"),
-            "NUGET_HTTP_CACHE_PATH": str(work / "http-cache")}
+def dotnet_environment(work, dotnet, *, isolated=True):
+    env = {**os.environ, "DOTNET_ROOT": str(dotnet.parent), "DOTNET_CLI_HOME": str(work / "dotnet-home"),
+           "DOTNET_GENERATE_ASPNET_CERTIFICATE": "false", "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"}
+    if isolated:
+        env.update(NUGET_PACKAGES=str(work / "packages"), NUGET_HTTP_CACHE_PATH=str(work / "http-cache"))
+    return env
 
 
 def unpack_sdk(archive, destination):
@@ -206,8 +207,7 @@ def prepare_offline(output, source, work, sdk_version, config):
     sdk_name = sdk_zip(sdk_version)
     sdk_archive = work / sdk_name
     fetch(f"https://builds.dotnet.microsoft.com/dotnet/Sdk/{sdk_version}/{sdk_name}", sdk_archive, SDK_HASH, "sha512")
-    wheel = work / WHEEL
-    fetch(WHEEL_URL, wheel, WHEEL_HASH)
+    wheel = check_wheel(source / WHEEL_PATH)
     dotnet = unpack_sdk(sdk_archive, work / "sdk")
     env = dotnet_environment(work, dotnet)
     restore(dotnet, source, env, work, config)
@@ -224,8 +224,8 @@ def prepare_offline(output, source, work, sdk_version, config):
                 shutil.copyfile(package, target)
             elif digest(target) != digest(package):
                 raise ValueError(f"패키지 원본이 두 개입니다 · {package.name}")
-    for path in (sdk_archive, wheel):
-        path.rename(prepared / path.name)
+    sdk_archive.rename(prepared / sdk_archive.name)
+    shutil.copyfile(wheel, prepared / wheel.name)
     (prepared / "NuGet.Config").write_bytes(OFFLINE_CONFIG.encode("ascii"))
     checksum = import_module("write-release-checksums")
     checksum.write_manifest(prepared)
