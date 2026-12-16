@@ -11,7 +11,7 @@ import tempfile
 import re
 
 from ci_text import configure_console
-from short_rollout_guide import VALUES
+from short_rollout_guide import VALUES, split_steps
 
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
@@ -91,7 +91,7 @@ def main():
         assert {file.name for file in upload.iterdir()} == expected
         assert "회사 로컬 빌드" in guide and "github.com" not in guide.lower()
         linux = guide.split("## 4.", 1)[1].split("## 5.", 1)[0]
-        files_step = linux.split("### 3/8", 1)[1].split("### ", 1)[0]
+        files_step = dict(split_steps(linux))["3/8 파일 두 개 받기"]
         assert "[설치 파일](install/) 폴더에 있는 `launcher-linux-x64.zip`" in files_step
         assert "[설치 파일](install/) 폴더에 있는 `launcher-win-x64.zip`" in guide
         build = json.loads((release / "install/BUILD-INFO.json").read_bytes())
