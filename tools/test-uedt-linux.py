@@ -27,6 +27,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "uedt-linux"
+SERVER_SCRIPT = REPO / "packaging/linux/dt-setup/tools/uedt-server"
 ROUTES = {
     "status": ("cmd_status", ()), "disk status": ("cmd_disk_status", ()),
     "location": ("cmd_location", ()), "location show": ("cmd_location", ("show",)),
@@ -35,6 +36,25 @@ ROUTES = {
     "enroll-finish": ("cmd_enroll_finish", ()), "enroll-retry": ("cmd_enroll_retry", ()),
     "adopt": ("cmd_adopt", ()), "uninstall": ("cmd_uninstall", ()), "log clean": ("cmd_log_clean", ()),
 }
+
+
+def test_device_banner():
+    if platform.system() != "Linux":
+        return
+    for script, role in ((SCRIPT, "Linux PC"), (SERVER_SCRIPT, "패키징 서버")):
+        main = runpy.run_path(str(script))["main"]
+        for tty, redirected in ((True, None), (True, "stdin"), (True, "stdout"), (True, "stderr"), (False, None)):
+            streams = {name: io.StringIO() for name in ("stdin", "stdout", "stderr")}
+            for name, stream in streams.items():
+                stream.isatty = lambda name=name: tty and name != redirected
+            with patch.multiple(sys, **streams), patch("socket.gethostname", return_value="demo-host"), \
+                    patch("pwd.getpwuid", return_value=SimpleNamespace(pw_name="demo-ops")):
+                assert main(["--help"]) == 0
+            lines = streams["stdout"].getvalue().splitlines()
+            expected = "[{}] demo-host · demo-ops".format(role)
+            assert (lines[0] == expected) == (tty and redirected is None), lines
+            assert lines[-1].endswith("help <명령>"), lines
+    print("PASS terminal device headers and redirected output")
 
 
 def test_syntax_and_py36_compat():
@@ -350,6 +370,27 @@ def test_linux_behavior():
         assert "uedt-linux update" in err, err
         print("PASS legacy disk status gives update guidance without Unknown command")
 
+        failed = inst1 / "launcher-update-state"
+        failed.mkdir(mode=0o700)
+        rejected = failed / "general.json"
+        rejected.write_text('{"schema":1,"failures":[{"reason":"candidate-exited"}]}', encoding="utf-8")
+        rejected.chmod(0o600)
+        old_binary = legacy_bin.read_bytes()
+        legacy_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "if sys.argv[1] != '--active-launcher-path': sys.exit(99)\n"
+            "sys.stderr.buffer.write('활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다.\\n'.encode())\n"
+            "sys.exit(1)\n", encoding="utf-8")
+        for action in (["status"], ["disk", "status"], ["location"], ["uninstall", "--plan"]):
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), *action, "--launcher", str(legacy_bin), "--config", str(cfg1)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            error = result.stderr.decode("utf-8")
+            assert result.returncode == 1 and "활성 슬롯이 없습니다" in error and "uedt-linux update" in error, error
+        legacy_bin.write_bytes(old_binary)
+        print("PASS first failed update gives recovery guidance in all four legacy commands")
+
         # Test 0775 parent directory gives exact blocked path and chmod command
         bad_dir = root / "bad-0775"
         bad_dir.mkdir(mode=0o700)
@@ -643,6 +684,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--launcher", type=Path, help="Published Linux launcher for forwarded options")
     options = parser.parse_args()
+    test_device_banner()
     test_syntax_and_py36_compat()
     test_help()
     if platform.system() == "Linux":

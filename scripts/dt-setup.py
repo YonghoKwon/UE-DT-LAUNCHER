@@ -1590,12 +1590,53 @@ def admin_request(config, state, bundle, directory):
     mode = config["nginxMode"]
     candidate = "nginx/{}/ue-dt-updates.conf".format(mode)
     snippet = "nginx/uedt-signed-proxy.inc"
-    root_commands = r"""set -eu
-site=/etc/nginx/conf.d/ue-dt-updates.conf; test -f "$site" && test ! -L "$site" && test -f /root/ue-dt-updates.candidate && test ! -L /root/ue-dt-updates.candidate || exit 1; backup=$(mktemp /etc/nginx/ue-dt-updates.before.XXXXXXXX); cp -a -- "$site" "$backup"; printf 'backup=%s\n' "$backup"
-candidate=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.XXXXXXXX); install -o root -g root -m 0644 /root/ue-dt-updates.candidate "$candidate"; mv -T -- "$candidate" "$site"
-if ! (nginx -t && systemctl reload nginx); then restore=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.restore.XXXXXXXX); cp -a -- "$backup" "$restore"; mv -T -- "$restore" "$site"; nginx -t && systemctl reload nginx; exit 1; fi
+    host = config["publicUrl"][len("http://"):].lower().rstrip(".")
+    root_commands = r"""(
+set -eu
+site=/etc/nginx/conf.d/ue-dt-updates.conf
+source_file=/root/ue-dt-updates.candidate
+host=APPROVED_HOST
+[ -f "$source_file" ] && [ ! -L "$source_file" ] && [ ! -L "$site" ] || exit 1
+backup=
+named_site=true
+if [ -e "$site" ]; then
+    [ -f "$site" ] || exit 1
+    if ! grep -Fxq '    # uedt-admin-request: named site' "$site" &&
+       ! { grep -Fxq '    listen 80;' "$site" && grep -Fxq "    server_name $host;" "$site"; }; then
+        named_site=false
+    fi
+    backup=$(mktemp /etc/nginx/ue-dt-updates.before.XXXXXXXX)
+    cp -a -- "$site" "$backup"
+    printf 'backup=%s\n' "$backup"
+fi
+candidate=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.XXXXXXXX)
+trap 'rm -f -- "$candidate"' EXIT
+install -o root -g root -m 0644 "$source_file" "$candidate"
+if [ "$named_site" = true ]; then
+    sed -i -e 's/^    listen 80 default_server;$/    listen 80;/' \
+           -e "s/^    server_name _;$/    # uedt-admin-request: named site\n    server_name $host;/" "$candidate"
+    grep -Fx "    server_name $host;" "$candidate" >/dev/null
+fi
+mv -T -- "$candidate" "$site"
+if result=$(nginx -t 2>&1); then status=0; else status=$?; fi
+printf '%s\n' "$result"
+if [ "$status" -ne 0 ] ||
+   { [ "$named_site" = true ] && grep -Fq "conflicting server name \"$host\" on " <<<"$result"; } ||
+   ! systemctl reload nginx; then
+    if [ -n "$backup" ]; then
+        cp -a -- "$backup" "$candidate"
+        mv -T -- "$candidate" "$site"
+    else
+        rm -- "$site"
+    fi
+    if ! (nginx -t && systemctl reload nginx); then
+        printf '%s\n' 'Restored the site file; nginx reload failed.' >&2
+    fi
+    exit 1
+fi
 printf 'Active site: %s\n' "$site"
-"""
+)
+""".replace("APPROVED_HOST", shlex.quote(host))
     restore_command = r"""site=/etc/nginx/conf.d/ue-dt-updates.conf
 backup=/etc/nginx/ue-dt-updates.before.REPLACE_WITH_PRINTED_SUFFIX
 restore=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.restore.XXXXXXXX) &&
@@ -1603,7 +1644,8 @@ restore=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.restore.XXXXXXXX) &&
     nginx -t && systemctl reload nginx
 """
     lines = [
-        "Keep the existing nginx port-80 default vhost and preserve its original file.",
+        "Keep any separate nginx port-80 default vhost and preserve its original file.",
+        "A new site serves the approved public hostname and keeps that role when reapplied.",
         "Proxy signed Catalog, challenge and release requests to 127.0.0.1:18500.",
         "Use {} for legacy static clients at {}.".format(mode, config["publicUrl"]),
         "",
@@ -1628,7 +1670,7 @@ restore=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.restore.XXXXXXXX) &&
         "",
         "Confirm loopback Catalog HTTP 401 before proceeding. Keep the current root session open.",
         "",
-        "Apply (five lines in a root shell):", root_commands,
+        "Apply (in a root shell):", root_commands,
     ])
     if not boot_options()[0]:
         lines.extend(["Only if the handover requires an enabled systemd user manager at boot:",
@@ -1638,6 +1680,9 @@ restore=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.restore.XXXXXXXX) &&
         "After reload (expect HTTP 401):",
         """curl --noproxy '*' -sS --max-time 5 -o /dev/null -w '%{{http_code}}\\n' {}""".format(
             shlex.quote(config["publicUrl"] + CATALOG)),
+        "",
+        "If no backup path was printed, the site file was new. To roll back after a successful apply,",
+        "confirm the site file is still the new configuration, remove it, then run nginx -t and reload nginx.",
         "",
         "Rollback (substitute the printed backup path):", restore_command,
     ])

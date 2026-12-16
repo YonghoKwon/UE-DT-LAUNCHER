@@ -13,6 +13,7 @@ from pathlib import Path
 import pwd
 import re
 import shlex
+import socket
 import stat
 import subprocess
 import sys
@@ -673,6 +674,20 @@ def resolve_active_launcher(base_launcher, config_path, require_slot=False):
         and "Unknown command. Use --help to list supported commands." in stderr_text.splitlines()
     )
     if not legacy_unknown:
+        if res.returncode == 1 and not res.stdout and (
+                "활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다." in stderr_text.splitlines()):
+            marker = base.parent / "launcher-update-state" / (profile + ".json")
+            try:
+                state = read_safe_json(marker)
+            except (CliError, OSError):
+                state = {}
+            if (type(state.get("schema")) is int and state["schema"] == 1 and
+                    all(state.get(key) is None for key in ("active", "previous", "pending", "trial", "recovery")) and
+                    isinstance(state.get("failures"), list) and state["failures"]):
+                raise CliError(
+                    "첫 런처 업데이트 실패 기록이 있고 활성 슬롯이 없습니다. "
+                    "실패한 슬롯은 보존했습니다. 'uedt-linux update'로 다시 확인하고, "
+                    "같은 결과가 나오면 운영자에게 새 런처 게시를 요청하세요.", 1)
         if stderr_text:
             eprint(stderr_text)
         raise CliError("활성 런처를 확인할 수 없습니다.", res.returncode if res.returncode > 0 else 1)
@@ -1717,6 +1732,17 @@ def command_error(key):
 
 
 def main(argv):
+    machine_options = {"--json", "--format", "--output"}
+    if (all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)) and
+            not any(arg.split("=", 1)[0] in machine_options for arg in argv)):
+        host = socket.gethostname()
+        uid = os.geteuid()
+        try:
+            account = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            account = str(uid)
+        banner = "[Linux PC] {} · {}".format(host, account)
+        oprint("".join(char if char.isprintable() else "?" for char in banner))
     requested, remaining = help_arguments(argv)
     if not argv or requested:
         return cmd_help(command_key(remaining))

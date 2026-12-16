@@ -21,39 +21,79 @@ public sealed partial class OperationsConsole
     private async Task ManageRegisteredClientAsync(CancellationToken token)
     {
         output.WriteLine("13 등록 PC");
-        var clients = (await ClientEnrollment.ListClientsAsync(settings)).GroupBy(row => row.ClientId, StringComparer.Ordinal).ToArray();
+        var (rows, tokenStatuses) = await SharedAsync(async store =>
+        {
+            var snapshot = store.Authority.ReadSnapshot();
+            var audit = snapshot.Store.ReadAudit(snapshot).ToArray();
+            var inventory = CredentialAuthority.ClientInventory(snapshot, audit);
+            var now = DateTimeOffset.UtcNow;
+            var listed = await ClientEnrollment.ListClientsAsync(settings, inventory, audit, now);
+            return (listed, inventory.Tokens.ToLookup(c => c.Client,
+                c => CredentialStatus(c.Revoked, CredentialLifecycle.IsExpired(c.ExpiresAtUtc, c.Expired, now)),
+                StringComparer.Ordinal));
+        });
+        var clients = rows.GroupBy(row => row.ClientId, StringComparer.Ordinal)
+            .Select(group => (Group: group, Status: ClientStatus(group))).ToArray();
         if (clients.Length == 0)
         {
             output.WriteLine("등록된 PC가 없습니다.");
             return;
         }
-        output.WriteLine("번호 | 등록 ID (선택 후 주소·권한·키 상세)");
-        for (var index = 0; index < clients.Length; index++)
+        var revoked = clients.Count(row => row.Status == "폐기됨");
+        var expired = clients.Count(row => row.Status == "만료");
+        var visible = clients.Where(row => row.Status == "사용 중").ToArray();
+        var hidden = clients.Length > visible.Length;
+        WriteRows(visible);
+        if (hidden) WriteHiddenRegistrations(revoked, expired, clients.Length - visible.Length - revoked - expired);
+        var pick = "목록 번호 또는 id:<등록 ID>";
+        var back = " [Enter 또는 0 돌아가기]";
+        var answer = await PromptAsync(pick + (hidden ? " | a 모두 보기" : "") + back, token);
+        var showAll = answer is "a" or "A";
+        if (showAll)
         {
-            var rows = clients[index];
-            output.WriteLine($"{index + 1} | {OperationsConsoleTables.Cell(rows.Key, 60)}" + (rows.First().ClientRevoked ? " | 폐기됨" : ""));
+            visible = clients;
+            WriteRows(visible);
+            answer = await PromptAsync(pick + back, token);
         }
-        var answer = await PromptAsync("목록 번호 또는 id:<등록 ID> [Enter 또는 0 돌아가기]", token);
         if (string.IsNullOrWhiteSpace(answer)) return;
         var choice = answer.Trim();
         if (choice == "0") return;
         IGrouping<string, ClientEnrollment.ClientRow>? selected = null;
         if (choice.StartsWith("id:", StringComparison.Ordinal))
-            selected = clients.SingleOrDefault(row => row.Key == choice[3..]);
+            selected = clients.SingleOrDefault(row => row.Group.Key == choice[3..]).Group;
         else if (int.TryParse(choice, NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
-                 number >= 1 && number <= clients.Length)
-            selected = clients[number - 1];
+                 number >= 1 && number <= visible.Length)
+            selected = visible[number - 1].Group;
         if (selected is null)
         {
-            output.WriteLine("폐기되지 않은 등록 PC를 선택하세요.");
+            output.WriteLine("목록의 등록 PC를 선택하세요.");
             return;
         }
         output.WriteLine("등록 ID · " + HumanText.Safe(selected.Key));
-        foreach (var key in selected)
+        foreach (var key in selected.Where(key => showAll || choice.StartsWith("id:", StringComparison.Ordinal) ||
+                                                  !key.KeyRevoked && !key.Expired))
         {
-            var status = key.ClientRevoked || key.KeyRevoked ? "폐기됨" : key.Expired ? "만료" : key.KeyId is null ? "키 없음" : "등록됨";
+            var status = key.KeyId is null && !key.ClientRevoked ? "키 없음" :
+                CredentialStatus(key.ClientRevoked || key.KeyRevoked, key.Expired);
             output.WriteLine($"키 · {HumanText.Safe(key.KeyId ?? "없음")} · {status}");
             output.WriteLine($"  등록 UTC {key.RegisteredAtUtc:O} · 만료 UTC {HumanText.Safe(key.ExpiresAtUtc ?? "미지정")}");
+        }
+
+        string ClientStatus(IGrouping<string, ClientEnrollment.ClientRow> group)
+        {
+            if (group.First().ClientRevoked) return "폐기됨";
+            var statuses = group.Where(key => key.KeyId is not null)
+                .Select(key => CredentialStatus(key.KeyRevoked, key.Expired)).Concat(tokenStatuses[group.Key]).ToArray();
+            if (statuses.Length == 0) return "키 없음";
+            if (statuses.Contains("사용 중")) return "사용 중";
+            return statuses.Contains("만료") ? "만료" : "폐기됨";
+        }
+
+        void WriteRows((IGrouping<string, ClientEnrollment.ClientRow> Group, string Status)[] entries)
+        {
+            output.WriteLine("번호 | 등록 ID | 상태 (선택 후 주소·권한·키 상세)");
+            for (var index = 0; index < entries.Length; index++)
+                output.WriteLine($"{index + 1} | {OperationsConsoleTables.Cell(entries[index].Group.Key, 60)} | {entries[index].Status}");
         }
         var pending = await ClientEnrollment.PendingClientEditAsync(settings);
         if (selected.First().ClientRevoked && (pending is not { Action: "revoke" } || pending.ClientId != selected.Key)) return;

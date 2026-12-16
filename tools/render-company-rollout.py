@@ -438,6 +438,9 @@ $UedtSetup = @{{
         "WINDOWS_PREPARE_SHA": records["prepare-launcher-folder.ps1"][1],
         "WINDOWS_PREPARE_SIZE": str(records["prepare-launcher-folder.ps1"][0]),
         "LINUX_INSTALL_DIR": shlex.quote(str(PurePosixPath(site["linux"]["launcher"]).parent)) if site else '"$HOME/uedt-launcher"',
+        "LINUX_NEW_INSTALL_COMMAND": blocks.linux_new_install_step(
+            shlex.quote(str(PurePosixPath(site["linux"]["launcher"]).parent.parent)) if site else '"$HOME/uedt-launchers"',
+            records["launcher-linux-x64.zip"][1]),
         "LINUX_CONFIG": shlex.quote(site["linux"]["config"]) if site else '"$install_dir/launcher.config.json"',
         "LINUX_LAUNCHER": shlex.quote(site["linux"]["launcher"]) if site else '"$install_dir/UeDtLauncher"',
         "PACKAGE_ACCOUNT": shlex.quote(server) if site else '"$(id -un)"',
