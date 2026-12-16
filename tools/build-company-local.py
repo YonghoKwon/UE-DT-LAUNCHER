@@ -181,7 +181,6 @@ def build_payloads(work, tools, version, sdk_version):
     publish = work / "publish"
     assets = work / "assets"
     assets.mkdir()
-    os.environ["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = str(work / "bundles")
     for target in TARGETS:
         restore_target(dotnet, target, source, env, config, offline)
         subprocess.run([dotnet, "publish", target.project_path(), "--no-restore", "--runtime", target.rid,
@@ -190,11 +189,14 @@ def build_payloads(work, tools, version, sdk_version):
                         f"-p:SourceRevisionId={commit}", "-o", publish / target.name],
                        cwd=source, env=env, check=True)
     reader_output = work / "metadata-reader"
+    reader = reader_output / "CompanyReleaseMetadata.dll"
+    subprocess.run([dotnet, "restore", READER_PROJECT, *([] if config is None else ["--configfile", config]),
+                    *(["-p:NuGetAudit=false"] if offline else [])], cwd=source, env=env, check=True)
     subprocess.run([dotnet, "build", READER_PROJECT, "--no-restore", "-c", "Release", "-o", reader_output],
                    cwd=source, env=env, check=True)
-    payload.verify_identity(dotnet, reader_output / "CompanyReleaseMetadata.dll", publish, version, commit)
+    payload.verify_identity(dotnet, reader, publish, version, commit)
     make_windows_archives(source, publish, assets)
-    payload.assemble(work, version, commit, sdk_version)
+    payload.assemble(work, version, commit, sdk_version, dotnet, reader)
     (assets / "SHA256SUMS.txt").unlink()
     subprocess.run([sbom, "generate", "-b", assets, "-bc", source, "-pn", "UeDtLauncher", "-pv", version,
                     "-ps", "UE-DT", "-nsb", "https://ue-dt.local/sbom", "-mi", "SPDX:2.2"],

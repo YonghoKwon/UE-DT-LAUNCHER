@@ -1,6 +1,5 @@
 """Windows packaging checks for the company-local release path."""
 from importlib import import_module
-import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -105,25 +104,31 @@ def verify_identity(dotnet, reader, publish, version, commit):
         payload = executable if single_file else executable.with_name(name + ".dll")
         subprocess.run([dotnet, reader, "bundle" if single_file else "assembly", payload, name, identity],
                        check=True, timeout=60)
-    for target, file, edition in (("windows", "UeDtLauncher.exe", "General"),
-                                  ("windows-developer", "UeDtLauncher.Developer.exe", "Developer")):
+    for target, file in (("windows", "UeDtLauncher.exe"),
+                         ("windows-developer", "UeDtLauncher.Developer.exe")):
         executable = publish / target / file
-        actual = json.loads(subprocess.check_output([executable, "--build-info"], cwd=executable.parent,
-                                                   encoding="utf-8", timeout=30))
-        if actual != dict(version=version + "+" + commit, edition=edition, platform="windows-x64"):
-            raise ValueError(f"Windows build identity mismatch: {file}")
+        with executable.open("rb") as stream:
+            header = stream.read(64)
+            if len(header) != 64 or header[:2] != b"MZ":
+                raise ValueError(f"Expected Windows PE apphost: {file}")
+            stream.seek(int.from_bytes(header[60:64], "little"))
+            if stream.read(6) != b"PE\0\0\x64\x86":
+                raise ValueError(f"Expected Windows x86-64 apphost: {file}")
+        subprocess.run([dotnet, reader, "bundle", executable, executable.stem, version + "+" + commit],
+                       check=True, timeout=60)
 
 
-def assemble(stage, version, commit, sdk):
+def assemble(stage, version, commit, sdk, dotnet, reader):
     assets = stage / "assets"
     publish = stage / "publish"
-    metadata_host = publish / "windows/UeDtLauncher.exe"
     for platform, general, developer in (
             ("windows-x64", "windows/UeDtLauncher.exe", "windows-developer/UeDtLauncher.Developer.exe"),
             ("linux-x64", "linux/UeDtLauncher", "linux-developer/UeDtLauncher.Developer")):
         update = stage / platform
         archive = launcher_update.write_package(update, publish / general, publish / developer,
-                                               version, commit, platform, metadata_host)
+                                               version, commit, platform)
+        subprocess.run([dotnet, reader, "sidecar", archive, update / "release.json", platform, version,
+                        Path(general).name, Path(developer).name], check=True, timeout=120)
         archive.rename(assets / archive.name)
         (update / "release.json").rename(assets / (archive.stem + ".release.json"))
     bundle_builder.build_bundle(publish / "server", publish / "cli", assets, assets, version,

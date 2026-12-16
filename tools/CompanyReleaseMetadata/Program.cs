@@ -1,6 +1,23 @@
 using System.Buffers.Binary;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using UeDtLauncher;
+
+if (args is ["sidecar", var zip, var output, var platform, var releaseVersion, var general, var developer])
+{
+    var metadata = new ReleaseSidecar
+    {
+        ProjectId = "ue-dt-launcher",
+        DisplayName = "UE-DT Launcher",
+        Version = releaseVersion,
+        Platform = platform,
+        EntryPoint = general,
+        ExecutablePaths = [developer]
+    };
+    await SidecarPackageValidator.GenerateAsync(zip, output, metadata);
+    await SidecarPackageValidator.ValidateArchiveAsync(zip, metadata);
+    return;
+}
 
 // Read assembly metadata without loading the target or running a Linux apphost.
 if (args is not [var kind, var path, var assemblyName, var version] ||
@@ -10,25 +27,25 @@ if (args is not [var kind, var path, var assemblyName, var version] ||
 using var payload = File.OpenRead(path);
 using var assembly = kind == "bundle" ? ReadBundleAssembly(payload, assemblyName + ".dll") : payload;
 using var pe = new PEReader(assembly);
-var metadata = pe.GetMetadataReader();
-var definition = metadata.GetAssemblyDefinition();
-if (metadata.GetString(definition.Name) != assemblyName)
+var readerMetadata = pe.GetMetadataReader();
+var definition = readerMetadata.GetAssemblyDefinition();
+if (readerMetadata.GetString(definition.Name) != assemblyName)
     throw new InvalidDataException($"Unexpected assembly name in {path}.");
 
 var versions = new List<string>();
 foreach (var handle in definition.GetCustomAttributes())
 {
-    var attribute = metadata.GetCustomAttribute(handle);
+    var attribute = readerMetadata.GetCustomAttribute(handle);
     if (attribute.Constructor.Kind != HandleKind.MemberReference)
         continue;
-    var constructor = metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor);
-    if (constructor.Parent.Kind != HandleKind.TypeReference || metadata.GetString(constructor.Name) != ".ctor")
+    var constructor = readerMetadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor);
+    if (constructor.Parent.Kind != HandleKind.TypeReference || readerMetadata.GetString(constructor.Name) != ".ctor")
         continue;
-    var type = metadata.GetTypeReference((TypeReferenceHandle)constructor.Parent);
-    if (metadata.GetString(type.Namespace) != "System.Reflection" ||
-        metadata.GetString(type.Name) != "AssemblyInformationalVersionAttribute")
+    var type = readerMetadata.GetTypeReference((TypeReferenceHandle)constructor.Parent);
+    if (readerMetadata.GetString(type.Namespace) != "System.Reflection" ||
+        readerMetadata.GetString(type.Name) != "AssemblyInformationalVersionAttribute")
         continue;
-    var value = metadata.GetBlobReader(attribute.Value);
+    var value = readerMetadata.GetBlobReader(attribute.Value);
     if (value.ReadUInt16() != 1 || value.ReadSerializedString() is not { } recorded ||
         value.ReadUInt16() != 0 || value.RemainingBytes != 0)
         throw new InvalidDataException($"Invalid assembly version attribute in {path}.");

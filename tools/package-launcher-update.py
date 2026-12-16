@@ -12,7 +12,7 @@ from ci_text import configure_console
 configure_console()
 
 
-def write_package(output, general, developer, version, commit, platform, metadata_host):
+def write_package(output, general, developer, version, commit, platform):
     output.mkdir()
     archive = output / f"ue-dt-launcher-{version}-{platform}.zip"
     build = version + "+" + commit
@@ -21,11 +21,6 @@ def write_package(output, general, developer, version, commit, platform, metadat
         package.write(general, general.name)
         package.write(developer, developer.name)
         package.writestr("launcher-build.json", json.dumps(descriptor))
-    subprocess.run([str(metadata_host), "release-metadata", "--zip", str(archive), "--project-id", "ue-dt-launcher",
-                    "--display-name", "UE-DT Launcher", "--version", version, "--environment", "prod",
-                    "--channel", "stable", "--platform", platform, "--entry-point", general.name,
-                    "--executable-paths", developer.name, "--output", str(output / "release.json")],
-                   cwd=output, check=True, timeout=30)
     return archive
 
 
@@ -57,7 +52,12 @@ def main():
         raise ValueError("Use matching native General and Developer publishes with a numeric version and full source revision.")
 
     output = args.output.resolve()
-    archive = write_package(output, general, developer, version, commit, platform, general)
+    archive = write_package(output, general, developer, version, commit, platform)
+    subprocess.run([str(general), "release-metadata", "--zip", str(archive), "--project-id", "ue-dt-launcher",
+                    "--display-name", "UE-DT Launcher", "--version", version, "--environment", "prod",
+                    "--channel", "stable", "--platform", platform, "--entry-point", general.name,
+                    "--executable-paths", developer.name, "--output", str(output / "release.json")],
+                   cwd=output, check=True, timeout=30)
     if args.http_config is not None:
         subprocess.run([str(general), "publish-package", "--source", str(archive), "--project-id", "ue-dt-launcher",
                         "--display-name", "UE-DT Launcher", "--version", version, "--environment", "prod",
