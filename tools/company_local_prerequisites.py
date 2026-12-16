@@ -1,10 +1,11 @@
 """Prepare and check the Windows tools and NuGet sources for a company-local release."""
 from dataclasses import dataclass
+import errno
 import hashlib
 from importlib import import_module
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -168,13 +169,75 @@ def diagnostic_codes(output):
     return sorted(set(re.findall(r"\b(?:NU|CS|MSB|NETSDK)\d{4}\b", output)))
 
 
+BUILD_FAILURES = (
+    (r"not enough (?:free )?(?:disk )?space|disk (?:is )?full|no space left on device|disk quota exceeded|"
+     r"디스크\s*(?:공간|용량)(?:이|가)?\s*부족|디스크가\s*가득",
+     {39, 112}, {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}, "disk"),
+    (r"being used by another process|used by another program|sharing violation|lock violation|"
+     r"(?:다른|또 다른)\s*(?:프로세스|프로그램)[^\r\n]*사용 중|공유 위반|잠금 위반",
+     {32, 33}, {errno.EBUSY}, "locked"),
+    (r"access (?:is )?denied|permission denied|unauthorizedaccessexception|"
+     r"액세스가?\s*거부|접근이?\s*거부|권한이?\s*(?:없|부족)",
+     {5, 1314}, {errno.EACCES, errno.EPERM}, "permission"),
+)
+COMPILER_LOCATION = re.compile(
+    r"(?im)^[ \t]*(?:\d+>[ \t]*)?([^\r\n]+?\.cs)\((\d{1,8})(?:,\d{1,8}){0,3}\)"
+    r"[ \t]*:[ \t]*(?:error|오류)[ \t]+(CS\d{4})\b")
+
+
+def compiler_location(output, source):
+    root = source.resolve()
+    for filename, line, code in COMPILER_LOCATION.findall(output):
+        try:
+            path = (root / filename).resolve()
+            relative = path.relative_to(root).as_posix()
+            if path.is_file() and re.fullmatch(r"[\w./ -]+\.cs", relative):
+                return f"{relative}:{int(line)} · {code}"
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None
+
+
+def build_failure(step, status, output, source, env, error=None):
+    codes = diagnostic_codes(output)
+    hint = f" · {', '.join(codes[:5])}" if codes else ""
+    summary = f"{step} · 종료 코드 {status}{hint}"
+    winerrors = {int(code) for code in re.findall(r"(?i)\bWinError\s+(\d+)\b", output)}
+    winerrors.update(int(code, 16) for code in re.findall(r"(?i)\b0x8007([0-9a-f]{4})\b", output))
+    errnos = {int(code) for code in re.findall(r"(?i)\bErrno\s+(\d+)\b", output)}
+    if error is not None:
+        winerrors.add(getattr(error, "winerror", None))
+        errnos.add(error.errno)
+    for pattern, windows_codes, native_codes, kind in BUILD_FAILURES:
+        if not (winerrors & windows_codes or errnos & native_codes or re.search(pattern, output, re.I)):
+            continue
+        if kind == "disk":
+            paths = (getattr(error, "filename", None), source, env.get("TEMP"), env.get("NUGET_PACKAGES"))
+            drives = sorted({PureWindowsPath(path).drive.upper() for path in paths
+                             if path and re.fullmatch(r"[a-zA-Z]:", PureWindowsPath(path).drive)})
+            where = ", ".join(drives) if drives else "빌드·임시 파일 저장소"
+            return f"{summary}\n디스크 공간 부족 · {where}의 여유 공간을 확보한 뒤 다시 실행하세요."
+        if kind == "locked":
+            return f"{summary}\n파일 사용 중 · 백신 검사가 끝나면 편집기와 다른 빌드를 닫고 다시 실행하세요."
+        return f"{summary}\n권한 부족 · 빌드·출력 폴더의 읽기 및 쓰기 권한을 확인하세요."
+    location = compiler_location(output, source)
+    if location or any(code.startswith("CS") for code in codes):
+        detail = f" · {location}" if location else ""
+        return f"{summary}\nC# 컴파일 오류{detail}\n표시된 소스 위치와 오류 코드를 확인하세요."
+    return f"{summary}\n해당 단계의 SDK·NuGet 원본과 입력 상태를 확인하세요."
+
+
 def run_build_step(argv, source, env, step):
-    result = subprocess.run(argv, cwd=source, env=env, capture_output=True,
-                            encoding="utf-8", errors="replace")
-    codes = diagnostic_codes(result.stdout + result.stderr)
+    try:
+        result = subprocess.run(argv, cwd=source, env=env, capture_output=True,
+                                encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise ValueError(build_failure(
+            step, getattr(error, "winerror", None) or error.errno or 1, "", source, env, error)) from None
+    output = result.stdout + "\n" + result.stderr
     if result.returncode:
-        hint = " · " + ", ".join(codes) if codes else ""
-        raise ValueError(f"{step} · 종료 코드 {result.returncode}{hint}. 승인된 SDK·NuGet 원본과 소스 상태를 확인하세요.")
+        raise ValueError(build_failure(step, result.returncode, output, source, env))
+    codes = diagnostic_codes(output)
     if codes:
         print(f"{step} · " + ", ".join(codes))
 

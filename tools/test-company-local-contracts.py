@@ -96,6 +96,40 @@ def restore_diagnostics():
             raise AssertionError("Publish accepted an auth error.")
 
 
+def build_failure_guidance(work):
+    source = work / "src"
+    source.mkdir()
+    compiler_file = source / "Launcher.cs"
+    compiler_file.write_text("class Launcher {}", encoding="utf-8")
+    private = "https://user:private-token@feeds.example.test/index.json D:/private/NuGet.Config company-site-value"
+    cases = (
+        ("error MSB3021: There is not enough space on the disk.", "디스크 공간 부족", "D:"),
+        ("error MSB3021: The process cannot access the file because it is being used by another process.",
+         "파일 사용 중", "편집기"),
+        ("디스크 공간이 부족합니다.", "디스크 공간 부족", "D:"),
+        ("error MSB3021: [WinError 112]", "디스크 공간 부족", "D:"),
+        ("error MSB3021: HRESULT 0x80070020", "파일 사용 중", "편집기"),
+        ("error MSB3021: 다른 프로세스가 파일을 사용 중입니다.", "파일 사용 중", "편집기"),
+        ("error MSB3021: [WinError 5]", "권한 부족", "쓰기 권한"),
+        ("Access is denied.", "권한 부족", "쓰기 권한"),
+        (f"{compiler_file}(12,8): error CS1002: ; expected", "C# 컴파일 오류", "src/Launcher.cs:12 · CS1002"),
+        ("error NETSDK1047: synthetic failure", "종료 코드 1", "NETSDK1047"),
+    )
+    for diagnostic, reason, action in cases:
+        result = subprocess.CompletedProcess([], 1, "", f"{diagnostic} {private}")
+        with patch("company_local_prerequisites.subprocess.run", return_value=result):
+            try:
+                run_build_step(["dotnet", "publish"], work, {"TEMP": "D:/scratch"}, "server 게시")
+            except ValueError as error:
+                message = str(error)
+                assert reason in message and action in message, message
+                assert len(message.splitlines()) <= 3, message
+                assert all(value not in message for value in private.split()), message
+                assert str(work) not in message, message
+            else:
+                raise AssertionError("Publish accepted a failure.")
+
+
 def nested_archive():
     marker = b"C:\\Users\\synthetic-account-183\\source\\obj\\UeDtLauncher.pdb"
     clear = b"RSDS" + bytes(20) + marker + b"\0"
@@ -126,6 +160,7 @@ def nested_archive():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="uedt-company-contracts-") as temp:
         paths_and_company_values(Path(temp))
+        build_failure_guidance(Path(temp))
     restore_diagnostics()
     nested_archive()
     print("PASS company Git boundaries, guide lengths, sanitized NuGet errors and nested path scanning")
