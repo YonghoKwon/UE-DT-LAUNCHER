@@ -68,7 +68,7 @@ def valid_name(path):
     return all(re.fullmatch(r"[A-Za-z0-9_.+-]+", part) for part in path.parts)
 
 
-def stage_payload(source, target, executable):
+def stage_payload(source, target, executable, *, archive_modes=False):
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Expected an unlinked publish directory: {}".format(source))
     for entry in source.rglob("*"):
@@ -78,8 +78,15 @@ def stage_payload(source, target, executable):
         if entry.is_file() and entry.suffix != ".pdb":
             dest = target / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(str(entry), str(dest))
-            dest.chmod(0o755 if relative == Path(executable) else 0o644)
+            if archive_modes:
+                # A native Windows stage is on the publish volume. Avoid copying hundreds of DLLs twice.
+                try:
+                    dest.hardlink_to(entry)
+                except OSError:
+                    shutil.copyfile(str(entry), str(dest))
+            else:
+                shutil.copyfile(str(entry), str(dest))
+                dest.chmod(0o755 if relative == Path(executable) else 0o644)
     for name in (executable, executable + ".dll", executable + ".deps.json",
                  executable + ".runtimeconfig.json", "libcoreclr.so"):
         if not (target / name).is_file():
@@ -142,7 +149,8 @@ def stage_launcher_checksums(stage, launcher_dir, version):
 
 def build_bundle(server, cli, output_directory, launcher_dir, version, *, windows_audit=None):
     output_directory.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="dt-setup-bundle-") as temporary:
+    temp_parent = output_directory.resolve().parent if windows_audit is not None else None
+    with tempfile.TemporaryDirectory(prefix="dt-setup-bundle-", dir=temp_parent) as temporary:
         root = Path(temporary)
         stage = root / "ue-dt-server-rhel84"
         stage.mkdir()
@@ -150,7 +158,7 @@ def build_bundle(server, cli, output_directory, launcher_dir, version, *, window
         for source, directory, executable in (
                 (server, "server-linux-x64", "UeDtLauncher.DistributionServer"),
                 (cli, "linux-x64", "UeDtLauncher")):
-            stage_payload(source, stage / directory, executable)
+            stage_payload(source, stage / directory, executable, archive_modes=windows_audit is not None)
             executables.add(f"{directory}/{executable}")
         if launcher_dir is not None:
             stage_launcher_checksums(stage, launcher_dir, version)
@@ -170,7 +178,7 @@ def build_bundle(server, cli, output_directory, launcher_dir, version, *, window
                 member.mode = 0o755 if member.isdir() or relative in executables else 0o644
             return archive_owner(member)
 
-        with tarfile.TarFile.gzopen(str(archive), "w") as output:
+        with tarfile.TarFile.gzopen(str(archive), "w", dereference=windows_audit is not None) as output:
             output.add(str(stage), arcname=stage.name, filter=archive_member)
         destination = output_directory / ARCHIVE
         with destination.open("xb") as output:
