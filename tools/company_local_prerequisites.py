@@ -138,12 +138,12 @@ class RestoreError(Exception):
         hint = " · " + ", ".join(codes) if codes else ""
         if self.trust:
             reason = "인증·인증서·서명 오류. 승인된 원본의 권한과 신뢰 CA를 확인하세요."
-        elif self.unavailable and offline:
-            reason = "오프라인 복원 시간이 초과됐습니다. 반입 폴더의 접근과 디스크 상태를 확인하세요."
-        elif self.unavailable:
+        elif self.unavailable and not offline:
             reason = "공급원에 연결할 수 없습니다. 인터넷 또는 오프라인 묶음을 확인하세요."
-        else:
+        elif not offline:
             reason = "패키지 복원에 실패했습니다. 승인된 NuGet 원본과 필요한 패키지를 확인하세요."
+        else:
+            reason = "오프라인 복원에 실패했습니다. 반입 폴더와 디스크 상태를 확인하세요."
         super().__init__(f"{step} · {reason}{hint}")
 
 
@@ -152,7 +152,7 @@ def restore_step(dotnet, args, source, env, step, config, *, offline=False):
         args = [*args, "--configfile", config]
     try:
         result = subprocess.run([dotnet, *args], cwd=source, env=env, capture_output=True,
-                                encoding="utf-8", errors="replace", timeout=480 if offline else 150)
+                                encoding="utf-8", errors="replace", timeout=None if offline else 150)
     except subprocess.TimeoutExpired as error:
         partial = b"\n".join(data for data in (error.stdout, error.stderr) if data)
         raise RestoreError(step, partial.decode("utf-8", errors="replace") + "\ntimed out", offline=offline) from error
