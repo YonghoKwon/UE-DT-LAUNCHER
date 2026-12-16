@@ -275,6 +275,7 @@ def verify_guided_enrollment(launcher, profile, root, server, settings):
     request_file, = short_request.glob("*.enroll.json")
     assert str(request_file) in result and "패키징 서버의 ~/uedt-enroll" in result
     assert str(short_request / "enrollment-session.json") in result
+    assert result.splitlines()[-1] == "설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요."
     short_install = short_root / short_name
     stored = json.loads((short_install / ".linux-enrollment.json").read_bytes())
     assert stored["config"] == str(short_install / "launcher.config.json")
