@@ -68,32 +68,32 @@ def valid_name(path):
     return all(re.fullmatch(r"[A-Za-z0-9_.+-]+", part) for part in path.parts)
 
 
-def stage_payload(source, target, executable, *, archive_modes=False):
+def payload_inventory(source, executable):
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Expected an unlinked publish directory: {}".format(source))
+    files = {}
     for entry in source.rglob("*"):
         relative = entry.relative_to(source)
         if not valid_name(relative) or entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
             raise ValueError("Unexpected publish entry: {}".format(entry))
         if entry.is_file() and entry.suffix != ".pdb":
-            dest = target / relative
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if archive_modes:
-                # A native Windows stage is on the publish volume. Avoid copying hundreds of DLLs twice.
-                try:
-                    dest.hardlink_to(entry)
-                except OSError:
-                    shutil.copyfile(str(entry), str(dest))
-            else:
-                shutil.copyfile(str(entry), str(dest))
-                dest.chmod(0o755 if relative == Path(executable) else 0o644)
+            files[relative] = entry
     for name in (executable, executable + ".dll", executable + ".deps.json",
                  executable + ".runtimeconfig.json", "libcoreclr.so"):
-        if not (target / name).is_file():
+        if Path(name) not in files:
             raise ValueError("Multi-file self-contained publish is missing {}".format(name))
-    with (target / executable).open("rb") as stream:
+    with files[Path(executable)].open("rb") as stream:
         if stream.read(4) != b"\x7fELF":
             raise ValueError("Expected a Linux ELF apphost: {}".format(executable))
+    return files
+
+
+def stage_payload(files, target, executable):
+    for relative, entry in files.items():
+        dest = target / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(str(entry), str(dest))
+        dest.chmod(0o755 if relative == Path(executable) else 0o644)
 
 
 def sha256(path):
@@ -155,20 +155,27 @@ def build_bundle(server, cli, output_directory, launcher_dir, version, *, window
         stage = root / "ue-dt-server-rhel84"
         stage.mkdir()
         executables = normalized_scripts(stage)
+        unstaged = {}
         for source, directory, executable in (
                 (server, "server-linux-x64", "UeDtLauncher.DistributionServer"),
                 (cli, "linux-x64", "UeDtLauncher")):
-            stage_payload(source, stage / directory, executable, archive_modes=windows_audit is not None)
+            files = payload_inventory(source, executable)
+            if windows_audit is None:
+                stage_payload(files, stage / directory, executable)
+            else:
+                # Use the same publish files for ELF checks, hashes and the Windows TAR writer.
+                unstaged.update({Path(directory) / relative: entry for relative, entry in files.items()})
             executables.add(f"{directory}/{executable}")
         if launcher_dir is not None:
             stage_launcher_checksums(stage, launcher_dir, version)
         if windows_audit is None:
             audit(stage)
         else:
-            (stage / "ABI.txt").write_bytes(windows_audit(stage).encode("ascii"))
-        inventory = sorted(path for path in stage.rglob("*") if path.is_file())
-        manifest = "".join("{}  {}\n".format(sha256(path), path.relative_to(stage).as_posix())
-                           for path in inventory)
+            (stage / "ABI.txt").write_bytes(windows_audit(unstaged).encode("ascii"))
+        inventory = {path.relative_to(stage): path for path in stage.rglob("*") if path.is_file()}
+        inventory.update(unstaged)
+        manifest = "".join("{}  {}\n".format(sha256(inventory[name]), name.as_posix())
+                           for name in sorted(inventory))
         (stage / "SHA256SUMS").write_bytes(manifest.encode("ascii"))
         archive = root / ARCHIVE
 
@@ -180,14 +187,24 @@ def build_bundle(server, cli, output_directory, launcher_dir, version, *, window
 
         with tarfile.TarFile.gzopen(str(archive), "w", dereference=windows_audit is not None) as output:
             output.add(str(stage), arcname=stage.name, filter=archive_member)
+            directories = {parent for path in unstaged for parent in path.parents if parent != Path(".")}
+            for relative in sorted(directories):
+                member = tarfile.TarInfo((Path(stage.name) / relative).as_posix())
+                member.type = tarfile.DIRTYPE
+                output.addfile(archive_member(member))
+            for relative, entry in sorted(unstaged.items()):
+                output.add(str(entry), arcname=(Path(stage.name) / relative).as_posix(), filter=archive_member)
         destination = output_directory / ARCHIVE
-        with destination.open("xb") as output:
-            try:
-                with archive.open("rb") as source:
-                    shutil.copyfileobj(source, output)
-            except BaseException:
-                destination.unlink()
-                raise
+        if windows_audit is not None and os.name == "nt":
+            archive.rename(destination)
+        else:
+            with destination.open("xb") as output:
+                try:
+                    with archive.open("rb") as source:
+                        shutil.copyfileobj(source, output)
+                except BaseException:
+                    destination.unlink()
+                    raise
         print("{}  {}".format(sha256(destination), destination))
 
 

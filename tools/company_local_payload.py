@@ -12,36 +12,33 @@ launcher_update = import_module("package-launcher-update")
 guide = import_module("render-company-rollout")
 
 
-def elf_audit(stage):
+def elf_audit(inventory):
     from elftools.elf.elffile import ELFFile
 
     count = 0
     maximum = (0,)
-    for directory in ("server-linux-x64", "linux-x64"):
-        for path in sorted((stage / directory).rglob("*")):
-            if "sqlite" in path.name.lower():
-                raise ValueError(f"Unexpected SQLite entry: {path}")
-            if not path.is_file():
+    for relative, path in sorted(inventory.items()):
+        if any("sqlite" in part.lower() for part in relative.parts):
+            raise ValueError(f"Unexpected SQLite entry: {relative}")
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
                 continue
-            with path.open("rb") as stream:
-                if stream.read(4) != b"\x7fELF":
-                    continue
-                stream.seek(0)
-                elf = ELFFile(stream)
-                if elf["e_machine"] != "EM_X86_64" or elf.elfclass != 64 or not elf.little_endian:
-                    raise ValueError(f"Expected x86-64 ELF: {path}")
-                count += 1
-                needs = elf.get_section_by_name(".gnu.version_r")
-                for segment in elf.iter_segments(type="PT_DYNAMIC"):
-                    if needs is None and any(segment.iter_tags("DT_VERNEED")):
-                        raise ValueError(f"ELF version needs have no section: {path}")
-                if needs is not None:
-                    for _, versions in needs.iter_versions():
-                        for symbol in versions:
-                            if re.fullmatch(r"GLIBC_[0-9]+(?:\.[0-9]+)+", symbol.name):
-                                maximum = max(maximum, tuple(map(int, symbol.name[6:].split("."))))
-                if maximum > (2, 28):
-                    raise ValueError(f"GLIBC exceeds 2.28: {path} ({'.'.join(map(str, maximum))})")
+            stream.seek(0)
+            elf = ELFFile(stream)
+            if elf["e_machine"] != "EM_X86_64" or elf.elfclass != 64 or not elf.little_endian:
+                raise ValueError(f"Expected x86-64 ELF: {relative}")
+            count += 1
+            needs = elf.get_section_by_name(".gnu.version_r")
+            for segment in elf.iter_segments(type="PT_DYNAMIC"):
+                if needs is None and any(segment.iter_tags("DT_VERNEED")):
+                    raise ValueError(f"ELF version needs have no section: {relative}")
+            if needs is not None:
+                for _, versions in needs.iter_versions():
+                    for symbol in versions:
+                        if re.fullmatch(r"GLIBC_[0-9]+(?:\.[0-9]+)+", symbol.name):
+                            maximum = max(maximum, tuple(map(int, symbol.name[6:].split("."))))
+            if maximum > (2, 28):
+                raise ValueError(f"GLIBC exceeds 2.28: {relative} ({'.'.join(map(str, maximum))})")
     if not count or len(maximum) != 2 or maximum[0] != 2:
         raise ValueError("Expected at least one x86-64 ELF and GLIBC version requirement.")
     return f"linux-x64 ELF={count} maxGLIBC={maximum[0]}.{maximum[1]}\n"
