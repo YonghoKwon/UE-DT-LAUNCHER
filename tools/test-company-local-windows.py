@@ -17,9 +17,43 @@ configure_console()
 REPO = Path(__file__).resolve().parents[1]
 
 
+def work_directory_permissions():
+    local_build = import_module("build-company-local")
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    check = r"""
+    $ErrorActionPreference = 'Stop'
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $sid = $identity.User.Value
+    $trusted = @($sid, 'S-1-5-18', 'S-1-5-32-544')
+    $read = [Security.AccessControl.FileSystemRights]::Read
+    foreach ($path in @($env:UE_DT_WORK_ROOT, $env:UE_DT_BUILD_ASSETS)) {
+        $acl = (Get-Item -LiteralPath $path).GetAccessControl()
+        $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+        if ($rules | Where-Object { $_.IdentityReference.Value -notin $trusted -or $_.AccessControlType -ne 'Allow' }) {
+            throw 'The company build folder ACL contains an unexpected principal or rule.'
+        }
+        if (!($rules | Where-Object { $_.IdentityReference.Value -eq $sid -and ($_.FileSystemRights -band $read) -eq $read })) {
+            throw 'SBOM requires a read ACE for the build account SID.'
+        }
+    }
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    Write-Output ('Company build folder ACL verified (administrator token: ' + $admin + ')')
+    """
+    with tempfile.TemporaryDirectory(prefix="회사 빌드 ACL ", ignore_cleanup_errors=True) as directory:
+        with local_build.work_directory(Path(directory), "rehearsal-") as work:
+            assets = work / "assets"
+            assets.mkdir()
+            subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", check], check=True,
+                           env={**os.environ, "UE_DT_WORK_ROOT": str(work), "UE_DT_BUILD_ASSETS": str(assets)})
+
+
 def main():
     if os.name != "nt":
         raise SystemExit("This proof runs on Windows.")
+    work_directory_permissions()
+    if sys.argv[1:] == ["--acl-only"]:
+        return
     system = Path(os.environ["SystemRoot"])
     python = Path(sys.executable).parent
     git = Path(shutil.which("git.exe")).parent
@@ -31,11 +65,15 @@ def main():
         appdata = root / "profile"
         values_file = appdata / "UE-DT-Launcher/CompanyRollout/site-values.json"
         values_file.parent.mkdir(parents=True)
-        values_file.write_text(json.dumps({name: field[1] for name, field in VALUES.items()},
-                                          ensure_ascii=False), encoding="utf-8")
+        values = {name: field[1] for name, field in VALUES.items()}
+        values.update({
+            "Linux 설정 파일": "/home/demoops/demo-company-long-path/client-fleet/rollout-cohort/config/demo-existing-pc.json",
+            "Linux 새 PC 이름": "demo-client-integration-long-hostname-for-company-rollout-01",
+        })
+        values_file.write_text(json.dumps(values, ensure_ascii=False), encoding="utf-8")
         env = {**os.environ, "PATH": path, "LOCALAPPDATA": str(appdata), "TEMP": str(root), "TMP": str(root)}
         commit = subprocess.check_output([git / "git.exe", "rev-parse", "HEAD"], cwd=REPO, encoding="ascii").strip()
-        result = subprocess.run([system / "System32/cmd.exe", "/d", "/c", "Build-Company.cmd"],
+        result = subprocess.run([system / "System32/cmd.exe", "/d", "/c", r".\Build-Company.cmd"],
                                 cwd=REPO, env=env, input=b"\r\n\r\n\r\n", stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=20 * 60)
         output = result.stdout.decode("utf-8", errors="replace")
@@ -52,6 +90,10 @@ def main():
                         for platform in ("linux-x64", "windows-x64") for extension in ("zip", "release.json"))
         assert {file.name for file in upload.iterdir()} == expected
         assert "회사 로컬 빌드" in guide and "github.com" not in guide.lower()
+        linux = guide.split("## 4.", 1)[1].split("## 5.", 1)[0]
+        files_step = linux.split("### 3/8", 1)[1].split("### ", 1)[0]
+        assert "[설치 파일](install/) 폴더에 있는 `launcher-linux-x64.zip`" in files_step
+        assert "[설치 파일](install/) 폴더에 있는 `launcher-win-x64.zip`" in guide
         build = json.loads((release / "install/BUILD-INFO.json").read_bytes())
         assert build["version"] == version and build["sourceCommit"] == commit
         records = {}
