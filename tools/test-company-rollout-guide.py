@@ -2156,7 +2156,7 @@ def guide_124_tests(base):
 def guide_125_device_tests(base):
     short = guide.short_rollout_guide
     version = "1.2.5"
-    assets = base / "guide-125-assets"
+    assets = base.resolve() / "guide-125-assets"
     assets.mkdir()
     fixture(assets, version, short_update=True)
     records = guide.inventory(assets, version, COMMIT)
