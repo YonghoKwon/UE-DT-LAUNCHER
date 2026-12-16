@@ -130,7 +130,7 @@ def snapshot_source(repo, git, work):
 
 
 class RestoreError(Exception):
-    def __init__(self, step, result):
+    def __init__(self, step, result, *, offline=False):
         self.step = step
         self.unavailable = bool(UNAVAILABLE.search(result))
         self.trust = bool(AUTH_ERROR.search(result))
@@ -138,6 +138,8 @@ class RestoreError(Exception):
         hint = " · " + ", ".join(codes) if codes else ""
         if self.trust:
             reason = "인증·인증서·서명 오류. 승인된 원본의 권한과 신뢰 CA를 확인하세요."
+        elif self.unavailable and offline:
+            reason = "오프라인 복원 시간이 초과됐습니다. 반입 폴더의 접근과 디스크 상태를 확인하세요."
         elif self.unavailable:
             reason = "공급원에 연결할 수 없습니다. 인터넷 또는 오프라인 묶음을 확인하세요."
         else:
@@ -145,32 +147,32 @@ class RestoreError(Exception):
         super().__init__(f"{step} · {reason}{hint}")
 
 
-def restore_step(dotnet, args, source, env, step, config):
+def restore_step(dotnet, args, source, env, step, config, *, offline=False):
     if config:
         args = [*args, "--configfile", config]
     try:
         result = subprocess.run([dotnet, *args], cwd=source, env=env, capture_output=True,
-                                encoding="utf-8", errors="replace", timeout=150)
+                                encoding="utf-8", errors="replace", timeout=480 if offline else 150)
     except subprocess.TimeoutExpired as error:
-        raise RestoreError(step, "timed out") from error
+        raise RestoreError(step, "timed out", offline=offline) from error
     if result.returncode:
-        raise RestoreError(step, result.stdout + result.stderr)
+        raise RestoreError(step, result.stdout + result.stderr, offline=offline)
 
 
 def restore_target(dotnet, target, source, env, config, offline):
     restore_step(dotnet, ["restore", target.project_path(), "--runtime", target.rid, *target.properties(),
                           *(["-p:NuGetAudit=false"] if offline else [])],
-                 source, env, target.name, config)
+                 source, env, target.name, config, offline=offline)
 
 
 def restore(dotnet, source, env, work, config=None, *, offline=False):
     for target in TARGETS:
         restore_target(dotnet, target, source, env, config, offline)
     restore_step(dotnet, ["restore", READER_PROJECT, *(["-p:NuGetAudit=false"] if offline else [])],
-                 source, env, "빌드 정보 확인 도구", config)
+                 source, env, "빌드 정보 확인 도구", config, offline=offline)
     tool_path = work / "sbom-tools"
     restore_step(dotnet, ["tool", "install", "--tool-path", tool_path, SBOM_PACKAGE, "--version", SBOM_VERSION],
-                 source, env, "SBOM 도구", config)
+                 source, env, "SBOM 도구", config, offline=offline)
     return tool_path / "sbom-tool.exe"
 
 
