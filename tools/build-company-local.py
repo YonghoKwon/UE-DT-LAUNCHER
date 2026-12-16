@@ -281,8 +281,8 @@ def main():
     if not args.check_only and output_arg is None:
         answer = input(f"새 출력 폴더 [{default_output}] ").strip()
         output_arg = Path(answer) if answer else default_output
-    output = new_output(output_arg) if output_arg else default_output
-    parent = outside_repo(output.parent)
+    output = new_output(output_arg) if output_arg else outside_repo(default_output)
+    parent = output.parent
     parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".uedt-local-", dir=parent) as temp:
         work = Path(temp)
