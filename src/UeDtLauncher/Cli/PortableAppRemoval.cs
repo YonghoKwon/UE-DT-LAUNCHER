@@ -329,9 +329,13 @@ internal sealed partial class PortableUninstall
         {
             var currentJournal = Path.Combine(VersionedReleasePaths.StateDirectory(resolved, location.Key), "reinstall.json");
             (VersionedReinstallHistory.Entry[] Entries, HashSet<string> Completed) history;
-            try { history = VersionedReinstallHistory.Read(resolved, location.Key); }
-            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
-            { throw Recovery(currentJournal, "재설치 기록 확인 필요", action: "설치 위치와 기록의 접근 권한을 관리자에게 확인해 주세요."); }
+            try { history = VersionedReinstallHistory.Read(resolved, location.Key, UnreadableReinstallJournal); }
+            catch (Exception error) when (error is not Refused && PortableUninstallFiles.IsBoundaryError(error))
+            {
+                var historyDirectory = Path.Combine(resolved.StateRootDir, location.Key.ReleaseId);
+                throw Recovery(historyDirectory, "재설치 기록 확인 필요",
+                    action: $"재설치 이력 목록을 확인할 수 없습니다. 관리자에게 다음 폴더를 확인해 달라고 요청하세요.\n{historyDirectory}");
+            }
 
             var hostJournals = location.Where(candidate => Paths.Equals(candidate.AppPath, host.Path))
                 .Select(candidate => Path.Combine(candidate.StateDirectory, "reinstall.json")).ToHashSet(Paths);
@@ -344,6 +348,15 @@ internal sealed partial class PortableUninstall
                     "이 창을 닫고 현재 설치 위치와 이전 재설치 기록을 관리자에게 확인해 주세요. " + entry.Path);
             }
         }
+    }
+
+    private static Refused UnreadableReinstallJournal(string path, Exception error)
+    {
+        var reason = error is JsonException or InvalidDataException or ArgumentException
+            ? "재설치 기록 형식이 올바르지 않습니다."
+            : "재설치 기록을 읽을 수 없습니다.";
+        return Recovery(path, "재설치 기록 확인 필요",
+            action: $"{reason} 관리자에게 다음 파일을 확인해 달라고 요청하세요.\n{path}");
     }
 
     private static Refused ReinstallRecovery(string path, Gui.PortableInstallLocation.ReinstallIntent intent) =>

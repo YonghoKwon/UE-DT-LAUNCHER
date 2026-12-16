@@ -7,7 +7,8 @@ internal static class VersionedReinstallHistory
 {
     internal sealed record Entry(string Path, string? SourceGeneration, ReinstallIntent Intent, string Destination);
 
-    internal static (Entry[] Entries, HashSet<string> Completed) Read(LauncherConfig config, ReleaseSelection release)
+    internal static (Entry[] Entries, HashSet<string> Completed) Read(LauncherConfig config, ReleaseSelection release,
+        Func<string, Exception, Exception>? explainUnreadableJournal = null)
     {
         var state = SafePath.ResolveInsideChecked(config.StateRootDir, release.ReleaseId);
         var locations = SafePath.ResolveInsideChecked(state, "loc");
@@ -40,8 +41,15 @@ internal static class VersionedReinstallHistory
 
         void Add(string path, string? generation)
         {
-            if (ReadIntent(path) is not { } intent) return;
-            entries.Add(new(path, generation, intent, SafePath.ResolveInside(intent.Root, release.ReleaseId)));
+            try
+            {
+                if (ReadIntent(path) is not { } intent) return;
+                entries.Add(new(path, generation, intent, SafePath.ResolveInside(intent.Root, release.ReleaseId)));
+            }
+            catch (Exception error) when (explainUnreadableJournal is not null && PortableUninstallFiles.IsBoundaryError(error))
+            {
+                throw explainUnreadableJournal(path, error);
+            }
         }
     }
 

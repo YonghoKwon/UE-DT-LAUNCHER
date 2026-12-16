@@ -135,6 +135,39 @@ public sealed class PortableAppRemovalTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "재설치 기록 형식이 올바르지 않습니다")]
+    [InlineData(true, "재설치 기록을 읽을 수 없습니다")]
+    public async Task UnreadableOldReinstallJournalNamesBlockingFile(bool locked, string expectedReason)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var payload = await fixture.AddApp();
+        var release = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", "2.0.0");
+        var releaseState = Path.GetFullPath(Path.Combine(fixture.Settings().StateRootDir, release.ReleaseId));
+        var oldJournal = Path.Combine(releaseState, "loc", Guid.NewGuid().ToString("N"), "reinstall.json");
+        var source = Path.GetDirectoryName(payload)!;
+        var reader = Reader(fixture);
+        var approved = reader.ReadAppRemoval("fixture", source, default);
+        Assert.Null(Assert.Single(approved.Targets).Block);
+        Directory.CreateDirectory(Path.GetDirectoryName(oldJournal)!);
+        const string malformed = "{";
+        await File.WriteAllTextAsync(oldJournal, malformed);
+
+        using (locked ? File.Open(oldJournal, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
+        {
+            var block = Assert.Single(reader.ReadAppRemoval("fixture", source, default).Targets).Block;
+            Assert.NotNull(block);
+            Assert.True(reader.ApplyAppRemoval(approved, includeData: true).Incomplete);
+            Assert.True(File.Exists(payload));
+            Assert.Contains(oldJournal, block);
+            Assert.Contains(expectedReason, block);
+        }
+        Assert.Equal(malformed, await File.ReadAllTextAsync(oldJournal));
+    }
+
     public static IEnumerable<object[]> StoppedOperationCases() =>
         from phase in new[] { "Pending", "Downloading", "Applying", "Cancelling", "Cancelled", "Failed", "Completed" }
         from laterInstall in new[] { false, true }
