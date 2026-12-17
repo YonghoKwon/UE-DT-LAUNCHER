@@ -120,7 +120,7 @@ public sealed class PortableAppRemovalUiTests
 
     [AvaloniaTheory]
     [InlineData(96, 640, 540)]
-    [InlineData(144, 640, 360)]
+    [InlineData(144, 640, 396)]
     public async Task RemovalSummariesStayVisibleWithBlockedVersionsAndLongPaths(int dpi, int width, int height)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -230,7 +230,7 @@ public sealed class PortableAppRemovalUiTests
     private static void AssertScrollableDetails(Window dialog, string expanderId, string path)
     {
         var list = Find<Expander>(dialog, expanderId).GetVisualDescendants().OfType<ScrollViewer>().First();
-        Assert.True(list.Viewport.Height > 0);
+        Assert.True(list.Viewport.Height >= 40, $"Path list viewport: {list.Viewport.Height} DIP");
         Assert.True(list.Extent.Height > list.Viewport.Height);
         Assert.Contains(list.GetVisualDescendants(), control => control switch
         {

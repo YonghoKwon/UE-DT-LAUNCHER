@@ -187,6 +187,7 @@ internal static class PortableUninstallUi
 
         var feedback = Identify(Text("", LauncherVisualTokens.FontCaption, false, mutedFg),
             "uninstall-feedback", "작업 안내");
+        MainWindow.ShowFeedbackWhenPopulated(feedback);
 
         var closeButton = Identify(ActionButton("닫기", scale, fg, surface, border, (_, _) => window.Close(), isCancel: true),
             "uninstall-cancel", "닫기");

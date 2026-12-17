@@ -68,7 +68,7 @@ public sealed partial class MainWindow
         var dialog=new Window();
         var screen=(owner is null ? null : owner.Screens.ScreenFromWindow(owner))??dialog.Screens.Primary;
         var maxWidth=(screen?.WorkingArea.Width??1200)/(screen?.Scaling??1)-32;
-        var maxHeight=(screen?.WorkingArea.Height??800)/(screen?.Scaling??1)-80;
+        var maxHeight=(screen?.WorkingArea.Height??800)/(screen?.Scaling??1)-(scrollBody ? 80 : 48);
         dialog.Title=title;
         dialog.Width=Math.Min(640,maxWidth);
         dialog.Height=Math.Min(540,maxHeight);
@@ -90,7 +90,11 @@ public sealed partial class MainWindow
         root.Children.Add(AtRow(Identify(content, "dialog-body", "대화상자 내용"), 1));
         var footer=new WrapPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         foreach(var button in new[]{cancel}.Concat(actions)){button.Margin=new Thickness(8,4,0,0);footer.Children.Add(button);}
-        if (feedback is not null) root.Children.Add(AtRow(feedback, 2));
+        if (feedback is not null)
+        {
+            if (!scrollBody) ShowFeedbackWhenPopulated(feedback);
+            root.Children.Add(AtRow(feedback, 2));
+        }
         root.Children.Add(AtRow(footer, feedback is null ? 2 : 3));dialog.Content=root;
         dialog.Opened+=(_,_)=>Dispatcher.UIThread.Post(()=>cancel.Focus(NavigationMethod.Tab));
         dialog.Closed+=(_,_)=>
@@ -103,6 +107,15 @@ public sealed partial class MainWindow
             });
         };
         return dialog;
+    }
+
+    internal static void ShowFeedbackWhenPopulated(TextBlock feedback)
+    {
+        feedback.IsVisible = !string.IsNullOrEmpty(feedback.Text);
+        feedback.PropertyChanged += (_, args) =>
+        {
+            if (args.Property == TextBlock.TextProperty) feedback.IsVisible = !string.IsNullOrEmpty(feedback.Text);
+        };
     }
     private async Task<bool> ShowConfirmationAsync(string title, Control body, string actionLabel,
         string cancelLabel = "취소", bool allowHidden = false, Window? ownerOverride = null)
