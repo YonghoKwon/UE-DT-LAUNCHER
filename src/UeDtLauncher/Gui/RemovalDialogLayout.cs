@@ -2,6 +2,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -63,6 +64,10 @@ internal static class RemovalDialogLayout
                 }
                 if (restoreFocus) Dispatcher.UIThread.Post(() => focus!.Focus());
             }
+            // In the separate details row, keep the closed header next to the summary.
+            // An expanded list can use the entire remaining row.
+            details.VerticalAlignment = details.IsExpanded && !combined
+                ? VerticalAlignment.Stretch : VerticalAlignment.Top;
             scroll.Focusable = combined;
             var reserved = details.IsVisible && !combined
                 ? Math.Min(available, headerHeight + (details.IsExpanded ? minimumListHeight : 0))
