@@ -13,7 +13,7 @@ import zlib
 
 from ci_text import configure_console
 from company_local_payload import check_guide_inputs, guide
-from company_local_prerequisites import RestoreError, restore_step, run_build_step
+from company_local_prerequisites import RestoreError, restore_step, run_build_step, snapshot_source
 
 local = import_module("build-company-local")
 scanner = import_module("release-paths")
@@ -59,6 +59,30 @@ def paths_and_company_values(work):
         assert error.fields == ("공용 PC 폴더",)
     else:
         raise AssertionError("A company path over the command limit was accepted.")
+
+
+def zip_source_snapshot(work):
+    repo = work / "회사 소스 ZIP"
+    repo.mkdir()
+    marker = repo / ".source-commit"
+    payload = repo / "sample.txt"
+    payload.write_bytes(b"first input")
+    marker.write_bytes(b"$Format:%H$\n")
+    try:
+        snapshot_source(repo, None, work / "unknown")
+    except ValueError as error:
+        assert "소스 ZIP 커밋 정보가 없습니다" in str(error)
+    else:
+        raise AssertionError("An unexpanded archive marker was accepted.")
+    marker.write_bytes(b"eb" * 20 + b"\n")
+    first = snapshot_source(repo, None, work / "first")
+    same = snapshot_source(repo, None, work / "same")
+    payload.write_bytes(b"changed input")
+    edited = snapshot_source(repo, None, work / "edited")
+    assert first.kind == edited.kind == "source-zip"
+    assert first.commit == edited.commit == "eb" * 20
+    assert first.content_sha256 == same.content_sha256 != edited.content_sha256
+    assert (first.path / payload.name).read_bytes() == b"first input"
 
 
 def restore_diagnostics():
@@ -182,6 +206,7 @@ def nested_archive():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="uedt-company-contracts-") as temp:
         paths_and_company_values(Path(temp))
+        zip_source_snapshot(Path(temp))
         build_failure_guidance(Path(temp))
     restore_diagnostics()
     nested_archive()

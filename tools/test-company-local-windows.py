@@ -2,6 +2,7 @@
 import ctypes
 import hashlib
 from importlib import import_module
+from argparse import Namespace
 import json
 import os
 from pathlib import Path
@@ -14,9 +15,29 @@ from unittest.mock import patch
 
 from ci_text import configure_console
 from short_rollout_guide import VALUES, split_steps
+from company_local_prerequisites import SourceSnapshot
 
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
+
+
+def python_import_fixtures(root):
+    runtime = Path(os.environ.get("UEDT_PROBE_REAL_PYTHON", sys.base_prefix))
+    fixtures = root / "stdlib"
+    zipfile_module = "zipfile" if (runtime / "Lib/zipfile").is_dir() else "zipfile.py"
+    for module, missing in (("healthy", ""), ("uuid", "uuid.py"), ("zipfile", zipfile_module),
+                            ("ctypes", "ctypes")):
+        copy = fixtures / module / "tools/python-fixture/tools"
+        copy.mkdir(parents=True)
+        for file in runtime.iterdir():
+            if file.is_file() and (file.name == "python.exe" or file.suffix.lower() == ".dll"):
+                shutil.copyfile(file, copy / file.name)
+        for directory in ("Lib", "DLLs"):
+            shutil.copytree(runtime / directory, copy / directory,
+                            ignore=shutil.ignore_patterns("__pycache__", "site-packages", missing))
+        if missing:
+            assert (runtime / "Lib" / missing).exists() and not (copy / "Lib" / missing).exists()
+            shutil.copytree(copy, fixtures / module / "installed")
 
 
 def short_path(directory):
@@ -49,6 +70,248 @@ def private_release_paths(local_build, parent):
             local_build.save_release(work, output, assets, "1.2.5", "a" * 40, values)
     assert {item.name for item in (output / "server-upload").iterdir()} == names
     assert (output / "COMPANY-UPDATE-1.2.5.md").read_text(encoding="utf-8") == "synthetic staging guide\n"
+    assert "server-upload/" in (output / "READ-ME.txt").read_text(encoding="utf-8")
+
+
+def values_survive_build_failure(local_build, root):
+    store = root / "profile/UE-DT-Launcher"
+    values_file = store / "CompanyRollout/site-values.json"
+    expected = {name: field[1] for name, field in VALUES.items()}
+    missing = next(iter(VALUES))
+    saved = {**expected, "Linux 새 PC 계정": "demo-legacy-account"}
+    del saved[missing]
+    local_build.save_company_values(values_file, saved)
+    args = Namespace(version="1.2.5", output=root / "unused-release")
+    snapshot = SourceSnapshot(REPO, "a" * 40)
+    tools = (None, snapshot)
+    with patch.multiple(local_build, STORE=store, SITE_VALUES=values_file), \
+            patch.object(local_build, "read_company_value", return_value=expected[missing]) as prompt, \
+            patch.object(local_build, "build_payloads", side_effect=ValueError("fixture publish failure")):
+        for _ in range(2):
+            try:
+                local_build.build_release(args, root, tools, "8.0.428")
+            except ValueError as error:
+                assert str(error) == "fixture publish failure"
+            else:
+                raise AssertionError("Fixture failure was not reached.")
+        prompt.assert_called_once_with(missing)
+    assert json.loads(values_file.read_bytes()) == {**expected, "Linux 새 PC 계정": "demo-legacy-account"}
+    assert not args.output.exists()
+
+
+def discover_tools(powershell, root):
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+$repo = $env:UEDT_PROBE_REPO
+$root = $env:UEDT_PROBE_ROOT
+$tokens = $null
+$errors = $null
+$entry = if ($env:UEDT_PROBE_SCRIPT) { $env:UEDT_PROBE_SCRIPT } else { Join-Path $repo 'scripts/build-company-local.ps1' }
+$ast = [Management.Automation.Language.Parser]::ParseFile($entry, [ref]$tokens, [ref]$errors)
+if ($errors) { throw ($errors -join '\n') }
+foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
+    . ([scriptblock]::Create($node.Extent.Text))
+}
+$fixture = Join-Path $root 'probe.exe'
+Add-Type -OutputAssembly $fixture -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.IO;
+using System.Reflection;
+using System.Diagnostics;
+using System.Threading;
+public static class Probe {
+    public static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "hold-pipe") {
+            Thread.Sleep(13500);
+            return 0;
+        }
+        if (args.Length == 0 || Environment.GetEnvironmentVariable("PYTHON_MANAGER_AUTOMATIC_INSTALL") != "false")
+            return 9;
+        string executable = Assembly.GetExecutingAssembly().Location;
+        string folder = Path.GetFileName(Path.GetDirectoryName(executable));
+        if (File.Exists(Path.Combine(Path.GetDirectoryName(executable), "fail"))) return 1;
+        if (Path.GetFileName(executable) == "dotnet.exe") {
+            Console.WriteLine(" RID: win-x64\n  8.0.428 [fixture]");
+            return 0;
+        }
+        switch (folder) {
+            case "held-pipe":
+                using (Process child = Process.Start(new ProcessStartInfo(executable, "hold-pipe") {
+                    UseShellExecute = false, CreateNoWindow = true
+                })) { }
+                break;
+            case "PythonBackup":
+                File.WriteAllText(Path.Combine(Path.GetDirectoryName(executable), "executed"), "executed");
+                break;
+            case "fails":
+                return 1;
+            case "stub":
+                Console.Error.WriteLine("Python was not found; run without arguments to install from the Microsoft Store.");
+                return 1;
+            case "old":
+                Console.WriteLine("3.9.13 win-amd64");
+                return 0;
+            case "x86":
+                Console.WriteLine("3.14.7 win32");
+                return 0;
+            default:
+                break;
+        }
+        Console.WriteLine("3.15.3 win-amd64");
+        return 0;
+    }
+}
+'@
+$paths = foreach ($relative in 'Microsoft/WindowsApps/stub', 'old', 'x86', 'Microsoft/WindowsApps/saved alias',
+             'held-pipe', 'PythonBackup', 'Python315', 'fails') {
+    $directory = Join-Path $root $relative
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $destination = Join-Path $directory 'python.exe'
+    Copy-Item -LiteralPath $fixture -Destination $destination
+    $destination
+}
+$env:PATH = ($paths[0..2] | ForEach-Object { Split-Path -Parent $_ }) -join ';'
+$bad = Find-CompanyTool Python $paths[0..2]
+if ($bad.Path -or $bad.Excluded.Count -ne 3 -or
+    ($bad.Excluded -join ' ') -notmatch 'Microsoft Store' -or
+    ($bad.Excluded -join ' ') -notmatch '3\.9\.13' -or
+    ($bad.Excluded -join ' ') -notmatch 'win32') { throw ("Bad Python candidates were not classified: " + ($bad.Excluded -join ', ')) }
+$good = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @(Split-Path -Parent $paths[3]))
+if ($good.Path -ne $paths[3] -or $good.Excluded.Count) { throw 'Stored PATH did not select the working x64 alias.' }
+$only = Find-CompanyTool Python @($paths[3])
+if ($only.Path -ne $paths[3]) { throw 'A working WindowsApps alias was rejected.' }
+
+$scenario = $env:UEDT_PROBE_SCENARIO
+if (!$scenario -or $scenario -eq 'imports') {
+    $originalPath = $env:PATH
+    $originalAppData = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $root 'probe-profile'
+    $healthy = Join-Path $root 'stdlib/healthy/tools/python-fixture/tools/python.exe'
+    $failures = @()
+    foreach ($module in 'uuid','zipfile','ctypes') {
+        $slot = Join-Path $root "stdlib/$module/tools/python-fixture"
+        $cached = @(Get-CachedToolPaths $slot 'tools/python.exe')
+        $env:PATH = ''
+        $selected = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Cached ($cached + $healthy))
+        $missing = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Cached $cached)
+        $env:PATH = Join-Path $root "stdlib/$module/installed"
+        $installed = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Cached @($healthy))
+        $noInstalled = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @())
+        if ($selected.Path -ne $healthy -or $missing.Path -or $installed.Path -ne $healthy -or $noInstalled.Path) {
+            $failures += "$module candidate selected (cached or installed)"
+        } elseif ((New-BuildToolDestination $slot) -eq $slot -or !(Test-Path -LiteralPath $cached[0])) {
+            $failures += "$module could not be prepared at a separate location"
+        } else {
+            Write-Output "PASS missing $module in cache and PATH, with and without a healthy fallback."
+        }
+    }
+    if (Test-Path -LiteralPath $env:LOCALAPPDATA) { throw 'Import probe created a profile.' }
+    $env:LOCALAPPDATA = $originalAppData
+    $env:PATH = $originalPath
+    if ($failures) { throw ($failures -join ', ') }
+}
+if (!$scenario -or $scenario -eq 'pipe') {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $bounded = Find-CompanyTool Python @($paths[4], $paths[3])
+    if ($bounded.Path -ne $paths[3] -or $watch.Elapsed.TotalSeconds -gt 20) {
+        throw "Probe did not advance after its child held the pipes ($($watch.Elapsed.TotalSeconds)s)."
+    }
+    Write-Output "PASS inherited output handles were bounded ($($watch.Elapsed.TotalSeconds)s)."
+}
+if (!$scenario -or $scenario -eq 'candidates') {
+    $env:PATH = ''
+    if (Get-Command Get-PythonInstallFolders -ErrorAction SilentlyContinue) {
+        $folders = @(Get-PythonInstallFolders @($root))
+        $candidates = @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Registered @($paths[7]) `
+            -Aliases @((Split-Path -Parent $paths[3])) -StandardFolders $folders)
+    } else {
+        $folders = @(Get-ChildItem -LiteralPath $root -Directory -Filter 'Python*' | Select-Object -ExpandProperty FullName)
+        $candidates = @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Folders $folders -Executables @($paths[7]))
+    }
+    $choice = Find-CompanyTool Python $candidates
+    if ($choice.Path -ne $paths[3] -or $candidates[0] -ne $paths[7] -or $paths[5] -in $candidates -or
+        (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $paths[5]) 'executed'))) {
+        throw 'The Backup executable was probed or the registered/alias priority was wrong.'
+    }
+    foreach ($incomplete in 'C:foo', '\foo', 'relative') {
+        if (Test-AbsoluteToolPath $incomplete) { throw "Accepted incomplete path $incomplete." }
+    }
+    Write-Output 'PASS registry precedes aliases and standard directories. Backup was never executed.'
+}
+if (!$scenario -or $scenario -eq 'install') {
+    $sdkVersion = '8.0.428'
+    $store = Join-Path $root 'fixture-profile'
+    $buildHome = Join-Path $store 'CompanyBuild'
+    $toolsRoot = Join-Path $buildHome 'tools'
+    $pySlot = Join-Path $toolsRoot 'python-test'
+    $sdkSlot = Join-Path $toolsRoot 'sdk-test'
+    New-Item -ItemType Directory -Path $pySlot,$sdkSlot -Force | Out-Null
+    Copy-Item -LiteralPath $fixture -Destination (Join-Path $sdkSlot 'dotnet.exe')
+    New-Item -ItemType File -Path (Join-Path $sdkSlot 'fail') | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $pyInput = Join-Path $root 'py-input'
+    $sdkInput = Join-Path $root 'sdk-input'
+    New-Item -ItemType Directory -Path (Join-Path $pyInput 'tools'), $sdkInput -Force | Out-Null
+    Copy-Item -LiteralPath $fixture -Destination (Join-Path $pyInput 'tools/python.exe')
+    Copy-Item -LiteralPath $fixture -Destination (Join-Path $sdkInput 'dotnet.exe')
+    $script:archives = @{}
+    $script:downloads = @()
+    function New-TestPackage($label, $executable, $inputDirectory) {
+        $archive = Join-Path $root "$label.zip"
+        [IO.Compression.ZipFile]::CreateFromDirectory($inputDirectory, $archive)
+        $script:archives[$label] = $archive
+        return @{ label = $label; executable = $executable; url = $label; algorithm = 'SHA256'
+                  bytes = (Get-Item -LiteralPath $archive).Length; hash = (Get-FileHash -LiteralPath $archive).Hash }
+    }
+    function Invoke-WebRequest {
+        param($Uri, [switch]$UseBasicParsing, $OutFile, $TimeoutSec)
+        $script:downloads += $Uri
+        if ($Uri -eq 'SDK' -and @($script:downloads | Where-Object { $_ -eq 'SDK' }).Count -eq 1) {
+            throw 'Fixture blocked SDK download'
+        }
+        Copy-Item -LiteralPath $script:archives[$Uri] -Destination $OutFile
+    }
+    $pyPackage = New-TestPackage Python 'tools/python.exe' $pyInput
+    $sdkPackage = New-TestPackage SDK 'dotnet.exe' $sdkInput
+    $pyDestination = if (Get-Command New-BuildToolDestination -ErrorAction SilentlyContinue) {
+        New-BuildToolDestination $pySlot
+    } else { $pySlot }
+    $null = Install-BuildTool $pyPackage $pyDestination
+    $sdkDestination = New-BuildToolDestination $sdkSlot
+    try {
+        $null = Install-BuildTool $sdkPackage $sdkDestination
+        throw 'The fixture SDK download should fail on its first attempt.'
+    } catch {
+        if ($script:downloads[-1] -ne 'SDK' -or (Test-Path -LiteralPath $sdkDestination)) { throw }
+    }
+    $reused = Find-CompanyTool Python @(Get-CachedToolPaths $pySlot $pyPackage.executable)
+    if ($reused.Path -ne (Join-Path $pyDestination $pyPackage.executable)) { throw 'Prepared Python was not reused.' }
+    $sdkDestination = New-BuildToolDestination $sdkSlot
+    $null = Install-BuildTool $sdkPackage $sdkDestination
+    $repaired = Find-CompanyTool SDK @(Get-CachedToolPaths $sdkSlot $sdkPackage.executable)
+    if ($repaired.Path -ne (Join-Path $sdkDestination $sdkPackage.executable) -or
+        ($script:downloads -join ' ') -ne 'Python SDK SDK' -or
+        !(Test-Path -LiteralPath $pySlot -PathType Container) -or
+        !(Test-Path -LiteralPath (Join-Path $sdkSlot 'fail'))) {
+        throw 'Tool repair did not preserve the two old slots or redownloaded the working Python.'
+    }
+    Write-Output 'PASS empty Python slot, failing SDK slot, partial preparation and retry.'
+}
+$storeStub = Join-Path $env:LOCALAPPDATA 'Microsoft/WindowsApps/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe/python.exe'
+if (Test-Path -LiteralPath $storeStub -PathType Leaf) {
+    $result = Find-CompanyTool Python @($storeStub)
+    if ($result.Path -or !$result.Excluded.Count) { throw 'The App Installer stub was accepted.' }
+    Write-Output 'PASS Windows App Installer Python stub rejected with probe arguments.'
+}
+Write-Output 'PASS Python alias, saved PATH, multiple versions, x86, and spaced Unicode fixture paths.'
+"""
+    file = root / "discover.ps1"
+    file.write_text(script, encoding="utf-8-sig")
+    if os.environ.get("UEDT_PROBE_SCENARIO") in (None, "imports"):
+        python_import_fixtures(root)
+    subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], check=True,
+                   env={**os.environ, "UEDT_PROBE_REPO": str(REPO), "UEDT_PROBE_ROOT": str(root)})
 
 
 def work_directory_permissions():
@@ -90,12 +353,18 @@ def work_directory_permissions():
             assert alias.resolve(strict=True) == long_directory
             private_release_paths(local_build, alias)
             print("PASS 8.3 work, saved values, and release staging paths.")
+        values_survive_build_failure(local_build, long_directory)
+        print("PASS validated company values and legacy keys survived two build failures.")
+        discover_tools(powershell, long_directory)
 
 
 def main():
     if os.name != "nt":
         raise SystemExit("This proof runs on Windows.")
     work_directory_permissions()
+    unsupported = subprocess.run([sys.executable, REPO / "tools/build-company-local.py", "--version", "1.2.4"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
+    assert unsupported.returncode == 1 and "1.2.5 이상" in unsupported.stderr, unsupported
     if sys.argv[1:] == ["--acl-only"]:
         return
     system = Path(os.environ["SystemRoot"])
@@ -143,6 +412,8 @@ def main():
         assert "[설치 파일](install/) 폴더에 있는 `launcher-win-x64.zip`" in guide
         build = json.loads((release / "install/BUILD-INFO.json").read_bytes())
         assert build["version"] == version and build["sourceCommit"] == commit
+        assert build["sourceKind"] == "git" and "sourceContentSha256" not in build
+        assert (release / "READ-ME.txt").is_file()
         records = {}
         for line in (release / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines():
             digest, name = line.split("  ", 1)

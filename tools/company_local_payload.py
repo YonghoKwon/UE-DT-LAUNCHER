@@ -1,5 +1,6 @@
 """Windows packaging checks for the company-local release path."""
 from importlib import import_module
+import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -122,9 +123,10 @@ def verify_identity(dotnet, reader, publish, version, commit):
                        check=True, timeout=60)
 
 
-def assemble(stage, version, commit, sdk, dotnet, reader):
+def assemble(stage, version, snapshot, sdk, dotnet, reader):
     assets = stage / "assets"
     publish = stage / "publish"
+    commit = snapshot.commit
     for platform, general, developer in (
             ("windows-x64", "windows/UeDtLauncher.exe", "windows-developer/UeDtLauncher.Developer.exe"),
             ("linux-x64", "linux/UeDtLauncher", "linux-developer/UeDtLauncher.Developer")):
@@ -135,23 +137,46 @@ def assemble(stage, version, commit, sdk, dotnet, reader):
                         Path(general).name, Path(developer).name], check=True, timeout=120)
         archive.rename(assets / archive.name)
         (update / "release.json").rename(assets / (archive.stem + ".release.json"))
-    bundle_builder.build_bundle(publish / "server", publish / "cli", assets, assets, version,
-                                windows_audit=elf_audit)
-    package_release.package_release(stage, version, commit, sdk, bundle_audit=audit_bundle)
+    bundle_repo, package_repo = bundle_builder.REPO, package_release.REPO
+    try:
+        bundle_builder.REPO = package_release.REPO = snapshot.path
+        bundle_builder.build_bundle(publish / "server", publish / "cli", assets, assets, version,
+                                    windows_audit=elf_audit)
+        package_release.package_release(stage, version, commit, sdk, bundle_audit=audit_bundle)
+    finally:
+        bundle_builder.REPO, package_release.REPO = bundle_repo, package_repo
+    info = assets / "BUILD-INFO.json"
+    metadata = json.loads(info.read_bytes())
+    metadata["sourceKind"] = snapshot.kind
+    if snapshot.content_sha256:
+        metadata["sourceContentSha256"] = snapshot.content_sha256
+    info.write_text(json.dumps(metadata, indent=2) + "\n", encoding="ascii")
 
 
-def render_guide(assets, version, commit, values):
+def render_guide(assets, version, commit, values, *, source):
     records = guide.inventory(assets, version, commit)
     details = {}
     guide.server_tool_hashes(assets / guide.SERVER, short=True, help_details=details)
     details["uedt-linux"] = guide.short_rollout_guide.check_cli_help(
-        "uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(), "cmd_help")
+        "uedt-linux", (source / "scripts/uedt-linux").read_bytes(), "cmd_help")
     guide.linux_setup_inventory(assets / "launcher-linux-x64.zip")
     general_hash = guide.general_update_exe_sha256(assets, version, records) if version == "1.2.4" else None
-    document = guide.short_rollout_guide.render(guide.REPO, version, "", commit, records, values, details,
+    document = guide.short_rollout_guide.render(source, version, "", commit, records, values, details,
                                               general_exe_sha256=general_hash, local=True)
     guide.check_guide(document, records, details, local=True)
     return document, records
+
+
+def output_guide(guide_filename):
+    return (
+        f"{guide_filename}에서 장비별 설치와 업데이트 순서를 확인하세요.\n"
+        "server-upload/의 파일 6개를 Linux 패키징 배포 서버에 전달하세요.\n"
+        "install/launcher-linux-x64.zip과 .sha256은 Linux 런처 클라이언트의 첫 설치에 씁니다.\n"
+        "install/launcher-win-x64.zip과 prepare-launcher-folder.ps1은 Windows 런처 클라이언트의 첫 설치에 씁니다.\n"
+        "install/launcher-win-x64-developer.zip은 Windows 개발 PC에서 개발자 에디션을 설치할 때 씁니다.\n"
+        "install/BUILD-INFO.json과 *.spdx.json은 빌드 출처와 구성품을 확인하는 기록입니다.\n"
+        "SHA256SUMS.txt로 전달받은 파일의 해시를 대조하세요.\n"
+    )
 
 
 def check_guide_inputs(source, version, commit, values):

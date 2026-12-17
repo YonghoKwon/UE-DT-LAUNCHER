@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import stat
 import subprocess
 import urllib.error
 import urllib.request
@@ -16,7 +17,10 @@ from ci_text import configure_console
 
 configure_console()
 
-SDK_HASH = "cce1dc5cfb2c5b73ddd9d3658f6009deb85be3a58dbec44a6dfe3910bb32b044ad2fc6bb28c77aded70c73270a204d207fe790dcb82ffca6c7b42c1335b51c21"
+SDK_PACKAGE = json.loads((Path(__file__).resolve().parents[1] /
+                          "packaging/company-build-tools.json").read_bytes())["sdk"]
+SDK_HASH = SDK_PACKAGE["hash"]
+SOURCE_COMMIT = ".source-commit"
 WHEEL = "pyelftools-0.32-py3-none-any.whl"
 WHEEL_HASH = "013df952a006db5e138b1edf6d8a68ecc50630adbd0d83a2d41e7f846163d738"
 WHEEL_PATH = Path("tools/vendor") / WHEEL
@@ -117,33 +121,93 @@ def unpack_sdk(archive, destination):
 
 
 def find_dotnet(root, work, offline, sdk_version):
-    candidate = shutil.which("dotnet.exe")
+    candidate = (os.environ.get("UEDT_COMPANY_DOTNET") if os.environ.get("UEDT_COMPANY_DISCOVERY") == "1"
+                 else shutil.which("dotnet.exe"))
     if candidate:
         result = subprocess.run([candidate, "--version"], cwd=root, capture_output=True,
                                 encoding="utf-8", errors="replace", timeout=20,
                                 env=dotnet_environment(work, Path(candidate)))
         if result.returncode == 0 and result.stdout.strip() == sdk_version:
-            return Path(candidate), "설치된 SDK"
+            return Path(candidate), candidate
     archive = offline / sdk_zip(sdk_version)
     if archive.is_file():
-        return unpack_sdk(archive, work / "sdk"), "반입 SDK"
-    raise ValueError(f".NET SDK {sdk_version} x64 ZIP을 반입 폴더에 두거나 Microsoft SDK를 준비하세요.")
+        return unpack_sdk(archive, work / "sdk"), f"반입 SDK · {archive}"
+    raise ValueError(f".NET SDK {sdk_version} x64를 준비하거나 공식 ZIP을 반입 폴더에 두세요 · {offline}")
+
+
+@dataclass(frozen=True)
+class SourceSnapshot:
+    path: Path
+    commit: str
+    content_sha256: str | None = None
+
+    @property
+    def kind(self):
+        return "source-zip" if self.content_sha256 else "git"
+
+
+def is_git_source(repo):
+    return any(os.path.lexists(path / ".git") for path in (repo, *repo.parents))
+
+
+def copy_zip_source(repo, source):
+    marker = repo / SOURCE_COMMIT
+    missing_marker = "소스 ZIP 커밋 정보가 없습니다. 새 GitHub 소스 ZIP을 다시 받거나 Git checkout에서 실행하세요."
+    if not marker.is_file():
+        raise ValueError(missing_marker)
+    commit = marker.read_bytes().strip()
+    if not re.fullmatch(rb"[a-f0-9]{40}", commit) or commit == b"0" * 40:
+        raise ValueError(missing_marker)
+
+    def walk_error(error):
+        raise error
+
+    files = []
+    for root, directories, filenames in os.walk(repo, onerror=walk_error):
+        folder = Path(root)
+        for name in [*directories, *filenames]:
+            path = folder / name
+            attributes = path.lstat()
+            if (stat.S_ISLNK(attributes.st_mode) or
+                    getattr(attributes, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError("소스 ZIP을 새 폴더에 다시 푸세요. 소스 안에 링크가 있습니다.")
+            if name == ".git":
+                raise ValueError("소스 ZIP 안에 Git 메타데이터가 있습니다. 새 폴더에 다시 푸세요.")
+        files.extend(folder / name for name in filenames)
+    content = hashlib.sha256()
+    for path in sorted(files, key=lambda item: item.relative_to(repo).as_posix()):
+        relative = path.relative_to(repo)
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        # Use a NUL-delimited path and a fixed-width binary file hash for each entry.
+        content.update(relative.as_posix().encode("utf-8") + b"\0" + bytes.fromhex(digest(target)))
+    if (source / SOURCE_COMMIT).read_bytes().strip() != commit:
+        raise ValueError("복사 중 소스 ZIP 커밋 정보가 바뀌었습니다. 새 폴더에 다시 푸세요.")
+    return SourceSnapshot(source, commit.decode("ascii"), content.hexdigest())
 
 
 def snapshot_source(repo, git, work):
+    source = work / "source"
+    if not is_git_source(repo):
+        return copy_zip_source(repo, source)
+    if not git:
+        raise ValueError("Git for Windows 또는 PortableGit을 준비하세요.")
+    git_root = subprocess.check_output([git, "rev-parse", "--show-toplevel"], cwd=repo, encoding="utf-8").strip()
+    if Path(git_root).resolve() != repo.resolve():
+        raise ValueError("소스 ZIP을 Git 작업 트리 밖의 새 폴더에 풀거나 저장소 루트에서 실행하세요.")
     prior = subprocess.check_output([git, "status", "--porcelain", "--untracked-files=all"], cwd=repo)
     if prior:
         raise ValueError("저장되지 않은 소스 변경이 있습니다. 깨끗한 회사 Git checkout에서 실행하세요.")
     commit = subprocess.check_output([git, "rev-parse", "--verify", "HEAD"], cwd=repo, encoding="ascii").strip()
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("소스 커밋을 확인하세요.")
-    source = work / "source"
     source.mkdir()
     archive = work / "source.zip"
     subprocess.run([git, "archive", "--format=zip", f"--output={archive}", commit], cwd=repo, check=True)
     with zipfile.ZipFile(archive) as tracked:
         tracked.extractall(source)
-    return source, commit
+    return SourceSnapshot(source, commit)
 
 
 class RestoreError(Exception):
@@ -299,11 +363,11 @@ def verify_offline(root, sdk_version):
 
 
 def prepare_offline(output, source, work, sdk_version, config):
-    if sdk_version != "8.0.428":
+    if sdk_version != SDK_PACKAGE["version"]:
         raise ValueError("global.json과 오프라인 묶음의 SDK SHA-512를 함께 업데이트하세요.")
     sdk_name = sdk_zip(sdk_version)
     sdk_archive = work / sdk_name
-    fetch(f"https://builds.dotnet.microsoft.com/dotnet/Sdk/{sdk_version}/{sdk_name}", sdk_archive, SDK_HASH, "sha512")
+    fetch(SDK_PACKAGE["url"], sdk_archive, SDK_HASH, "sha512")
     wheel = check_wheel(source / WHEEL_PATH)
     dotnet = unpack_sdk(sdk_archive, work / "sdk")
     env = dotnet_environment(work, dotnet)
