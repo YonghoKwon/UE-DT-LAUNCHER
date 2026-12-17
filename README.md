@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/launcher-icon.png" width="76" height="76" alt=""></p>
 <h1 align="center">UE-DT Launcher</h1>
 <p align="center"><strong>Unreal Engine 디지털 트윈 앱을 사내에서 배포하고 실행합니다.</strong></p>
-<p align="center"><code>1.2.5</code> · <code>Windows x64</code> · <code>Linux x86-64</code></p>
+<p align="center"><code>1.3.0 준비 중</code> · <code>Windows x64</code> · <code>Linux x86-64</code></p>
 <p align="center"><img width="800" src="docs/images/windows-my-apps.png" alt="Windows 런처의 내 프로그램 화면. 프로그램 카드에 업데이트 가능 여부, 설치 용량, 업데이트와 실행 버튼이 표시됩니다."></p>
 <p align="center">내 프로그램에서 설치 상태와 용량을 보고 업데이트하거나 실행합니다.</p>
 
@@ -36,7 +36,7 @@
 
 ## 구성과 배포 흐름
 
-개발 PC의 ZIP과 배포 정보는 FTP 반입 폴더를 거쳐 패키징 서버에 들어갑니다. 운영자가 게시하고 권장판을 지정하면 서버가 등록 PC에 권한이 있는 목록과 파일을 제공합니다.
+개발 PC의 ZIP과 배포 정보는 FTP 반입 폴더를 거쳐 Linux 패키징 배포 서버에 들어갑니다. 운영자가 게시하고 권장판을 지정하면 서버가 등록 PC에 권한이 있는 목록과 파일을 제공합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/overview-phone-dark.png">
@@ -58,7 +58,7 @@
   <img width="900" src="docs/diagrams/enrollment-light.png" alt="사용자가 등록 프로필을 고릅니다. 접속 주소 확인에 성공하면 런처가 서버의 주소 증명을 공개 요청에 담습니다. 주소 확인이 안 되면 운영자가 PC의 IP를 확인합니다. 운영자가 공개 요청의 프로젝트·채널 권한을 승인한 뒤, 사용자가 등록을 확인하면 런처가 서명한 요청으로 첫 배포 목록을 받습니다.">
 </picture>
 
-[Windows PC 등록](docs/clients/windows.md#등록과-승인-순서) · [Linux PC 등록](docs/clients/linux.md#설치와-실행) · [운영자 승인](docs/operations/server.md#등록-프로필과-pc-관리)
+[Windows 런처 클라이언트 등록](docs/clients/windows.md#등록과-승인-순서) · [Linux 런처 클라이언트 등록](docs/clients/linux.md#설치와-실행) · [운영자 승인](docs/operations/server.md#등록-프로필과-pc-관리)
 
 ## 3D 앱이 사용자 PC에 닿기까지
 
@@ -75,20 +75,20 @@
 
 ## 회사 로컬 빌드와 반영
 
-Windows 개발 PC에서 승인 소스를 회사 저장소에 옮깁니다. `Check-Company-Build.cmd`로 준비물을 확인하고 `Build-Company.cmd`를 실행하면 가이드와 서버 업로드 파일 6개가 생성됩니다. WSL 없이 승인 NuGet 원본을 사용하는 경로입니다.
+회사 Windows 개발 PC에서 승인된 GitHub 소스 ZIP을 풀고 `Build-Company.cmd`를 실행합니다. 빌드가 끝나면 결과 폴더에서 회사용 가이드와 장비별 파일을 확인합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/company-build-phone-dark.png">
   <source media="(max-width: 560px)" srcset="docs/diagrams/company-build-phone.png">
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/company-build-dark.png">
-  <img width="900" src="docs/diagrams/company-build-light.png" alt="승인 소스를 회사 저장소에 옮기고 준비물을 확인한 뒤 빌드합니다. 가이드와 업로드 파일 6개를 받아 운영자가 서버를 반영하고 Windows와 Linux 담당자가 등록 PC를 점검합니다.">
+  <img width="900" src="docs/diagrams/company-build-light.png" alt="개발 PC에서 승인된 소스 ZIP을 풀고 Build-Company.cmd를 실행합니다. 필요한 도구 준비를 승인하고 묻는 값을 입력합니다. 빌드가 끝나면 열린 결과 폴더에서 회사용 가이드와 파일을 확인합니다.">
 </picture>
 
-[회사 PC 첫 빌드](docs/development/company-release.md#회사-개발-pc에서-빌드와-가이드-만들기) · [서버와 런처 반영](docs/operations/company-update-guide.md)
+[개발 PC 첫 빌드](docs/operations/company-build.md) · [서버와 런처 반영](docs/operations/company-update-guide.md)
 
 ## 화면으로 보기
 
-아래 화면과 상단 대표 화면은 Windows portable 런처에서 합성 프로젝트와 경로를 사용한 예시입니다.
+아래 화면과 상단 대표 화면은 Windows portable 런처의 예시입니다. 프로젝트, 경로, 업데이트 실패와 지원 ID에는 가상 데이터를 사용했습니다.
 
 ### 프로젝트 설치 위치
 
@@ -99,7 +99,7 @@ Windows 개발 PC에서 승인 소스를 회사 저장소에 옮깁니다. `Chec
 <details>
 <summary>삭제 확인 화면</summary>
 <p>삭제할 용량과 남길 파일을 확인합니다. 앱이 만든 파일과 직접 추가한 파일도 지우려면 해당 옵션을 선택합니다.</p>
-<p><img width="800" src="docs/images/windows-app-removal.png" alt="삭제 확인 창에 비워질 용량, 남는 항목, 앱 파일도 삭제하는 선택란, 대상 설치 위치와 취소·삭제 버튼이 표시됩니다."></p>
+<p><img width="800" src="docs/images/windows-app-removal.png" alt="모두 삭제 확인 창에 비워질 용량과 남는 항목, 이전 버전 보관 경고, 자세히와 모두 삭제 버튼이 표시됩니다."></p>
 </details>
 
 ### 런처 업데이트 복구
@@ -115,11 +115,11 @@ Windows 개발 PC에서 승인 소스를 회사 저장소에 옮깁니다. `Chec
 
 [업데이트 실패 후 확인](docs/clients/windows-support.md#업데이트-실패-후-확인)
 
-<img width="800" src="docs/images/windows-update-recovery.png" alt="업데이트 확인의 런처 복구 안내와 복구 버튼">
+<img width="640" src="docs/images/windows-update-recovery.png" alt="업데이트 확인에서 복구 지원 ID 하나와 복사 버튼, 업데이트 전으로 되돌리기 버튼이 표시됩니다.">
 
 <details>
 <summary>다시 적용 화면</summary>
-<p><img width="800" src="docs/images/windows-update-reapply.png" alt="이전 버전에서 복구할 버전을 다시 적용하는 화면"></p>
+<p><img width="640" src="docs/images/windows-update-reapply.png" alt="이전 정상판에서 복구할 버전을 다시 적용하는 안내와 다시 적용 버튼이 표시됩니다."></p>
 </details>
 
 ### 짧은 설치 폴더
@@ -128,9 +128,13 @@ Windows 개발 PC에서 승인 소스를 회사 저장소에 옮깁니다. `Chec
 
 <img width="640" src="docs/images/windows-short-install.png" alt="짧은 설치 폴더 선택 창에 추천 폴더와 다른 폴더 고르기, 이 폴더로 설치 버튼이 표시됩니다.">
 
-## 배포 서버 반영과 되돌리기
+<a id="배포-서버-반영과-되돌리기"></a>
 
-### 배포 서버 · 운영 계정
+## Linux 패키징 배포 서버 반영과 되돌리기
+
+<a id="배포-서버--운영-계정"></a>
+
+### 서버 운영 계정
 
 | 명령 | 하는 일 |
 | --- | --- |
@@ -149,7 +153,9 @@ Windows 개발 PC에서 승인 소스를 회사 저장소에 옮깁니다. `Chec
 
 [서버 업데이트와 원복 안내](docs/operations/server.md#업데이트와-원복)
 
-### Linux PC · 등록 계정
+<a id="linux-pc--등록-계정"></a>
+
+### Linux 런처 클라이언트의 등록 계정
 
 | 명령 | 하는 일 |
 | --- | --- |
@@ -170,7 +176,7 @@ Windows 개발 PC에서 승인 소스를 회사 저장소에 옮깁니다. `Chec
 
 ## 안전하게 배포되는 이유
 
-배포 서버는 PC의 서명과 권한을 확인하고, 런처는 배포 정보와 파일을 검증해 설치합니다.
+Linux 패키징 배포 서버는 PC의 서명과 권한을 확인하고, 런처는 배포 정보와 파일을 검증해 설치합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/delivery-checks-phone-dark.png">
@@ -185,9 +191,9 @@ Windows 개발 PC에서 승인 소스를 회사 저장소에 옮깁니다. `Chec
 
 | 대상 | 지원 환경 |
 | --- | --- |
-| Windows 런처 | x64 일반·개발자 portable. MSI 배치는 [관리형 PC 안내](docs/clients/managed.md)를 참고하세요. |
-| Linux 런처 | x86-64, glibc 2.28 이상, 사용자 소유 로컬 폴더. RPM은 [관리형 PC 안내](docs/clients/managed.md)를 참고하세요. |
-| Linux 배포 서버 | RHEL 8.4 계열 x86-64, 로컬 XFS, nginx, 사용자 systemd 환경. |
+| Windows 런처 클라이언트 | x64 일반·개발자 portable. MSI 배치는 [관리형 PC 안내](docs/clients/managed.md)를 참고하세요. |
+| Linux 런처 클라이언트 | x86-64, glibc 2.28 이상, 사용자 소유 로컬 폴더. RPM은 [관리형 PC 안내](docs/clients/managed.md)를 참고하세요. |
+| Linux 패키징 배포 서버 | RHEL 8.4 계열 x86-64, 로컬 XFS, nginx, 사용자 systemd 환경. |
 
 | 필요한 자료 | 문서 |
 | --- | --- |

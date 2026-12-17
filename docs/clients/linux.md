@@ -1,6 +1,8 @@
-# Linux PC에서 DT Launcher 사용
+<a id="linux-pc에서-dt-launcher-사용"></a>
 
-직접 관리하는 Linux x86-64 PC 또는 스트리밍 서버에서 portable 런처를 설치하고 운영할 때 사용합니다. 필요한 환경은 glibc 2.28 이상, Python 3, `readelf`, 로컬 실행 가능 디스크입니다. [RPM과 Agent](managed.md)는 관리자 안내를 사용합니다.
+# Linux 런처 클라이언트에서 DT Launcher 사용
+
+이 안내는 Linux x86-64에 portable 런처를 설치하고 운영하는 담당자용입니다. 필요한 환경은 glibc 2.28 이상, Python 3, `readelf`, 실행 가능한 로컬 디스크입니다. [RPM과 Agent](managed.md)는 관리자 안내를 사용합니다.
 
 | 준비할 값 | 확인 방법 |
 |---|---|
@@ -11,12 +13,12 @@
 
 ## 설치와 실행
 
-**Linux PC · 실제 실행 계정**에서 아래 순서로 진행합니다.
+**Linux 런처 클라이언트 · 실제 실행 계정**에서 아래 순서로 진행합니다.
 
 1. 승인된 회사 자산과 등록 프로필을 같은 담당자에게 받습니다. 전달받은 해시로 외부 ZIP을 `sha256sum`으로 확인합니다.
-2. [회사 반영 가이드](../operations/company-update-guide.md)의 Linux 최초 설치를 실행합니다. 설치기는 ZIP 안의 tar.gz와 승인 해시를 확인합니다. 설치 폴더에 새 PC 이름의 하위 경로를 준비하고 공개 등록 요청 파일과 `~/bin/uedt-linux`를 생성합니다.
-3. 표시된 `.enroll.json`만 배포 서버 운영자에게 전달합니다. 개인키와 세션 파일은 이 PC에 둡니다.
-4. 패키징 서버가 보낸 승인 통보를 받고 설치 안내에서 지정한 계정과 설정으로 등록을 완료합니다. 설치기가 짧은 명령을 준비했다면 다음 두 줄을 씁니다.
+2. [회사 반영 가이드](../operations/company-update-guide.md) 4장의 1/8~4/8을 따라 공개 등록 요청을 만듭니다. 운영자에게 **21 PC 이름 확인**으로 조회한 미사용 이름을 받으세요. 설치 중 이 장비의 PC 이름과 설치 상위 폴더를 입력합니다. 폴더 입력에서 Enter를 누르면 `~/uedt-launchers`를 씁니다. 호스트·계정·폴더를 대조하고 `y`를 입력합니다. 설치기는 승인 ZIP을 검증하고 PC 이름의 하위 폴더, 공개 등록 요청과 `~/bin/uedt-linux`를 준비합니다. 중단됐다면 같은 계정에서 같은 ZIP·이름·폴더로 실행합니다.
+3. 표시된 `.enroll.json`만 Linux 패키징 배포 서버 운영자에게 전달합니다. 개인키와 세션 파일은 이 PC에 둡니다.
+4. 운영자의 승인 통보를 받고 설치 안내에서 지정한 계정과 설정으로 등록을 완료합니다. 설치기가 짧은 명령을 준비했다면 다음 두 줄을 씁니다.
 
 ```bash
 export PATH="$HOME/bin:$PATH"
@@ -132,7 +134,23 @@ uedt-linux adopt "$destination" --layout simple --confirm-stopped
 
 ## 런처 업데이트
 
-1.2.3에서 1.2.4 버전으로 올릴 때는 등록 계정에서 `uedt-linux update`를 실행합니다.
+1. 회사 가이드 1장이 끝나면 업데이트할 장비에 기존 등록 계정으로 접속합니다. `hostname`과 `id -un`으로 장비와 계정을 확인합니다.
+2. 1.2.5 이하 도구는 `uedt-linux status`로 기본 런처와 등록 설정 경로를 먼저 확인합니다. 대상이 다르거나 여러 등록 중 선택하라는 안내가 나오면 `uedt-linux setup`에서 지정하고 `uedt-linux status`로 두 경로를 다시 확인합니다.
+3. `uedt-linux update`를 실행합니다. 1.3.0 도구를 대화형으로 실행할 때 등록이 하나 표시되면 두 경로를 대조하고 `y`를 입력합니다. 여러 개가 표시되면 이번 갱신 대상을 고릅니다.
+
+- **1.2.5 이하 도구로 첫 갱신** · 마지막 `OK` 줄을 확인한 뒤 `uedt-linux status`에서 대상 경로, 활성 버전과 온라인 상태를 확인합니다.
+- **1.3.0 도구의 대화형 터미널** · **업데이트한 런처**와 **기본 런처**를 각각 확인합니다. 기존 기본값은 유지됩니다. 기본 등록을 바꾸려면 `uedt-linux setup`을 사용합니다.
+
+기본 등록을 저장한 적이 없는 장비도 자동 탐색에서 찾은 등록을 선택할 수 있습니다. 첫 갱신 뒤 해당 등록이 기본값으로 저장될 수 있습니다. 저장이 보류되면 `uedt-linux status`로 확인하고 필요하면 `uedt-linux setup`으로 저장합니다. 자동 탐색이 실패하면 `uedt-linux setup --launcher <실행 파일> --config <설정 파일>`에 두 절대 경로를 지정합니다.
+
+서버에서 승인받은 등록이 아직 없으면 [설치와 실행](#설치와-실행)부터 진행합니다. 갱신이 중단됐다면 작업 종료 뒤 같은 계정에서 명령을 다시 실행하고 대상을 대조합니다.
+
+무인 실행에서는 이 장비의 등록 계정으로 두 절대 경로를 지정합니다. 다음은 `demo-linux-user` 계정의 예시입니다.
+
+```bash
+uedt-linux update --launcher /home/demo-linux-user/uedt-launcher/UeDtLauncher \
+  --config /home/demo-linux-user/uedt-launcher/launcher.config.json
+```
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="../diagrams/launcher-update-phone-dark.png">

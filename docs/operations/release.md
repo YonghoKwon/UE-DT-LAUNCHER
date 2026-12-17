@@ -4,7 +4,7 @@
 >
 > 프로젝트 ID, 대상 OS·트랙·정확한 버전, 패키지 경로, 승인 반입 위치와 개발자 런처 설정을 확인합니다.
 
-Windows 개발자 PC에서 `Get-Location`과 `Get-Item -LiteralPath <경로>`, Linux에서는 `pwd`와 `ls -ld -- <경로>`로 실제 입력을 확인합니다. 서버 운영자는 [현재 게시본과 저장소](server.md)에서 접수 경로를 찾습니다.
+Windows 개발 PC에서 `Get-Location`과 `Get-Item -LiteralPath <경로>`, Linux에서는 `pwd`와 `ls -ld -- <경로>`로 실제 입력을 확인합니다. 서버 운영자는 [현재 게시본과 저장소](server.md)에서 접수 경로를 찾습니다.
 
 ## 기본 배포 순서
 
@@ -22,13 +22,13 @@ Windows 개발자 PC에서 `Get-Location`과 `Get-Item -LiteralPath <경로>`, L
 
 ## 패키지 준비
 
-**배포 개발자 / Windows 개발 PC**에서 승인된 1.2.4 portable ZIP을 풉니다. UE 패키징 ZIP 또는 폴더를 **패키지 만들기.cmd**에 끌어다 놓습니다. PowerShell 5.1에서는 새 ZIP에서 푼 EXE 폴더에서 실행합니다.
+**배포 개발자 / Windows 개발 PC**에서 승인된 개발자 에디션 portable ZIP을 풉니다. UE 패키징 ZIP 또는 폴더를 **패키지 만들기.cmd**에 끌어다 놓습니다. PowerShell 5.1에서는 새 ZIP에서 푼 EXE 폴더에서 실행합니다.
 
 ```powershell
 .\UeDtLauncher.exe pack 'D:\Builds\Demo Windows.zip' | Out-Host
 ```
 
-**배포 개발자 / Linux 개발 PC**의 승인된 1.2.4 CLI에서도 입력 ZIP 또는 폴더를 지정할 수 있습니다.
+**배포 개발자 / Linux 개발 PC**의 승인된 CLI에서도 입력 ZIP 또는 폴더를 지정할 수 있습니다.
 
 ```bash
 ./UeDtLauncher pack './Demo Linux.zip'

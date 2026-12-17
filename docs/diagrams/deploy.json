@@ -94,7 +94,7 @@
       "type": "frontend",
       "label": "④ 게시한 버전 확인",
       "sublabel": "개발자 · 설치·실행 검증",
-      "explanation": "권한을 받은 개발자 PC에서 게시한 정확한 버전을 설치하고 실행합니다.",
+      "explanation": "권한을 받은 개발 PC에서 게시한 정확한 버전을 설치하고 실행합니다.",
       "width": 240,
       "height": 64
     },

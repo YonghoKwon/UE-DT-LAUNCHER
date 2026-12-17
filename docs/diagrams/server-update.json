@@ -50,7 +50,7 @@
     },
     {
       "id": "server",
-      "label": "배포 서버"
+      "label": "Linux 패키징 배포 서버"
     },
     {
       "id": "recovery",

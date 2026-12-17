@@ -987,12 +987,13 @@ def check_next_release_version(base, commit):
     subprocess.run([*args, "--site-values", str(values), "--private-output", str(base / "next-private"),
                     "--private-staging", str(staging)], check=True)
     name = guide.guide_name(version, private=True)
-    next_guide = (staging / name).read_text(encoding="utf-8")
-    assert f"{version} 버전으로" in next_guide and f"{version}으로" not in next_guide
-    start = next_guide.split("## 시작 버전과 바뀐 점\n", 1)[1].split("\n## ", 1)[0]
-    assert "승인된 릴리스의 적용 범위를 확인" in start and "1.2.3" not in start
     for path in (public / guide.guide_name(version), staging / name):
         future = path.read_text(encoding="utf-8")
+        start = future.split("## 시작 버전과 바뀐 점\n", 1)[1].split("\n## ", 1)[0]
+        assert "1.2.3, 1.2.4, 1.2.5에서 1.3.0으로 바로 올립니다. 중간 버전을 거치지 않아도 됩니다." in start
+        assert "각 장비의 값은 설치할 때 입력" in start
+        assert "여러 등록 중 이번에 갱신할 대상" in start
+        assert "업데이트 실패 화면에서 전달용 지원 ID 하나" in start
         assert "인증키 권한 오류" not in future and "chmod -v go-w ~/.local ~/.local/share" not in future
         assert "1.2.3의 첫 `uedt-linux update`" not in future
         assert "[제거] Windows 3D 앱" in future

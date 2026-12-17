@@ -1,10 +1,10 @@
 # 등록 PC 관리 · 관리자용
 
-등록 폐기 권한을 승인받은 관리자가 Linux 배포 서버의 대화형 SSH Bash에서 실행합니다. 활성 서버 실행 파일을 `server`, 같은 설치의 서버 JSON을 `config`에 지정합니다. 명령의 `demo-old-a`, `demo-old-b`는 문서용 ID입니다.
+등록 폐기 권한을 승인받은 관리자가 Linux 패키징 배포 서버의 대화형 SSH Bash에서 실행합니다. 활성 서버 실행 파일을 `server`, 같은 설치의 서버 JSON을 `config`에 지정합니다. 명령의 `demo-old-a`, `demo-old-b`는 문서용 ID입니다.
 
 ## 등록 PC 주소와 트랙 조정
 
-배포 서버에서 `"$server" client list --details --config "$config"`로 현재 주소·키·권한을 확인합니다. 콘솔 **13 등록 PC**에서 번호 또는 `id:<등록 ID>`로 대상을 고릅니다.
+Linux 패키징 배포 서버에서 `"$server" client list --details --config "$config"`로 현재 주소·키·권한을 확인합니다. 콘솔 **13 등록 PC**에서 번호 또는 `id:<등록 ID>`로 대상을 고릅니다.
 
 | 변경 | 적용 범위 |
 |---|---|

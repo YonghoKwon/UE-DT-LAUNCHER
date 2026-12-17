@@ -1,4 +1,6 @@
-# Windows 시험 배포 서버 실습
+<a id="windows-시험-배포-서버-실습"></a>
+
+# Windows에서 서버 기능 시험
 
 Windows 개발 PC에서 서버를 띄우고, 다른 PC에서 Unreal 패키지의 첫 설치·업데이트·권장 버전 변경을 확인합니다. 같은 PC의 루프백에서 시작한 뒤 테스트 Wi-Fi 또는 LAN으로 옮깁니다. 시험 키와 시험 빌드를 사용하세요. WIN-LAB은 요청을 서명하며 테스트 LAN의 HTTP 전송 내용은 평문입니다.
 
@@ -171,10 +173,14 @@ v1을 승격한 뒤 6절의 첫 설치·실행을 끝냅니다. 그 다음 이 �
 
 `WindowsClient`의 순서는 [대상 PC 확인](#6-대상-pc에서-확인하고-정리)을 따릅니다. 개발자에게 승인된 개발 트랙은 별도 PC ID와 키로 등록하고 [exact 확인](../operations/release.md#정확한-버전-검증)을 추가합니다.
 
-### Linux 스트리밍 서버
+<a id="linux-스트리밍-서버"></a>
+
+### Linux 런처 클라이언트
 
 `LinuxStreaming`의 공개 설정과 PEM을 승인 경로로 전달합니다. 일치하는 Linux CLI로 온라인 진단을 먼저 확인하고 `run --no-launch`로 설치, `run`으로 같은 선택의 실행을 확인합니다. [Linux 설치와 실행](../clients/linux.md#설치와-실행)
 
-### Windows 스트리밍 서버
+<a id="windows-스트리밍-서버"></a>
+
+### Windows 런처 클라이언트
 
 `WindowsStreaming`에는 Agent의 보호 운영 설정과 사용자 선택 파일을 별도로 배치합니다. Agent 등록·운영 설정·공개키를 확인하고 사용자의 로그인 세션에서 온라인 진단 → 설치 → 실행을 확인합니다. [관리형 연결](../clients/managed.md#보호-설정과-연결-확인)

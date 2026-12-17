@@ -1,10 +1,10 @@
 # 도구 색인
 
-저장소 루트에서 실행합니다. 입력과 예시는 [빌드·시험·공식 릴리스](../docs/development/build-test-release.md), [회사 로컬 빌드·이관](../docs/development/company-release.md), [구현 계약](../docs/development/engineering-contracts.md)에 있습니다. CI 열은 공개 저장소의 [build](../.github/workflows/build.yml)와 [release](../.github/workflows/release.yml) 기준입니다.
+저장소 루트에서 실행합니다. 입력과 예시는 [빌드·시험·공식 릴리스](../docs/development/build-test-release.md), [회사 빌드](../docs/operations/company-build.md), [공개 릴리스와 이관](../docs/development/company-release.md), [구현 계약](../docs/development/engineering-contracts.md)에 있습니다. CI 열은 공개 저장소의 [build](../.github/workflows/build.yml)와 [release](../.github/workflows/release.yml) 기준입니다.
 
 | 분류 | 도구 | 용도·사용 시점 | CI 사용 |
 |---|---|---|---|
-| 회사 배포 빌드 | [build-dt-setup-bundle.py](build-dt-setup-bundle.py), [package-company-release.py](package-company-release.py) | Windows 개발자 PC의 회사 릴리스 스크립트가 서버 번들과 portable·해시를 만들 때 호출 | 로컬 빌드에서 호출 |
+| 회사 배포 빌드 | [build-dt-setup-bundle.py](build-dt-setup-bundle.py), [package-company-release.py](package-company-release.py) | Windows 개발 PC의 회사 릴리스 스크립트가 서버 번들과 portable·해시를 만들 때 호출 | 로컬 빌드에서 호출 |
 | 회사 후보 인수·게시 | [company-release-candidate.py](company-release-candidate.py) | 인수 후보의 파일 목록·크기·해시를 기록하고 승인된 기록으로 후보와 게시 자산을 확인 | 가이드 합성 시험 |
 | 앱 배포 보조 | `generate-manifest.*`, `publish-release.*`, `publish-wizard.sh`, `update-catalog.*`, `launcher-bin.sh` | 역할 문서가 지정한 OS 셸에서 패키지 생성 및 기존 정적 방식 유지보수 | 현재 워크플로 직접 호출 없음 |
 | 런처 업데이트·공식 패키지 | [package-launcher-update.py](package-launcher-update.py), [write-release-checksums.py](write-release-checksums.py), [verify-rpm-payload.py](verify-rpm-payload.py) | 에디션별 런처 교체 ZIP, 패키지 공개 전 체크섬과 RPM payload 검사 | build 자체 업데이트, release 파일 검증 |
