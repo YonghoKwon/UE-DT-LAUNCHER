@@ -8,9 +8,10 @@ Microsoft는 .NET 8 지원을 2026년 11월 10일에 종료했습니다. [Micros
 
 | 업무 | 실행 위치와 준비물 |
 |---|---|
-| 런처와 Agent 변경 | 개발자 PC, .NET SDK와 승인된 소스. GUI/CLI가 사용하는 Core 계약과 Agent 서비스 경계를 확인합니다. |
-| 서버 변경 | 개발자 PC와 격리 Linux, 릴리스 번들 및 테스트 저장소. DistributionServer가 인증, 접수, 게시와 권한을 관리합니다. |
-| 회사 이관 | 회사 로컬 빌드는 [Windows 개발 PC](company-release.md#회사-개발-pc에서-빌드와-가이드-만들기)에서 승인된 NuGet 원본으로 수행합니다. WSL은 공개 릴리스 후보 조립 경로에서 사용합니다. |
+| 런처와 Agent 변경 | 개발 PC, .NET SDK와 승인된 소스. GUI/CLI가 사용하는 Core 계약과 Agent 서비스 경계를 확인합니다. |
+| 서버 변경 | 개발 PC와 격리 Linux, 릴리스 번들 및 테스트 저장소. DistributionServer가 인증, 접수, 게시와 권한을 관리합니다. |
+| 회사 로컬 빌드 | Windows 개발 PC에서 승인된 NuGet 원본을 사용합니다. [회사 빌드 절차](../operations/company-build.md) |
+| 공개 후보 조립과 소스 이관 | Windows 개발 PC에서 승인된 커밋을 사용합니다. 공개 후보 조립에는 WSL이 필요합니다. [조립과 이관 절차](company-release.md) |
 
 [코드 지도와 고정 계약](engineering-contracts.md) · [회사 릴리스 생성과 단일 커밋 이관](company-release.md)
 
@@ -39,7 +40,7 @@ Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요�
 
 이 검사는 줄 단위 휴리스틱입니다. Bash의 `read`·`sudo` 검사는 각 줄의 첫 단순 명령을 대상으로 합니다. 셸 확장, 별칭, 함수·복합 명령 안의 흐름이나 임의의 파일 디스크립터 연결을 해석하지 않습니다. 복잡한 블록과 새 입력 패턴은 대상 셸에서 직접 검증하세요.
 
-공개 CI 빌드는 `main` 대상 PR과 `main` push에서 Windows·Ubuntu 실행을 생성합니다. 두 작업의 동일한 PR 후보를 확인하세요. 회사 저장소에서는 [개발자 PC 검증과 이관](company-release.md)을 따릅니다.
+공개 CI 빌드는 `main` 대상 PR과 `main` push에서 Windows·Ubuntu 실행을 생성합니다. 두 작업의 동일한 PR 후보를 확인하세요. 회사 저장소에서는 [개발 PC 검증과 이관](company-release.md)을 따릅니다.
 
 같은 PR에 새 커밋을 푸시하면 이전 실행이 취소됩니다. `main` push마다 별도 실행을 유지합니다. CI는 합성 시험의 Python 의존성을 작업별 가상 환경에 설치합니다.
 
@@ -114,7 +115,7 @@ headless 오프라인 유지보수 증명은 원본·복원·백업의 권위 HE
 
 Windows PFX 방식은 승인된 서명 전용 Windows 계정의 개인 저장소에서 실행합니다. `build-signed-windows-installer.ps1`은 작업 중 생성한 PFX와 가져온 인증서 및 개인 키를 성공·실패 시 정리합니다. 기존 인증서가 설치된 서명 호스트에서는 회사 정책으로 관리하는 인증서를 지정해 `build-windows-installer.ps1 -OfficialBuild`를 실행합니다. Windows `BUILD-INFO.txt`와 Linux `dotnet-sdk.txt`에 실제 SDK가 기록되며, 패키지 폴더를 옮긴 뒤 그 위치에서 `SHA256SUMS.txt`를 검증합니다.
 
-개발자 PC의 비서명 번들·portable ZIP은 [회사 로컬 빌드와 이관](company-release.md)을 따릅니다.
+개발 PC에서 비서명 번들과 portable ZIP을 만들 때는 [회사 빌드 안내](../operations/company-build.md)를 따릅니다.
 
 [release workflow](../../.github/workflows/release.yml)는 같은 커밋의 기능 검증과 서명·패키지·SBOM·attestation을 연결합니다. 안정 릴리스는 동일 후보로 증거를 확인합니다. Windows 공식 빌드는 코드서명·타임스탬프·MSI 내장 파일 검증을 요구합니다.
 

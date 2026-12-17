@@ -1,6 +1,8 @@
-# Linux PC에서 DT Launcher 사용
+<a id="linux-pc에서-dt-launcher-사용"></a>
 
-직접 관리하는 Linux x86-64 PC 또는 스트리밍 서버에서 portable 런처를 설치하고 운영할 때 사용합니다. 필요한 환경은 glibc 2.28 이상, Python 3, `readelf`, 로컬 실행 가능 디스크입니다. [RPM과 Agent](managed.md)는 관리자 안내를 사용합니다.
+# Linux 런처 클라이언트에서 DT Launcher 사용
+
+이 안내는 Linux x86-64에 portable 런처를 설치하고 운영하는 담당자용입니다. 필요한 환경은 glibc 2.28 이상, Python 3, `readelf`, 실행 가능한 로컬 디스크입니다. [RPM과 Agent](managed.md)는 관리자 안내를 사용합니다.
 
 | 준비할 값 | 확인 방법 |
 |---|---|
@@ -11,12 +13,12 @@
 
 ## 설치와 실행
 
-**Linux PC · 실제 실행 계정**에서 아래 순서로 진행합니다.
+**Linux 런처 클라이언트 · 실제 실행 계정**에서 아래 순서로 진행합니다.
 
 1. 승인된 회사 자산과 등록 프로필을 같은 담당자에게 받습니다. 전달받은 해시로 외부 ZIP을 `sha256sum`으로 확인합니다.
 2. [회사 반영 가이드](../operations/company-update-guide.md)의 Linux 최초 설치를 실행합니다. 설치기는 ZIP 안의 tar.gz와 승인 해시를 확인합니다. 설치 폴더에 새 PC 이름의 하위 경로를 준비하고 공개 등록 요청 파일과 `~/bin/uedt-linux`를 생성합니다.
-3. 표시된 `.enroll.json`만 배포 서버 운영자에게 전달합니다. 개인키와 세션 파일은 이 PC에 둡니다.
-4. 패키징 서버가 보낸 승인 통보를 받고 설치 안내에서 지정한 계정과 설정으로 등록을 완료합니다. 설치기가 짧은 명령을 준비했다면 다음 두 줄을 씁니다.
+3. 표시된 `.enroll.json`만 Linux 패키징 배포 서버 운영자에게 전달합니다. 개인키와 세션 파일은 이 PC에 둡니다.
+4. 운영자의 승인 통보를 받고 설치 안내에서 지정한 계정과 설정으로 등록을 완료합니다. 설치기가 짧은 명령을 준비했다면 다음 두 줄을 씁니다.
 
 ```bash
 export PATH="$HOME/bin:$PATH"
@@ -132,7 +134,7 @@ uedt-linux adopt "$destination" --layout simple --confirm-stopped
 
 ## 런처 업데이트
 
-1.2.3에서 1.2.4 버전으로 올릴 때는 등록 계정에서 `uedt-linux update`를 실행합니다.
+회사 가이드의 적용 차례에 맞춰 등록 계정에서 `uedt-linux update`를 실행합니다.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="../diagrams/launcher-update-phone-dark.png">

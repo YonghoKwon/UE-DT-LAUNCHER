@@ -4,12 +4,13 @@
 
 | 필요한 업무 | 문서 |
 |---|---|
-| Windows 일반 PC 설치와 실행 | [Windows 사용자](clients/windows.md) |
-| Linux PC 설치와 실행 | [Linux 담당자](clients/linux.md) |
-| 서버 세팅, PC 승인, 앱 게시·승격, 복구와 정비 | [배포 서버 운영자](operations/server.md) |
+| Windows 런처 클라이언트 설치와 실행 | [Windows 사용자](clients/windows.md) |
+| Linux 런처 클라이언트 설치와 실행 | [Linux 담당자](clients/linux.md) |
+| 서버 세팅, PC 승인, 앱 게시·승격, 복구와 정비 | [Linux 패키징 배포 서버 운영자](operations/server.md) |
 | ZIP 준비, 반입, 개발 채널 검증 | [UE 패키지 개발자](operations/release.md) |
+| 회사에서 처음 빌드 | [개발 PC 첫 빌드](operations/company-build.md) |
 | 제품 빌드·시험과 회사 저장소 이관 | [런처 개발과 이관](development/build-test-release.md) |
-| Windows 공용 PC와 런처 업데이트 오류 | [Windows 관리자](clients/windows-support.md) |
+| 여러 계정이 함께 쓰는 Windows 런처 클라이언트 배치와 업데이트 복구 | [Windows 관리자](clients/windows-support.md) |
 | MSI/RPM이나 Agent 운영 | [관리형 PC](clients/managed.md) |
 | 회사 값 변환, 반영 가이드 목차와 운영 인수 | [회사 반영 안내](operations/company-update-guide.md) · [운영 인수](operations/operational-acceptance.md) |
 | PC 등록 권한 변경·폐기 | [등록 PC 관리](operations/client-registration-admin.md) |

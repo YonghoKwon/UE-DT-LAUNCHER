@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "회사 로컬 빌드와 반영",
+    "title": "회사 로컬 빌드",
     "output": "company-build-phone.html",
     "animation": "none",
     "visual_preset": "signal-flow",
@@ -55,9 +55,9 @@
       "id": "prepare",
       "type": "frontend",
       "icon": "none",
-      "label": "① 승인 소스 반입",
-      "sublabel": "개발 PC · 회사 Git",
-      "explanation": "승인 커밋의 파일을 회사 저장소에 반입합니다.",
+      "label": "소스 ZIP 받기",
+      "sublabel": "GitHub · 승인된 커밋",
+      "explanation": "개발 PC에서 승인된 커밋의 소스 ZIP을 받아 풉니다.",
       "pos": [
         44,
         24
@@ -71,9 +71,9 @@
       "id": "upload",
       "type": "frontend",
       "icon": "none",
-      "label": "② 빌드 준비 확인",
-      "sublabel": "Check-Company-Build.cmd",
-      "explanation": "SDK와 승인 NuGet 복원 상태를 확인합니다.",
+      "label": "빌드 시작",
+      "sublabel": "Build-Company.cmd",
+      "explanation": "압축을 푼 최상위 폴더에서 파일을 더블클릭합니다.",
       "pos": [
         44,
         118
@@ -87,9 +87,9 @@
       "id": "publish",
       "type": "backend",
       "icon": "none",
-      "label": "③ 회사 로컬 빌드",
-      "sublabel": "Build-Company.cmd",
-      "explanation": "빌드와 해시 확인 뒤 가이드와 설치 파일을 생성합니다.",
+      "label": "필요한 도구 준비",
+      "sublabel": "다운로드가 필요할 때 승인",
+      "explanation": "빠진 Python 또는 .NET SDK를 준비하기 전에 사용자에게 묻습니다. 이어서 NuGet을 복원합니다.",
       "pos": [
         44,
         212
@@ -103,9 +103,9 @@
       "id": "exercise",
       "type": "frontend",
       "icon": "none",
-      "label": "④ 업로드 파일 확인",
-      "sublabel": "server-upload · 6개",
-      "explanation": "출력 폴더에서 가이드와 승인 파일 6개를 확인합니다.",
+      "label": "빌드에 쓸 값 입력",
+      "sublabel": "버전 · 출력 폴더 · 회사 값",
+      "explanation": "빌드 버전과 새 출력 폴더를 확인하고, 저장되지 않은 회사 값을 입력합니다.",
       "pos": [
         44,
         306
@@ -119,9 +119,9 @@
       "id": "promote",
       "type": "backend",
       "icon": "none",
-      "label": "⑤ 패키징 서버 반영",
-      "sublabel": "uedt-server update",
-      "explanation": "같은 가이드의 코드로 확인하고 운영자가 반영을 승인합니다.",
+      "label": "빌드와 파일 검사",
+      "sublabel": "가이드 · 업로드 · 설치 파일",
+      "explanation": "빌드가 산출물을 조립하고 검증한 뒤 회사용 가이드와 용도 안내를 씁니다.",
       "pos": [
         44,
         400
@@ -133,11 +133,11 @@
     },
     {
       "id": "install",
-      "type": "external",
+      "type": "frontend",
       "icon": "none",
-      "label": "⑥ 등록 PC 점검",
-      "sublabel": "Windows · Linux",
-      "explanation": "신규 버전과 온라인 연결 상태를 확인합니다.",
+      "label": "결과 폴더 확인",
+      "sublabel": "READ-ME.txt",
+      "explanation": "자동으로 열린 폴더에서 파일별 용도와 회사용 가이드를 확인합니다.",
       "pos": [
         44,
         494
@@ -195,7 +195,7 @@
       "dot": "cyan",
       "title": "같은 빌드의 파일과 가이드",
       "items": [
-        "출력 폴더의 회사용 가이드로 서버와 등록 PC를 반영합니다."
+        "장비에 반영할 때는 같은 결과 폴더의 회사용 가이드를 따릅니다."
       ]
     }
   ]

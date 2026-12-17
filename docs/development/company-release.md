@@ -1,53 +1,22 @@
-# 회사 로컬 릴리스 빌드와 저장소 이관
+<a id="회사-로컬-릴리스-빌드와-저장소-이관"></a>
 
-> **이 PC에 맞게 바꿀 값**
->
-> 회사 로컬 빌드는 회사 Git checkout, 대상 버전, 승인된 SDK·NuGet 원본·CA와 새 출력 폴더를 사용합니다. 소스 이관과 공개 릴리스 후보 작업에는 승인된 원본 SHA를 준비합니다. 공개 후보 조립용 WSL 배포판은 `wsl.exe --list --verbose`로 확인합니다.
+# 공개 릴리스 후보와 소스 이관
 
-회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 개발자 PC에서 수행합니다. 빌드에서 확인한 소스 커밋과 산출물 SHA-256을 사내 기록에 남기세요.
+[개발 PC의 회사 빌드](../operations/company-build.md)에서 소스 ZIP을 빌드하고 사내 적용 파일을 받습니다. 이 문서는 오프라인 묶음 준비, 공개 릴리스 조립과 소스 이관을 다룹니다. 빌드에서 확인한 소스 커밋과 산출물 SHA-256은 사내 기록에 남기세요.
 
-## 회사 개발 PC에서 빌드와 가이드 만들기
-
-회사 Windows x64 개발 PC에서 순서대로 진행합니다. 기본 경로는 WSL 없이 승인된 온라인 NuGet 원본을 사용합니다. Windows PowerShell 5.1, Python 3.10 이상 x64, Git for Windows와 `global.json`의 .NET SDK를 준비합니다. Python은 현재 사용자용으로 설치할 수 있고, Git은 PortableGit을 사용할 수 있습니다. 시스템 도구나 회사 신뢰 CA를 변경해야 하면 IT 관리자가 처리합니다.
-
-| 순서 | 작업 | 확인 |
-|---|---|---|
-| 1. 승인 소스를 회사 저장소로 옮기기 | 최초 반입은 [승인 TAR 만들기](#승인-트리-준비와-확인)의 Windows 명령과 아래 공통 반입 점검을 확인한 뒤 [Windows에서 새 저장소에 커밋](#새-로컬-저장소에서-커밋)으로 이동합니다. WSL 압축 해제 단계는 건너뜁니다. 회사 저장소에서 승인한 내용을 새 작업 폴더에 체크아웃합니다. | `git status --short`가 비어 있고 `git rev-parse HEAD`가 사내 승인 기록과 일치합니다. |
-| 2. 준비물 확인 | 회사 checkout의 최상위 폴더에서 `Check-Company-Build.cmd`를 더블클릭하거나 PowerShell에서 `.\Check-Company-Build.cmd`를 실행합니다. | 도구별 결과, `NuGet · 있음 · 온라인`과 마지막 줄 `빌드 가능`을 확인합니다. |
-| 3. 소스 빌드 | 같은 폴더에서 `Build-Company.cmd`를 실행합니다. 표시된 버전을 확인하고 저장소 밖에 있는 새 출력 경로를 지정합니다. 저장한 회사 값이 있으면 재사용하고, 신규 Linux의 계정이나 설치 상위 폴더가 다르면 별도 항목에 입력합니다. | `회사 로컬 빌드 · <버전> · 서버 코드 ...`와 서버 번들 해시, 업로드 폴더, 회사용 가이드 경로가 표시됩니다. |
-| 4. 산출물 확인 | 화면이 표시한 출력 폴더에서 `COMPANY-UPDATE-<버전>.md`, `SHA256SUMS.txt`, `server-upload\`, `install\`을 확인합니다. | 가이드와 아래 6개 파일이 같은 빌드에 속합니다. 신규 설치 파일은 `install\`에 있습니다. |
-| 5. 패키징 서버 반영 | `server-upload\`의 6개를 패키징 서버 운영 계정의 `~/uedt-upload`에 올립니다. 같은 폴더에서 생성한 회사 가이드 1장의 코드로 반영합니다. | `✅ update 완료`와 로그 경로를 기록하고 가이드 3장·5장에서 등록 PC의 버전과 온라인 연결을 확인합니다. |
-
-`server-upload\`에서 올릴 파일 6개입니다.
-
-| 파일 | 쓰는 곳 |
-|---|---|
-| `ue-dt-server-rhel84.tar.gz` · `ue-dt-server-rhel84.tar.gz.sha256` | 서버 번들과 번들 해시 |
-| `ue-dt-launcher-<버전>-linux-x64.zip` · `ue-dt-launcher-<버전>-linux-x64.release.json` | Linux 런처 권장판 |
-| `ue-dt-launcher-<버전>-windows-x64.zip` · `ue-dt-launcher-<버전>-windows-x64.release.json` | Windows 런처 권장판 |
-
-기본 버전은 [회사 로컬 버전](../../packaging/company-local-version.txt)에서 읽습니다. 준비물 확인은 NuGet 복원까지 수행합니다. 회사 값은 `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout\site-values.json`에서 읽습니다. 비밀번호, 키 암호, 토큰은 입력하지 않습니다. 이후 신규 Linux의 별도 계정·경로를 바꾸려면 저장된 회사 값의 해당 칸을 수정하고 새 출력 폴더에 빌드합니다. 회사 가이드·파일은 승인된 사내 경로에 보관하고 한 번의 빌드에서 나온 묶음을 함께 사용합니다.
-
-| 표시 내용 | 할 일 |
-|---|---|
-| `PowerShell`, `.NET SDK`, `Python` 또는 `Git`에 부족한 도구가 표시됨 | 해당 행의 안내대로 승인 도구를 준비합니다. SDK는 `global.json`과 같은 버전인지 확인하고 준비물 검사를 다시 실행합니다. |
-| `ELF 검사` 실패 | 반입 원본의 고정 wheel과 SHA-256을 대조합니다. 파일이 빠졌거나 다르면 승인 소스를 다시 받습니다. |
-| `NuGet` 또는 `SBOM` 복원 실패 | 승인 원본에 접속할 수 있는지, 누락 패키지와 인증·서명·신뢰 CA를 확인합니다. 연결이 없는 환경은 아래 오프라인 절차를 사용합니다. |
-| 디스크 공간 부족 | 메시지에 표시된 드라이브와 임시 저장소의 여유 공간을 확인합니다. 쓰기 가능한 새 출력 폴더를 지정합니다. |
-| `파일 사용 중` | 백신 검사가 끝난 뒤 편집기와 다른 빌드를 닫고 다시 실행합니다. |
-| `권한 부족` | 회사 checkout과 빌드·출력 폴더의 읽기·쓰기 권한을 확인합니다. |
-| `C# 컴파일 오류` | 표시된 상대 소스 경로, 줄 번호, 오류 코드를 승인 커밋과 대조합니다. |
-| 서버의 `SHA-256이 다릅니다` | 해당 빌드의 가이드와 6개 파일을 다시 대조합니다. 공개 Release와 회사 로컬 빌드는 각자의 파일과 가이드를 사용합니다. |
+<a id="회사-개발-pc에서-빌드와-가이드-만들기"></a>
 
 ### 인터넷이 없는 회사 PC 준비
 
-인터넷이 되는 Windows PC에서 같은 소스와 승인 NuGet 원본으로 아래 명령을 한 번 실행합니다. 출력 폴더는 저장소 밖의 새 경로로 바꿉니다.
+인터넷이 되는 Windows 개발 PC의 PowerShell에서 같은 소스의 최상위 폴더를 열고, 승인된 NuGet 원본으로 아래 명령을 한 번 실행합니다. 출력 폴더는 저장소 밖의 새 경로로 바꿉니다.
 
 ```powershell
 .\Build-Company.cmd -PrepareOfflineBundle 'D:\DT\offline'
 ```
 
-묶음의 `SHA256SUMS.txt` 해시를 승인된 경로에 기록합니다. 반입한 묶음에서 같은 파일을 `Get-FileHash`로 대조한 뒤 폴더 전체를 회사 PC의 `%LOCALAPPDATA%\UE-DT-Launcher\CompanyBuild\offline`에 둡니다. Python이나 Git이 없으면 묶음의 Python x64 설치 파일로 현재 사용자용 설치를 하거나 PortableGit을 사용자 폴더에 풀어 PATH에 넣습니다. SDK ZIP과 고정 SHA-256의 pyelftools wheel은 묶음에서 바로 사용합니다. [pyelftools 라이선스 고지](../../tools/licenses/PYELFTOOLS-NOTICE.txt)
+묶음의 `SHA256SUMS.txt` 해시를 승인된 경로에 기록합니다. 회사 개발 PC의 PowerShell에서 반입한 묶음의 같은 파일을 `Get-FileHash`로 대조합니다. 일치하면 폴더 전체를 `%LOCALAPPDATA%\UE-DT-Launcher\CompanyBuild\offline`에 둡니다. Python이 없으면 묶음의 Python x64 설치 파일로 현재 사용자용 설치를 하세요. Git checkout을 사용할 경우에는 PortableGit을 사용자 폴더에 풀어 PATH에 넣을 수 있습니다. SDK ZIP과 고정 SHA-256의 pyelftools wheel은 묶음에서 바로 사용합니다. [pyelftools 라이선스 고지](../../tools/licenses/PYELFTOOLS-NOTICE.txt)
+
+회사 개발 PC에서 압축을 푼 소스의 최상위 폴더를 열고 PowerShell에서 실행합니다.
 
 ```powershell
 .\Check-Company-Build.cmd -OfflineBundle 'D:\DT\offline'
@@ -55,7 +24,9 @@
 
 온라인 복원이 가능하면 `NuGet · 있음 · 온라인`, 연결할 수 없어 반입 폴더를 사용하면 `NuGet · 있음 · 오프라인`이 표시됩니다. 인터넷을 쓰지 않는 시험에는 `-OfflineOnly`를 붙입니다. 회사가 외부 NuGet 구성 파일을 제공하면 `-NuGetConfig`에 해당 경로를 지정하세요. 인증·인증서·서명 오류가 표시되면 승인 원본의 권한과 신뢰 CA를 확인합니다. 오프라인 묶음의 해시가 다르면 승인된 폴더를 다시 반입합니다.
 
-## Windows 개발자 PC에서 공개 릴리스 후보 만들기
+<a id="windows-개발자-pc에서-공개-릴리스-후보-만들기"></a>
+
+## Windows 개발 PC에서 공개 릴리스 후보 만들기
 
 빌드 담당자는 승인된 커밋의 깨끗한 Windows x64 checkout, Windows Python 3와 `global.json`에 명시된 SDK를 사용합니다. 승인된 NuGet 원본에서 의존성과 win-x64·linux-x64 런타임 팩과 `Microsoft.Sbom.DotNetTool` 4.1.5를 복원할 수 있어야 합니다. WSL에서 Linux 게시본을 실행할 수 있어야 합니다. WSL Ubuntu x64에는 Python 3, Bash, GNU tar, sha256sum과 binutils의 readelf가 필요합니다.
 
@@ -197,7 +168,7 @@ powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GU
 }
 ```
 
-개발자 PC에서 공개본과 회사용 문서를 함께 조립할 때는 위 블록의 `$siteValuesPath`에 평면 JSON의 절대 경로만 넣습니다. 블록이 비공개 출력 폴더를 후보 바로 아래 `private`로 고정해 `candidate.json`에 회사 가이드를 함께 기록합니다. `$siteValuesPath`를 비워 두면 `--public-only`로 공개 전용 후보를 기록합니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 레거시 값 형식과 템플릿을 사용합니다.
+개발 PC에서 공개본과 회사용 문서를 함께 조립할 때는 위 블록의 `$siteValuesPath`에 평면 JSON의 절대 경로만 넣습니다. 블록이 비공개 출력 폴더를 후보 바로 아래 `private`로 고정해 `candidate.json`에 회사 가이드를 함께 기록합니다. `$siteValuesPath`를 비워 두면 `--public-only`로 공개 전용 후보를 기록합니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 레거시 값 형식과 템플릿을 사용합니다.
 
 ### 후보 인수와 GitHub Release 게시
 
@@ -400,6 +371,6 @@ git rev-list --count HEAD
 git status --short
 ```
 
-정상 결과는 커밋 수 `1`과 깨끗한 작업 트리입니다. 승인된 Windows 개발자 PC의 새 로컬 checkout에서 이관 커밋을 열고 [기본 검증의 복원·빌드·전체 시험·문서 검사](build-test-release.md#기본-검증)를 모두 실행한 뒤 위 로컬 릴리스 빌드를 실행합니다. 실패하면 반입 목록과 승인된 원본을 대조하고 새로 검증합니다.
+정상 결과는 커밋 수 `1`과 깨끗한 작업 트리입니다. 승인된 Windows 개발 PC의 새 로컬 checkout에서 이관 커밋을 열고 [기본 검증의 복원·빌드·전체 시험·문서 검사](build-test-release.md#기본-검증)를 모두 실행한 뒤 [회사 빌드](../operations/company-build.md)를 실행합니다. 실패하면 반입 목록과 승인된 원본을 대조하고 새로 검증합니다.
 
 원본 SHA, 이관 SHA, 승인 인벤토리와 제외 목록을 비공개 이관 기록에 남깁니다. 회사 저장소 전송은 별도 승인 뒤 수행합니다.

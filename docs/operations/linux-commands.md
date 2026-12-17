@@ -1,14 +1,14 @@
 # Linux 운영 명령
 
-등록 계정과 운영 계정을 구분해 작업합니다. 1.2.3 이상의 회사 가이드는 자체 **9장 짧은 명령 모음**을 제공합니다.
+등록 계정과 운영 계정을 구분해 작업합니다. 회사용 가이드의 **9장 짧은 명령 모음**도 참고하세요.
 
 ## 설치된 3D 앱 조회
 
-등록한 Linux PC에서는 `uedt-linux disk status`를 사용합니다. [조회와 판정](../clients/linux.md#허용-배포와-설치-상태-조회)
+등록한 Linux 런처 클라이언트에서는 `uedt-linux disk status`를 사용합니다. [조회와 판정](../clients/linux.md#허용-배포와-설치-상태-조회)
 
 ## 휴대용 런처 제거
 
-등록한 Linux PC에서는 `uedt-linux uninstall --plan`으로 보존 항목과 경로를 확인합니다. [계획과 적용](../clients/linux.md#제거와-로그-정리)
+등록한 Linux 런처 클라이언트에서는 `uedt-linux uninstall --plan`으로 보존 항목과 경로를 확인합니다. [계획과 적용](../clients/linux.md#제거와-로그-정리)
 
 ## 서비스와 런처 갱신
 

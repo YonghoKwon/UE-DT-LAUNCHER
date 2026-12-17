@@ -152,9 +152,9 @@
       "id": "windows",
       "type": "external",
       "icon": "frontend",
-      "label": "Windows 런처",
-      "sublabel": "설치 · 업데이트",
-      "explanation": "등록한 Windows PC에서 권한에 맞는 앱을 설치하고 사용자가 업데이트를 시작합니다.",
+      "label": "Windows",
+      "sublabel": "런처 클라이언트",
+      "explanation": "등록한 Windows 런처 클라이언트에서 권한에 맞는 앱을 설치하고 사용자가 업데이트를 시작합니다.",
       "pos": [
         28,
         785
@@ -168,9 +168,9 @@
       "id": "linux",
       "type": "external",
       "icon": "frontend",
-      "label": "Linux 런처",
-      "sublabel": "설치 · 업데이트",
-      "explanation": "등록한 Linux PC에서 권한에 맞는 앱을 설치하고 필요할 때 업데이트합니다.",
+      "label": "Linux",
+      "sublabel": "런처 클라이언트",
+      "explanation": "등록한 Linux 런처 클라이언트에서 권한에 맞는 앱을 설치하고 필요할 때 업데이트합니다.",
       "pos": [
         185,
         785
@@ -186,13 +186,27 @@
       "from": "pack",
       "to": "inbox",
       "fromSide": "bottom",
-      "toSide": "top",
+      "toSide": "right",
       "variant": "dashed",
-      "route": "straight",
+      "route": "orthogonal-h",
+      "via": [
+        [
+          180,
+          145
+        ],
+        [
+          308,
+          145
+        ],
+        [
+          308,
+          231
+        ]
+      ],
       "label": "FTP",
       "labelAt": [
-        180,
-        152
+        239,
+        145
       ]
     },
     {
@@ -299,7 +313,7 @@
     },
     {
       "kind": "region",
-      "label": "배포 서버",
+      "label": "Linux 패키징 배포 서버",
       "wraps": [
         "inbox",
         "publish",

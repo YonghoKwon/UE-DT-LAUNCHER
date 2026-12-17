@@ -9,7 +9,7 @@
 > [!IMPORTANT]
 > 아래 `check`, `update`, `verify`, `rollback`과 `status`의 서비스 판정은 사용자 systemd가 전제입니다. crond 서버의 상태는 [crond 전용 상태 조회](../operations/server.md#반영-뒤-빠른-확인)를 사용합니다.
 
-RHEL 계열 번들을 사용하는 패키징 서버의 비root 운영 계정에서 실행합니다. 설치 위치는 홈의 `~/bin`입니다. 회사 반영과 복구 순서는 [서버 운영](../operations/server.md#업데이트와-원복)을 참고하세요.
+RHEL 계열 번들을 사용하는 Linux 패키징 배포 서버의 비root 운영 계정에서 실행합니다. 설치 위치는 홈의 `~/bin`입니다. 회사 반영과 복구 순서는 [서버 운영](../operations/server.md#업데이트와-원복)을 참고하세요.
 
 | 명령 | 옵션과 결과 |
 |---|---|
@@ -151,7 +151,9 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 | `upload` | SSH 프로필 또는 `--server`·`--remote-incoming`, `--zip`과 프로젝트 메타데이터. `--dry-run`, `--keep-work`, `--format text\|json`. [SSH](../operations/release.md#ssh-전송) |
 | `publish-package` | `--project-profile` 또는 프로젝트·진입점, `--version`, `--source`, `--config`, `--dry-run\|--confirm`. 중단 후 `--resume`에 출력된 작업 폴더. [서명 HTTP](../operations/release.md#선택형-서명-http-업로드) |
 
-## 배포 서버
+<a id="배포-서버"></a>
+
+## Linux 패키징 배포 서버
 
 > [!WARNING]
 > `release intake-ftp --source`와 `release accept --source`로 FTP를 접수하면 ZIP과 `release.json`을 게시 질문 전에 삭제합니다. 실행 전에 완료 폴더 밖에 두 파일의 독립 사본을 확보하세요.

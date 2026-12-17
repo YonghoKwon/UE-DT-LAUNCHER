@@ -10,7 +10,7 @@
 | 배포 확인 과정 | [README](../../README.md#안전하게-배포되는-이유) · [보안](../reference/security.md) | [정의](delivery-checks.json) |
 | 런처 자체 업데이트 | [Linux 런처 업데이트](../clients/linux.md#런처-업데이트) | [정의](launcher-update.json) |
 | 서버 업데이트와 복구 | [서버 운영](../operations/server.md#업데이트와-원복) | [정의](server-update.json) |
-| 회사 로컬 빌드와 반영 | [README](../../README.md#회사-로컬-빌드와-반영) · [개발 PC 안내](../development/company-release.md) | [정의](company-build.json) |
+| 회사 로컬 빌드 | [README](../../README.md#회사-로컬-빌드와-반영) · [개발 PC 안내](../operations/company-build.md) | [정의](company-build.json) |
 
 ## 그림 다시 만들기
 
