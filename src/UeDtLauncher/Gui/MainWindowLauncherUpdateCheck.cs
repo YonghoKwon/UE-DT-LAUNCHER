@@ -120,7 +120,6 @@ public sealed partial class MainWindow
                             online.Text = "온라인 연결 · 확인 필요";
                             action.Text = "관리자에게 슬롯 상태와 지원 ID를 알려 주세요.";
                             support.Text = result.SupportId;
-                            ShowCheckSupport();
                             return;
                         }
                     }
@@ -147,7 +146,6 @@ public sealed partial class MainWindow
                             online.Text = "온라인 연결 · 성공";
                             action.Text = "처음 설정을 다시 열고 업데이트 확인을 실행하세요.";
                             support.Text = ReportFirstLaunchFailure("first-launch-completion", error);
-                            ShowCheckSupport();
                             return;
                         }
                     }
@@ -183,7 +181,6 @@ public sealed partial class MainWindow
                         _ => "지원 담당자에게 런처 버전과 지원 ID를 알려 주세요."
                     });
                 support.Text = result.SupportId;
-                ShowCheckSupport();
                 if (result.ExitCode == 0 && UpdateCheckReminderVisible)
                 {
                     try
@@ -209,6 +206,7 @@ public sealed partial class MainWindow
                 else
                 {
                     if (LauncherRecoveryPanel(path, ShowCheckSupport) is { } recovery) body.Children.Add(recovery);
+                    else ShowCheckSupport();
                     body.Children.Add(details);
                 }
             }

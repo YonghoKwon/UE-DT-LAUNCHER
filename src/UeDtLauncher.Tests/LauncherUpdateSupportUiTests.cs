@@ -28,19 +28,28 @@ public sealed class LauncherUpdateSupportUiTests
         var config = Path.Combine(root.Path, "launcher.config.json");
         var checkId = Guid.NewGuid().ToString("N");
         var recoveryId = hasRecoveryId ? Guid.NewGuid().ToString("N") : null;
+        var recoveryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<LauncherUpdateStartup.RecoveryStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
         var window = new MainWindow(new(config, LauncherConfigSource.Explicit, true), null, new(), false,
             preferencesPath: Path.Combine(root.Path, "ui.json"))
         {
             VerifyUpdateForTest = (_, _) => Task.FromResult(new Program.UpdateCheckResult(exitCode,
                 Doctor: doctor, SupportId: checkId)),
-            RecoverUpdateForTest = (_, _, _, _) => Task.FromResult(new LauncherUpdateStartup.RecoveryStatus(
-                "복구 확인 결과", SupportId: recoveryId))
+            RecoverUpdateForTest = (_, _, _, token) =>
+            {
+                recoveryStarted.TrySetResult();
+                return response.Task.WaitAsync(token);
+            }
         };
         try
         {
             window.Show();
             window.ShowLauncherUpdateCheck();
             var dialog = Assert.Single(window.OwnedWindows);
+            await recoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.DoesNotContain(dialog.GetVisualDescendants().OfType<TextBox>(), box =>
+                box.IsEffectivelyVisible && box.Text == checkId);
+            response.SetResult(new("복구 확인 결과", SupportId: recoveryId));
             var timeout = DateTime.UtcNow.AddSeconds(5);
             while (!dialog.GetVisualDescendants().OfType<TextBlock>().Any(x => x.Text == "복구 확인 결과") &&
                    DateTime.UtcNow < timeout)
