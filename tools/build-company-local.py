@@ -77,7 +77,8 @@ def work_directory(parent, prefix):
             print(f"정리할 임시 폴더 · {directory.name}", file=sys.stderr)
 
 
-def read_company_values(values_file, _version):
+def read_company_values(values_file, version):
+    fields = guide.short_rollout_guide.company_value_fields(version)
     values = {}
     saved = values_file.exists()
     if saved:
@@ -89,11 +90,11 @@ def read_company_values(values_file, _version):
         values = json.loads(original.decode("utf-8-sig"), object_pairs_hook=guide.unique_object)
         if not isinstance(values, dict) or not values.keys() <= guide.short_rollout_guide.ALL_VALUES.keys():
             raise ValueError("저장된 회사 값의 항목을 확인하세요.")
-    missing = [name for name in guide.short_rollout_guide.VALUES if values.get(name) in (None, "")]
+    missing = [name for name in fields if values.get(name) in (None, "")]
     for name in missing:
         values[name] = read_company_value(name)
     # Keep legacy fields when a newer guide validates only the current prompts.
-    values.update(guide.short_rollout_guide.validate_values(values))
+    values.update(guide.short_rollout_guide.validate_values(values, fields=fields))
     return values, bool(missing)
 
 
@@ -111,7 +112,8 @@ def validate_company_inputs(source, version, commit, values, changed):
             print(str(error))
             for name in error.fields:
                 values[name] = read_company_value(name)
-            guide.short_rollout_guide.validate_values(values)
+            fields = guide.short_rollout_guide.company_value_fields(version)
+            guide.short_rollout_guide.validate_values(values, fields=fields)
             changed = True
 
 
@@ -383,8 +385,8 @@ def main():
 
 
 def validate_local_version(version):
-    if not VERSION.fullmatch(version) or tuple(map(int, version.split("."))) < (1, 2, 5):
-        raise ValueError("회사 로컬 빌드는 1.2.5 이상 숫자 버전을 지정하세요.")
+    if not VERSION.fullmatch(version) or tuple(map(int, version.split("."))) < (1, 2, 4):
+        raise ValueError("회사 로컬 빌드는 1.2.4 이상 숫자 버전을 지정하세요.")
 
 
 def build_release(args, work, tools, sdk_version):

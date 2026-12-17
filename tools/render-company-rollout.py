@@ -541,8 +541,7 @@ def private_inputs(input_file, output, staging, public, build_roots, generated):
     if any(overlaps(staging, boundary) for boundary in (*protected, output)):
         raise invalid("privateStagingDirectory")
     if uses_short_guide(generated["server"]["version"]):
-        fields = (short_rollout_guide.LEGACY_VALUES if generated["server"]["version"] in {"1.2.3", "1.2.4"}
-                  else short_rollout_guide.VALUES)
+        fields = short_rollout_guide.company_value_fields(generated["server"]["version"])
         return short_rollout_guide.read_saved_values(input_file, unique_object, fields=fields), staging
     return load_site_values(input_file, ("server", "linux", "windows"), generated), staging
 

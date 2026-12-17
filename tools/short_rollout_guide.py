@@ -42,7 +42,6 @@ LEGACY_NEW_LINUX_VALUES = {
 }
 VALUES = {name: LEGACY_VALUES[name] for name in ("서버 계정", "서버 주소", "서버 포트", "서명 키 이름")}
 VALUES["서버 계정"] = (f"{SERVER_DEVICE}의 일반 운영 계정", "demo-server-user", "account")
-NEW_LINUX_VALUES = {}
 ALL_VALUES = {**LEGACY_VALUES, **LEGACY_NEW_LINUX_VALUES}
 # Use the same character classes in Windows PowerShell and Python. Quotes, escapes,
 # whitespace other than an interior space, and shell/Markdown syntax are excluded.
@@ -140,6 +139,10 @@ def value_table(values=None, *, fields=VALUES):
     return TABLE_START + "\n".join(rows) + TABLE_END
 
 
+def company_value_fields(version):
+    return LEGACY_VALUES if version in {"1.2.3", "1.2.4"} else VALUES
+
+
 def validate_values(values, *, fields=VALUES):
     require(isinstance(values, dict) and values.keys() <= ALL_VALUES.keys(), "회사 값 · 알 수 없는 칸")
     values = {name: values[name] for name in fields if name in values}
@@ -175,8 +178,9 @@ def read_saved_values(path, unique_object, *, fields=VALUES):
 
 
 def render_company(public, values):
-    historic = not uses_device_labels(public)
-    fields = LEGACY_VALUES if historic else VALUES
+    version = GUIDE_VERSION.match(public)
+    require(version, "가이드 버전")
+    fields = company_value_fields(version[1])
     values = validate_values(values, fields=fields)
     before, _, after = marked(public, TABLE_START, TABLE_END)
     replacements = {example: values[name] for name, (_, example, kind) in fields.items()
@@ -617,7 +621,7 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         "LINUX_REPAIR": linux, "CODE": records["ue-dt-server-rhel84.tar.gz"][1][:16],
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records["launcher-win-x64.zip"][1],
         "WINDOWS_PREPARE_SHA": records["prepare-launcher-folder.ps1"][1],
-        "VALUE_TABLE": value_table(fields=LEGACY_VALUES), "CONTENTS": "",
+        "VALUE_TABLE": value_table(fields=company_value_fields(version)), "CONTENTS": "",
         "HELP_ALIASES": help_alias_note(help_details, version), "DETAILED_HELP": detailed_help(help_details),
         "ASSETS": "\n".join(f"| {name} | {size} | {sha} |" for name, (size, sha) in sorted(records.items())),
     }
@@ -638,7 +642,6 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
             template, "<!-- credential-recovery-1.2.4:begin -->\n", "<!-- credential-recovery-1.2.4:end -->\n")
         template = before + credential_recovery + after
     if not historic:
-        fields["VALUE_TABLE"] = value_table()
         fields["LINUX_REPAIR"] = linux.replace(
             "c='/home/demo-linux-user/config/pc.json'", "c='/home/demo-linux-user/config/pc.json'\n" + EDIT_END)
         if version == "1.2.5":
