@@ -211,6 +211,92 @@ public sealed class PortableAppRemovalUiTests
         finally { owner.Close(); }
     }
 
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MinimumRemovalWindowKeepsFooterAndScrollsOversizedSummary(bool uninstall)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var payload = await fixture.AddApp();
+        var path = Path.GetDirectoryName(payload)!;
+        await File.WriteAllTextAsync(Path.Combine(path, "user-settings.ini"), "fixture");
+        var preferences = new LauncherUiPreferences { TextScale = 2 };
+        var owner = new MainWindow(new(fixture.Configuration, LauncherConfigSource.Explicit, false),
+            new LauncherDashboardViewModel(LauncherEdition.General) { Config = fixture.Settings() }, preferences, false);
+        owner.Show();
+        try
+        {
+            Window dialog;
+            if (uninstall)
+            {
+                var inventory = InstalledAppInventory.Read(fixture.Configuration, default);
+                dialog = PortableUninstallUi.CreateConfirmationWindow(fixture.Configuration, fixture.Executable, null,
+                    preferences, null, null, () => { }, _ => { }, readerOverride: (options, _) => new(
+                        new UninstallPlan(fixture.Configuration, fixture.Executable, "fixture", options,
+                            [new(fixture.Executable, "런처", 1024 * 1024, true), new(payload, "사용자 파일", 2048, false)],
+                            [$"{path} · 설치 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요."], "fixture"),
+                        inventory, null));
+            }
+            else
+            {
+                var reader = new PortableUninstall(fixture.Configuration, fixture.Executable, new(true, false), fixture.Account);
+                var plan = reader.ReadAppRemoval("fixture", path, default);
+                var blocked = Assert.Single(plan.Targets) with
+                {
+                    Block = "설치 폴더를 사용하는 작업이 진행 중입니다. 작업이 끝난 뒤 다시 시도하세요.",
+                    Items = []
+                };
+                dialog = owner.CreateAppRemovalConfirmation(owner, "디지털 트윈 시험 프로젝트",
+                    plan with { SelectedPath = null, Targets = [.. plan.Targets, blocked] }).Dialog;
+            }
+            dialog.Show(owner);
+            try
+            {
+                if (uninstall)
+                {
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (!dialog.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                        AutomationProperties.GetAutomationId(text) == "uninstall-remove-summary") && DateTime.UtcNow < deadline)
+                        await Task.Delay(20);
+                }
+                var prefix = uninstall ? "launcher-uninstall" : "delete-all";
+                var width = uninstall ? 420 : 360;
+                var height = uninstall ? 300 : 240;
+                Resize(dialog, 96, width, height);
+                if (uninstall)
+                {
+                    var removeApps = Find<CheckBox>(dialog, "uninstall-remove-apps");
+                    Assert.False(removeApps.IsChecked);
+                    removeApps.IsChecked = true;
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (!dialog.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                        AutomationProperties.GetAutomationId(text) == "uninstall-app-notice" && text.IsEffectivelyVisible) &&
+                        DateTime.UtcNow < deadline)
+                        await Task.Delay(20);
+                    Assert.True(Find<TextBlock>(dialog, "uninstall-app-notice").IsEffectivelyVisible);
+                    dialog.UpdateLayout();
+                }
+                var confirmId = uninstall ? "uninstall-confirm" : "app-removal-confirm";
+                var cancelId = uninstall ? "uninstall-cancel" : "app-removal-cancel";
+                Capture(dialog, prefix + "-200pct-minimum-top", 96, width, height);
+                CheckVisibility(dialog, cancelId, confirmId);
+                var last = Find<Control>(dialog, uninstall ? "uninstall-app-notice" : "app-removal-blocks");
+                var scroll = Assert.Single(last.GetVisualAncestors().OfType<ScrollViewer>());
+                Assert.True(scroll.Viewport.Height > 0 && scroll.Extent.Height > scroll.Viewport.Height);
+                scroll.Offset = new Vector(0, scroll.Extent.Height);
+                dialog.UpdateLayout();
+                var position = last.TranslatePoint(default, scroll)!.Value;
+                Assert.InRange(position.Y + last.Bounds.Height, 1, scroll.Viewport.Height + 1);
+                CheckVisibility(dialog, cancelId, confirmId);
+                Capture(dialog, prefix + "-200pct-minimum-scrolled", 96, width, height);
+            }
+            finally { dialog.Close(); }
+        }
+        finally { owner.Close(); }
+    }
+
     private static void AssertKeyNavigation(Window dialog, string cancelId, string nextId)
     {
         Assert.True(Find<Button>(dialog, cancelId).IsFocused);

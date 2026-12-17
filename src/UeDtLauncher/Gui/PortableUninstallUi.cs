@@ -494,7 +494,7 @@ internal static class PortableUninstallUi
             Margin = new Thickness(12)
         };
         KeyboardNavigation.SetTabNavigation(root, KeyboardNavigationMode.Cycle);
-        root.Children.Add(essentials);
+        root.Children.Add(RemovalDialogLayout.ScrollSummary(root, essentials, detailsExpander, footer));
         Grid.SetRow(detailsExpander, 1);
         root.Children.Add(detailsExpander);
         Grid.SetRow(footer, 2);
