@@ -11,6 +11,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# A PowerShell 7 parent can pass its module path to Windows PowerShell.
+$priorModules = $env:PSModulePath
+$nativeModules = Join-Path $PSHOME 'Modules'
+$env:PSModulePath = "$nativeModules;$priorModules"
 
 function Get-PythonRegistryPaths {
     foreach ($hive in 'CurrentUser', 'LocalMachine') {
@@ -418,12 +422,8 @@ if ($NuGetConfig) { $arguments += @('--nuget-config', $NuGetConfig) }
 if ($Version) { $arguments += @('--version', $Version) }
 if ($OutputDirectory) { $arguments += @('--output', $OutputDirectory) }
 $priorEncoding = [Console]::OutputEncoding
-$priorModules = $env:PSModulePath
 try {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    # A PowerShell 7 parent can pass its module path through Python to Windows PowerShell.
-    $nativeModules = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/Modules'
-    $env:PSModulePath = "$nativeModules;$priorModules"
     $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = 'false'
     $env:UEDT_COMPANY_DISCOVERY = '1'
     $env:UEDT_COMPANY_PYTHON = $python.Path

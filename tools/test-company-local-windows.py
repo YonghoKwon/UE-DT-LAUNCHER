@@ -83,6 +83,7 @@ def values_survive_build_failure(local_build, root):
 def discover_tools(powershell, root):
     script = r"""
 $ErrorActionPreference = 'Stop'
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 $repo = $env:UEDT_PROBE_REPO
 $root = $env:UEDT_PROBE_ROOT
 $tokens = $null
