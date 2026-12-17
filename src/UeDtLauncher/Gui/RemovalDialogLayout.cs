@@ -38,8 +38,8 @@ internal static class RemovalDialogLayout
             var headerHeight = header is { Bounds.Height: > 0 } ? header.Bounds.Height : 48;
             // Keep at least two short lines of the list visible when it has its own viewport.
             const double minimumListHeight = 40;
-            var combine = details.IsVisible && details.IsExpanded &&
-                available - summary.DesiredSize.Height < headerHeight + minimumListHeight;
+            var summaryHeight = details.IsExpanded ? summary.DesiredSize.Height : 0;
+            var combine = details.IsVisible && available - summaryHeight < headerHeight + minimumListHeight;
             if (combined != combine)
             {
                 var focus = TopLevel.GetTopLevel(details)?.FocusManager?.GetFocusedElement() as Control;

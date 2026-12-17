@@ -227,9 +227,10 @@ public sealed class PortableAppRemovalUiTests
     }
 
     [AvaloniaTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MinimumRemovalWindowKeepsFooterAndScrollsOversizedSummary(bool uninstall)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task MinimumRemovalWindowKeepsFooterAndScrollsOversizedSummary(bool uninstall, bool lockedManaged)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new PortableUninstallTests.Fixture();
@@ -258,13 +259,16 @@ public sealed class PortableAppRemovalUiTests
             {
                 var reader = new PortableUninstall(fixture.Configuration, fixture.Executable, new(true, false), fixture.Account);
                 var plan = reader.ReadAppRemoval("fixture", path, default);
-                var blocked = Assert.Single(plan.Targets) with
+                var active = Assert.Single(plan.Targets);
+                var locked = new PortableUninstall.AppRemovalItem(Path.Combine(path, "locked.bin"), null,
+                    "사용 중", null, Optional: !lockedManaged, Unavailable: true);
+                var blocked = active with
                 {
                     Block = "설치 폴더를 사용하는 작업이 진행 중입니다. 작업이 끝난 뒤 다시 시도하세요.",
                     Items = []
                 };
                 dialog = owner.CreateAppRemovalConfirmation(owner, "디지털 트윈 시험 프로젝트",
-                    plan with { SelectedPath = null, Targets = [.. plan.Targets, blocked] }).Dialog;
+                    plan with { SelectedPath = null, Targets = [active with { Items = [.. active.Items, locked] }, blocked] }).Dialog;
             }
             dialog.Show(owner);
             try
@@ -280,6 +284,43 @@ public sealed class PortableAppRemovalUiTests
                 var width = uninstall ? 420 : 360;
                 var height = uninstall ? 300 : 240;
                 Resize(dialog, 96, width, height);
+                var toggle = Find<CheckBox>(dialog, uninstall ? "uninstall-remove-apps" : "app-removal-data");
+                var placement = Find<Expander>(dialog, uninstall ? "uninstall-details-expander" : "app-removal-details");
+                async Task VerifyReadable(bool selected)
+                {
+                    toggle.IsChecked = selected;
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (uninstall && DateTime.UtcNow < deadline &&
+                           (!toggle.IsEffectivelyVisible || toggle.IsChecked != selected ||
+                            !dialog.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                                AutomationProperties.GetAutomationId(text) == "uninstall-remove-summary") ||
+                            dialog.GetVisualDescendants().OfType<TextBlock>().Any(text => text.IsEffectivelyVisible &&
+                                AutomationProperties.GetAutomationId(text) == "uninstall-app-notice") != selected))
+                        await Task.Delay(20);
+                    foreach (var id in uninstall
+                                 ? new[] { "uninstall-remove-summary", "uninstall-blocks", "uninstall-remove-apps" }
+                                 : ["app-removal-size", "app-removal-blocks", "app-removal-data"])
+                    {
+                        Dispatcher.UIThread.RunJobs();
+                        dialog.UpdateLayout();
+                        var control = Find<Control>(dialog, id);
+                        control.BringIntoView(new Rect(0, 0, 12, Math.Min(16, control.Bounds.Height)));
+                        dialog.UpdateLayout();
+                        var viewport = control.GetVisualAncestors().OfType<ScrollViewer>().First();
+                        var y = control.TranslatePoint(default, viewport)!.Value.Y;
+                        Assert.True(viewport.Viewport.Height >= 16 && y < viewport.Viewport.Height &&
+                            y + control.Bounds.Height > 0,
+                            $"{id}: selected={selected}, expanded={placement.IsExpanded}, viewport={viewport.Viewport}, y={y}, bounds={control.Bounds}");
+                    }
+                    Assert.Equal(selected, toggle.IsChecked == true);
+                }
+                foreach (var expanded in new[] { false, true, false })
+                {
+                    placement.IsExpanded = expanded;
+                    await VerifyReadable(false);
+                    await VerifyReadable(true);
+                    await VerifyReadable(false);
+                }
                 if (uninstall)
                 {
                     var removeApps = Find<CheckBox>(dialog, "uninstall-remove-apps");
@@ -300,7 +341,8 @@ public sealed class PortableAppRemovalUiTests
                 var last = Find<Control>(dialog, uninstall ? "uninstall-app-notice" : "app-removal-blocks");
                 var scroll = Assert.Single(last.GetVisualAncestors().OfType<ScrollViewer>());
                 Assert.True(scroll.Viewport.Height > 0 && scroll.Extent.Height > scroll.Viewport.Height);
-                scroll.Offset = new Vector(0, scroll.Extent.Height);
+                last.BringIntoView(new Rect(0, Math.Max(0, last.Bounds.Height - 16), 12, Math.Min(16, last.Bounds.Height)));
+                Dispatcher.UIThread.RunJobs();
                 dialog.UpdateLayout();
                 var position = last.TranslatePoint(default, scroll)!.Value;
                 Assert.InRange(position.Y + last.Bounds.Height, 1, scroll.Viewport.Height + 1);
@@ -370,6 +412,66 @@ public sealed class PortableAppRemovalUiTests
                 Find<CheckBox>(dialog, "app-removal-data").IsChecked = true;
                 Assert.StartsWith("비워질 용량 0 B · 남는 항목 2개", size.Text);
                 Assert.Equal("1개 버전 부분 정리", AutomationProperties.GetName(Find<Button>(dialog, "app-removal-confirm")));
+            }
+            finally { dialog.Close(); }
+        }
+        finally { owner.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreviousRemovalReportsWhereFilesActuallyRemain(bool lockedManaged)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc", "dev");
+        var payloadName = await Task.Run(() =>
+        {
+            var previous = fixture.InstallSimpleApp(layout, "1.0.0", "dev");
+            fixture.InstallSimpleApp(layout, "1.1.0", "dev");
+            return Path.GetFileName(previous);
+        });
+        var userFile = Path.Combine(layout.Previous, "user-settings.ini");
+        File.WriteAllText(userFile, "fixture");
+        using var held = lockedManaged ? File.Open(Path.Combine(layout.Previous, payloadName), FileMode.Open,
+            FileAccess.Read, FileShare.None) : null;
+        var reader = new PortableUninstall(fixture.Configuration, fixture.Executable, new(true, false), fixture.Account);
+        var plan = await Task.Run(() => reader.ReadAppRemoval("fixture", layout.Previous, default));
+        var target = Assert.Single(plan.Targets);
+        Assert.Null(target.Block);
+        Assert.NotNull(target.PreservedPath);
+        if (lockedManaged) Assert.Contains(target.Items, item => item.Unavailable && !item.Optional);
+        var owner = new MainWindow(new(fixture.Configuration, LauncherConfigSource.Explicit, false),
+            new LauncherDashboardViewModel(LauncherEdition.General) { Config = fixture.Settings() }, new(), false);
+        owner.Show();
+        try
+        {
+            var dialog = owner.CreateAppRemovalConfirmation(owner, "디지털 트윈 시험 프로젝트", plan).Dialog;
+            dialog.Show(owner);
+            try
+            {
+                Find<Expander>(dialog, "app-removal-details").IsExpanded = true;
+                dialog.UpdateLayout();
+                var texts = dialog.GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible).ToArray();
+                Assert.Equal(!lockedManaged, texts.Any(text => text.Text?.Contains(target.PreservedPath!) == true));
+                if (lockedManaged) Assert.Contains(texts, text => text.Text?.Contains("원래 위치에 남습니다") == true);
+                var preview = Find<TextBlock>(dialog, "app-removal-size").Text!;
+                var result = await Task.Run(() => reader.ApplyAppRemoval(plan, includeData: false));
+                Assert.Equal(lockedManaged, result.Incomplete);
+                var destination = lockedManaged ? layout.Previous : target.PreservedPath!;
+                Assert.Contains(result.Remaining, item => item.Path == Path.Combine(destination, Path.GetFileName(userFile)));
+                Assert.True(File.Exists(Path.Combine(destination, Path.GetFileName(userFile))));
+                Assert.Contains($"남는 항목 {result.Remaining.Length}개", preview);
+                var outcome = owner.CreateAppRemovalResult(owner, result);
+                outcome.Show(owner);
+                try
+                {
+                    Assert.Contains(outcome.GetVisualDescendants().OfType<TextBlock>(), text =>
+                        text.Text?.StartsWith($"남은 항목 {result.Remaining.Length}개", StringComparison.Ordinal) == true);
+                }
+                finally { outcome.Close(); }
             }
             finally { dialog.Close(); }
         }

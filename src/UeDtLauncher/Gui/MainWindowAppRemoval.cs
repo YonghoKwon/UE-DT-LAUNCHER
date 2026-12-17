@@ -119,7 +119,7 @@ public sealed partial class MainWindow
         body.Children.Add(RemovalDialogLayout.ScrollSummary(body, essentials, detailsExpander));
         body.Children.Add(AtRow(detailsExpander, 1));
         var feedback = AppRemovalText("");
-        var preservation = new List<(PortableUninstall.AppRemovalTarget Target, Control Notice)>();
+        var notices = new Dictionary<PortableUninstall.AppRemovalTarget, (TextBlock Partial, Control? Preservation)>();
         foreach (var target in plan.Targets)
         {
             var app = target.App;
@@ -129,12 +129,18 @@ public sealed partial class MainWindow
                 AppRemovalText(target.Block ?? (app.Previous ? "삭제하면 이 버전으로 바로 되돌릴 수 없습니다." : "")));
             if (target.CommittedSwap is not null)
                 details.Children.Add(AppRemovalText("삭제를 확인하면 완료된 설치 교체 기록을 먼저 정리합니다."));
-            if (target.PreservedPath is { } destination)
+            if (target.Block is null)
             {
-                var notice = SettingsPanel(AppRemovalText($"남긴 파일의 보존 위치\n{destination}"),
-                    AppRemovalOpenButton(app.Path, feedback));
-                details.Children.Add(notice);
-                preservation.Add((target, notice));
+                var partialNotice = AppRemovalText("사용 중인 파일과 설치 기록은 원래 위치에 남습니다. 파일을 쓰는 프로그램을 닫은 뒤 다시 시도하세요.");
+                details.Children.Add(partialNotice);
+                Control? preservation = null;
+                if (target.PreservedPath is { } destination)
+                {
+                    preservation = SettingsPanel(AppRemovalText($"남긴 파일의 보존 위치\n{destination}"),
+                        AppRemovalOpenButton(app.Path, feedback));
+                    details.Children.Add(preservation);
+                }
+                notices.Add(target, (partialNotice, preservation));
             }
             paths.Children.Add(DialogCard(details));
         }
@@ -166,6 +172,11 @@ public sealed partial class MainWindow
                 // Execution retains the approved records if a selected file was unavailable at approval.
                 var keepsRecords = target.Items.Any(item => !item.Record && item.File is null && item.Selected(includeData));
                 if (keepsRecords) partialCount++;
+                var (partialNotice, preservation) = notices[target];
+                partialNotice.IsVisible = keepsRecords;
+                if (preservation is not null)
+                    preservation.IsVisible = !keepsRecords &&
+                        target.Items.Any(item => !item.Record && !item.Selected(includeData));
                 foreach (var item in target.Items)
                 {
                     if (item.File is not null && item.Selected(includeData) && (!item.Record || !keepsRecords))
@@ -194,8 +205,6 @@ public sealed partial class MainWindow
                 (partialCount > 0 ? "\n사용 중인 파일과 해당 설치 기록은 남깁니다." : "") +
                 (kept.Any(item => item.Changed) ? "\n내용이 바뀐 파일은 다시 설치할 때 경로가 겹칠 수 있습니다." : "") +
                 (remove.Concat(kept).Any(item => item.Bytes is null) ? "\n크기를 확인하지 못한 항목이 있습니다." : "");
-            foreach (var (target, notice) in preservation)
-                notice.IsVisible = target.Items.Any(item => !item.Record && !item.Selected(includeData));
         }
         static bool IsUserFile(PortableUninstall.AppRemovalItem item) =>
             item.Changed || (item.Optional && (item.File is not null || item.Unavailable));
@@ -208,7 +217,7 @@ public sealed partial class MainWindow
     internal Window CreateAppRemovalResult(Window owner, PortableUninstall.AppRemovalResult result)
     {
         var changed = result.Remaining.Count(item => item.Changed);
-        var appFiles = result.Remaining.Count(item => item.Optional && !item.Changed && item.File is not null);
+        var appFiles = result.Remaining.Count(item => item.Optional && !item.Changed && (item.File is not null || item.Unavailable));
         var title = result.Incomplete ? "3D 앱 삭제 · 일부 남음" : "3D 앱 삭제 완료";
         var body = SettingsPanel(AppRemovalText($"지운 용량 {DiskSpace.FormatBytes(result.RemovedBytes)}"),
             AppRemovalText($"남은 항목 {result.Remaining.Length}개 · 앱이 만든 파일 {appFiles}개 · 내용이 바뀐 설치 파일 {changed}개"));
