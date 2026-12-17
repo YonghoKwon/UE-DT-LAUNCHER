@@ -125,7 +125,18 @@ public sealed class PortableAppRemovalUiTests
     [AvaloniaTheory]
     [InlineData(96, 640, 540)]
     [InlineData(144, 640, 396)]
-    public async Task RemovalSummariesStayVisibleWithBlockedVersionsAndLongPaths(int dpi, int width, int height)
+    public Task RemovalSummariesStayVisibleWithBlockedVersionsAndLongPaths(int dpi, int width, int height) =>
+        VerifyRemovalDialogs(dpi, width, height, checkPlacement: false);
+
+    [AvaloniaTheory]
+    [InlineData(96, 640, 540)]
+    [InlineData(96, 800, 600)]
+    [InlineData(144, 640, 540)]
+    [InlineData(144, 800, 600)]
+    public Task RemovalDetailsFollowSummaryAndFillAvailableSpace(int dpi, int width, int height) =>
+        VerifyRemovalDialogs(dpi, width, height, checkPlacement: true);
+
+    private static async Task VerifyRemovalDialogs(int dpi, int width, int height, bool checkPlacement)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new PortableUninstallTests.Fixture();
@@ -153,7 +164,9 @@ public sealed class PortableAppRemovalUiTests
             App = blocked.App with { Path = blockedPath + index, Version = $"0.7.{index}", Previous = true }
         })).ToArray();
         var owner = new MainWindow(new(fixture.Configuration, LauncherConfigSource.Explicit, false),
-            new LauncherDashboardViewModel(LauncherEdition.General) { Config = fixture.Settings() }, new(), false);
+            new LauncherDashboardViewModel(checkPlacement ? LauncherBuildInfo.Edition : LauncherEdition.General)
+            { Config = fixture.Settings() }, new(), false);
+        var placementFailures = new List<string>();
         owner.Show();
         try
         {
@@ -180,6 +193,9 @@ public sealed class PortableAppRemovalUiTests
                 AssertScrollableDetails(dialog, "app-removal-details", blockedPath);
                 CheckVisibility(dialog, "app-removal-size", "app-removal-blocks", "app-removal-confirm");
                 Capture(dialog, "delete-all-expanded", dpi, width, height);
+                if (checkPlacement)
+                    await CheckDetailsPlacementAsync(dialog, "app-removal-details", "layout-delete-all",
+                        dpi, width, height, placementFailures);
             }
             finally { dialog.Close(); }
             Assert.Null(choice());
@@ -219,11 +235,80 @@ public sealed class PortableAppRemovalUiTests
                 AssertScrollableDetails(uninstall, "uninstall-details-expander", blockedPath);
                 CheckVisibility(uninstall, "uninstall-remove-summary", "uninstall-keep-summary", "uninstall-confirm");
                 Capture(uninstall, "launcher-uninstall-expanded", dpi, width, height);
+                if (checkPlacement)
+                    await CheckDetailsPlacementAsync(uninstall, "uninstall-details-expander", "layout-launcher-uninstall",
+                        dpi, width, height, placementFailures);
             }
             finally { uninstall.Close(); }
             Assert.True(File.Exists(payload));
+            Assert.True(placementFailures.Count == 0, string.Join(Environment.NewLine, placementFailures));
         }
         finally { owner.Close(); }
+    }
+
+    private static async Task CheckDetailsPlacementAsync(Window dialog, string id, string fileName,
+        int dpi, int width, int height, List<string> failures)
+    {
+        var details = Find<Expander>(dialog, id);
+        var lane = Assert.IsType<Grid>(details.Parent);
+        var summary = Assert.Single(lane.Children.OfType<ScrollViewer>());
+
+        foreach (var expanded in new[] { false, true, false })
+        {
+            details.IsExpanded = expanded;
+            dialog.UpdateLayout();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            await Task.Delay(200);
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            Dispatcher.UIThread.RunJobs();
+            dialog.UpdateLayout();
+            var header = Assert.Single(details.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>(),
+                candidate => candidate.Name == "ExpanderHeader");
+            var arrow = Assert.Single(header.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>(),
+                candidate => candidate.Name == "ExpandCollapseChevron");
+            Assert.Equal(ExpandDirection.Down, details.ExpandDirection);
+            var angle = Assert.IsType<Avalonia.Media.RotateTransform>(arrow.RenderTransform).Angle;
+            Assert.InRange(angle, expanded ? 179.9 : -0.1, expanded ? 180.1 : 0.1);
+            var summaryBottom = summary.TranslatePoint(new Point(0, summary.Bounds.Height), lane)!.Value.Y;
+            var headerTop = header.TranslatePoint(default, lane)!.Value.Y;
+            var gap = headerTop - summaryBottom;
+            if (gap < 0 || gap > lane.RowSpacing + 1)
+                failures.Add($"{id} (expanded={expanded}): the header starts {gap:0.0} DIP below the summary.");
+            if (expanded)
+            {
+                var list = Assert.IsType<ScrollViewer>(details.Content);
+                var laneBottom = lane.Bounds.Height;
+                var bottomGap = 3d;
+                if (lane.RowDefinitions.Count == 3)
+                {
+                    var footer = Assert.Single(lane.Children, child => Grid.GetRow(child) == 2);
+                    laneBottom = footer.TranslatePoint(default, lane)!.Value.Y;
+                    bottomGap += lane.RowSpacing;
+                }
+                CheckListHeight("long list");
+                var content = list.Content;
+                try
+                {
+                    list.Content = new TextBlock { Text = @"C:demo-cityapp" };
+                    dialog.UpdateLayout();
+                    CheckListHeight("one-row list");
+                }
+                finally
+                {
+                    list.Content = content;
+                    dialog.UpdateLayout();
+                }
+
+                void CheckListHeight(string scenario)
+                {
+                    var listBottom = list.TranslatePoint(new Point(0, list.Viewport.Height), lane)!.Value.Y;
+                    var unused = laneBottom - listBottom;
+                    if (unused < -1 || unused > bottomGap)
+                        failures.Add($"{id} ({scenario}): {unused:0.0} DIP below the expanded list viewport.");
+                }
+            }
+            Capture(dialog, $"{fileName}-{(expanded ? "expanded" : "collapsed")}", dpi, width, height);
+        }
     }
 
     [AvaloniaTheory]
