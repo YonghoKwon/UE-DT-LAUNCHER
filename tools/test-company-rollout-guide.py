@@ -994,6 +994,20 @@ def check_next_release_version(base, commit):
         assert "각 장비의 값은 설치할 때 입력" in start
         assert "여러 등록 중 이번에 갱신할 대상" in start
         assert "업데이트 실패 화면에서 전달용 지원 ID 하나" in start
+        assert "[7장 Windows 업데이트 복구](#step-7-3)" in future
+        button = future.index("#### 복구 단추가 있을 때\n")
+        manual = future.index("#### 이전 런처로 돌아왔고 복구 단추가 없을 때\n")
+        assert button < manual
+        assert "[다시 적용]을 누르면 같은 버전을 한 번 다시 시도합니다. 런처가 한 번 꺼졌다가 켜집니다." in future[button:manual]
+        assert "r16-6-first-update-recovery-button" not in future
+        recovery = future.split("#### 이전 런처로 돌아왔고 복구 단추가 없을 때\n", 1)[1].split("\n### ", 1)[0]
+        assert "개발자판 기본 EXE" in recovery and f"버전이 `{version}`" in recovery
+        assert "`active`, `previous`, `pending`, `trial`, `recovery`" in recovery
+        assert all(text in recovery for text in (
+            "활성 슬롯 · 검증되지 않음", "`general.json`", "`developer.json`", "백업한 원본을 제자리에",
+            "`startup-verification-failed`", "`startup-timeout`", "`candidate-exited`", "`interrupted-trial`",
+        ))
+        assert "```" not in recovery
         assert "인증키 권한 오류" not in future and "chmod -v go-w ~/.local ~/.local/share" not in future
         assert "1.2.3의 첫 `uedt-linux update`" not in future
         assert "[제거] Windows 3D 앱" in future
