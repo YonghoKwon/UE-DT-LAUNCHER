@@ -4,11 +4,12 @@ import ast
 import hashlib
 from importlib import import_module
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 
 from markdown_anchors import heading_slug
 from markdown_shell_blocks import BASH_LIST_OPERATOR, bash_command_lines, bash_first_command, bash_tokens, shell_block_errors
+from rollout_guide_layout import EDIT_END, copy_instructions
 
 
 TABLE_START = "<!-- company-values:begin -->\n"
@@ -16,8 +17,10 @@ TABLE_END = "\n<!-- company-values:end -->"
 CONTENTS_START = "<!-- contents:begin -->\n"
 CONTENTS_END = "\n<!-- contents:end -->"
 BLOCK_DEVICE = re.compile(r" *# \[([^\]\n]+)\] ([^\n]+)\n")
-DEVICE_ICONS = {"패키징 서버": "🟦", "Linux 스트리밍 서버": "🟧", "Windows PC": "⬜", "개발 PC": "⬛"}
-PUBLIC_INSTALL_ROOT = "~/uedt-launchers"
+SERVER_DEVICE = "Linux 패키지 배포 서버"
+LINUX_DEVICE = "Linux 런처 클라이언트"
+WINDOWS_DEVICE = "Windows 런처 클라이언트"
+DEVICE_ICONS = {SERVER_DEVICE: "🟦", LINUX_DEVICE: "🟧", WINDOWS_DEVICE: "⬜", "개발 PC": "⬛"}
 TOC_LINK = "[⬆ 목차로](#toc)"
 TABLE_HEADER = "| 이름 | 설명 | 기본값 또는 예시 | 회사 값 |\n|---|---|---|---|"
 PRIVATE_NOTICE = "> **회사 내부용, 외부에 올리지 마세요**"
@@ -61,10 +64,14 @@ FENCE = re.compile(r"^ *(\x60{3,}|~{3,})(\w*) *\n(.*?)^ *\1 *$", re.M | re.S)
 ROLE = re.compile(r"^\[장비 · 계정\] \S.*$", re.M)
 RESULT = re.compile(r"^ {0,3}정상 화면 · \S.*$", re.M)
 END = "여기까지 하면 이 장은 끝입니다."
-CHAPTER_TITLES = (
+LEGACY_CHAPTER_TITLES = (
     "패키징 서버 업데이트", "패키징 서버 처음 설치", "Linux 런처 업데이트", "Linux 런처 처음 설치",
     "Windows 런처 업데이트", "Windows 런처 처음 설치", "주의사항", "3D 앱 패키지 올리기와 등록",
     "짧은 명령 모음", "제거와 복구",
+)
+CHAPTER_TITLES = (
+    f"{SERVER_DEVICE} 업데이트", f"{SERVER_DEVICE} 처음 설치", f"{LINUX_DEVICE} 업데이트", f"{LINUX_DEVICE} 처음 설치",
+    f"{WINDOWS_DEVICE} 업데이트", f"{WINDOWS_DEVICE} 처음 설치", *LEGACY_CHAPTER_TITLES[6:],
 )
 COMMAND_CHAPTERS = {1, 2, 3, 4, 5, 6, 8}
 REQUIRED_BLOCK_COUNTS = {1: (0, 1), 2: (1, 1, 0, 1), 3: (1,), 4: (1, 1, 1, 2),
@@ -76,13 +83,17 @@ GENERAL_EXE_TOKEN = "@GENERAL_EXE_SHA256@"
 FIRST_START_STEP = "[선택] 1.2.3에서 1.2.4 첫 시작에 실패한 경우"
 GUIDE_VERSION = re.compile(r"# DT 런처 (\d+\.\d+\.\d+) 반영 가이드\n")
 HELP_SECTIONS = {"[선택] 패키징 서버 명령": "uedt-server", "[선택] Linux 런처 명령": "uedt-linux"}
+SHARED_HELP_SECTIONS = {
+    f"[선택] {SERVER_DEVICE} 명령": "uedt-server",
+    "[선택] Linux 런처 명령": "uedt-linux",
+}
 LINUX_REPAIR_STEP = "[선택] 권한 오류가 나왔을 때만"
 LINUX_REPAIR_MAX_LINES = 15
 MAX_BLOCK_LINES = 10
 PC_PLACEHOLDERS = {"demo-linux-pc", "example-linux-pc", "your-linux-pc", "your-pc-name", "pc-name"}
 RISK_WARNINGS = {
-    "[제거] Linux": "이 Linux PC에서 런처를 계속 쓸 때",
-    "[제거] Windows": "이 Windows PC에서 런처를 계속 쓸 때",
+    "[제거] Linux": "에서 런처를 계속 쓸 때",
+    "[제거] Windows": "에서 런처를 계속 쓸 때",
     "[복구] 서버와 런처 권장판": "서버 복구를 승인하지 않았으면",
     "[복구] 3D 앱 권장판": "앱 복구를 승인하지 않았으면",
 }
@@ -155,11 +166,11 @@ def validate_values(values, *, fields=VALUES):
     return values
 
 
-def read_saved_values(path, unique_object):
+def read_saved_values(path, unique_object, *, fields=VALUES):
     with path.open("rb") as stream:
         data = stream.read(65537)
     require(len(data) <= 65536, "회사 값 파일 크기를 확인하세요.")
-    return validate_values(json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object))
+    return validate_values(json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object), fields=fields)
 
 
 def render_company(public, values):
@@ -194,7 +205,9 @@ def device_banner(block):
 def add_device_banners(document):
     def label(block):
         indent = block[0][:len(block[0]) - len(block[0].lstrip(" "))]
-        return f"{indent}{device_banner(block)}\n\n{block[0]}"
+        instructions = copy_instructions(BLOCK_DEVICE.sub("", block[3], count=1))
+        instructions = "\n".join(indent + line if line else "" for line in instructions.splitlines())
+        return f"{indent}{device_banner(block)}\n\n{instructions}\n\n{block[0]}"
     return FENCE.sub(label, document)
 
 
@@ -224,7 +237,8 @@ def add_navigation(text):
     intro = intro.replace("## 목차\n", '<a id="toc"></a>\n\n## 목차\n', 1)
     chapters_and_links = []
     targets = {"#" + heading_slug(f"{i}. {title}"): f"#chapter-{i}"
-               for i, title in enumerate(CHAPTER_TITLES, 1)}
+               for titles in (CHAPTER_TITLES, LEGACY_CHAPTER_TITLES)
+               for i, title in enumerate(titles, 1)}
     targets["#목차"] = "#toc"
     for number, chapter in enumerate(chapters, 1):
         heading, _, body = chapter.partition("\n")
@@ -235,7 +249,7 @@ def add_navigation(text):
             label = STEP.match(step)[1]
             anchor = f"step-{number}-{i}"
             targets["#" + heading_slug(label)] = "#" + anchor
-            if number == 9 and label == "[선택] 패키징 서버 명령":
+            if number == 9 and (label == f"[선택] {SERVER_DEVICE} 명령" or HELP_SECTIONS.get(label) == "uedt-server"):
                 step = step.replace("정상 화면 · 각 명령의 마지막 출력은 표에서 확인합니다.",
                                     "정상 화면 · 각 명령의 마지막 출력은 표에서 확인합니다.\n\n"
                                     "[1장 명령](#commands-1) · [2장 명령](#commands-2) · [8장 명령](#commands-8)")
@@ -362,17 +376,18 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
     require(not FORBIDDEN.search(text), "금지된 묶음 또는 직전 버전 고정 값")
     _, toc, _ = marked(text, CONTENTS_START, CONTENTS_END)
     require(toc == contents(text), "목차 링크가 실제 장 제목과 다릅니다.")
-    chapters = list(CHAPTER.finditer(text))
-    require([c.groups() for c in chapters] == [(str(i), title) for i, title in enumerate(CHAPTER_TITLES, 1)],
-            "장 번호 또는 제목이 다릅니다.")
     labeled = uses_device_labels(text)
+    titles = CHAPTER_TITLES if labeled else LEGACY_CHAPTER_TITLES
+    chapters = list(CHAPTER.finditer(text))
+    require([c.groups() for c in chapters] == [(str(i), title) for i, title in enumerate(titles, 1)],
+            "장 번호 또는 제목이 다릅니다.")
     if labeled:
         for block in FENCE.finditer(text):
             require(block[2] in {"bash", "powershell"}, "지원하지 않는 명령 블록")
-            prefix_lines = text[:block.start()].splitlines()
-            require(len(prefix_lines) >= 2 and prefix_lines[-2].strip() == device_banner(block) and
-                    not prefix_lines[-1],
-                    "명령 바로 위에 같은 장비와 계정을 표시하세요.")
+            instructions = copy_instructions(BLOCK_DEVICE.sub("", block[3], count=1))
+            expected = f"{device_banner(block)}\n\n{instructions}\n\n"
+            prefix = re.sub(r"(?m)^ {1,3}(?=\S)", "", text[:block.start()])
+            require(prefix.endswith(expected), "명령 바로 위에 장비, 계정과 바꿀 값 또는 그대로 실행을 표시하세요.")
     intro = text[:chapters[0].start()]
     intro_blocks = list(FENCE.finditer(intro))
     if local:
@@ -457,27 +472,27 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
                 source = BLOCK_DEVICE.sub("", block[3], count=1) if labeled else block[3]
                 if labeled:
                     role = BLOCK_DEVICE.match(block[3])[1]
-                    require((block[2] == "bash") == (role in {"패키징 서버", "Linux 스트리밍 서버"}),
+                    require((block[2] == "bash") == (role in {SERVER_DEVICE, LINUX_DEVICE}),
                             f"{label} · 장비와 셸 불일치")
                 if block[2] == "bash":
                     if labeled and chapter[1] in {"1", "2"}:
-                        require(role == "패키징 서버", f"{label} · 패키징 서버 명령")
+                        require(role == SERVER_DEVICE, f"{label} · {SERVER_DEVICE} 명령")
                     for command in bash_commands(source):
                         if not command:
                             continue
                         program = command[0].lstrip("(").rsplit("/", 1)[-1]
                         require(program != "base64", "금지된 묶음")
                         if labeled and program in {"uedt-server", "uedt-linux"}:
-                            expected = "패키징 서버" if program == "uedt-server" else "Linux 스트리밍 서버"
+                            expected = SERVER_DEVICE if program == "uedt-server" else LINUX_DEVICE
                             require(role == expected, f"{label} · {program} 명령과 장비 불일치")
                         if labeled and program == "python3" and "rollout-linux-install.py" in command:
-                            require(role == "Linux 스트리밍 서버", f"{label} · Linux 설치 명령과 장비 불일치")
+                            require(role == LINUX_DEVICE, f"{label} · Linux 설치 명령과 장비 불일치")
                         require(chapter[1] == "10" or not DANGEROUS.search(" ".join(command)),
                                 "제거·복구는 10장 전용")
                 require(chapter[1] == "10" or not DANGEROUS.search(source), "제거·복구는 10장 전용")
                 next_block = blocks[position + 1].start() if position + 1 < len(blocks) else len(step)
                 require(RESULT.search(step, block.end(), next_block), f"{label} · 명령 뒤 정상 화면")
-                lines = source.splitlines()
+                lines = [line for line in source.splitlines() if line != EDIT_END]
                 is_linux_repair = chapter[1] == "3" and label == LINUX_REPAIR_STEP
                 limit = LINUX_REPAIR_MAX_LINES if is_linux_repair else MAX_BLOCK_LINES
                 is_linux_install = labeled and chapter[1] == "4" and label == LINUX_INSTALL_STEP
@@ -530,8 +545,9 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
                     "(#chapter-9)" in command_table[1], f"{chapter[1]}장 명령 표")
         if chapter[1] == "9":
             sections = []
+            help_sections = SHARED_HELP_SECTIONS if labeled else HELP_SECTIONS
             for label, section in split_steps(body):
-                program = HELP_SECTIONS.get(label)
+                program = help_sections.get(label)
                 if program:
                     sections.append(program)
                     documented = set(re.findall(r"^\| `([a-z-]+(?: [a-z-]+)?)` \|", section, re.M))
@@ -540,7 +556,7 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
                     option_text = re.sub(r"`mv [^`\n]+`", "", section)
                     documented_options = set(re.findall(r"--[a-z][a-z-]*", option_text)) - {"--user"}
                     require(documented_options == HELP_OPTIONS[program], program + " · 옵션 표 불일치")
-            require(sorted(sections) == sorted(HELP_SECTIONS.values()), "9장 장비별 명령 표")
+            require(sorted(sections) == sorted(HELP_COMMANDS), "9장 장비별 명령 표")
     require(all_blocks == len(list(FENCE.finditer(text))) and len(FENCE.sub("", text).split("\x60\x60\x60")) == 1,
             "단계 밖 명령 또는 닫히지 않은 블록")
     issues = list(shell_block_errors(text))
@@ -622,18 +638,19 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         template = before + credential_recovery + after
     if not historic:
         fields["VALUE_TABLE"] = value_table()
+        fields["LINUX_REPAIR"] = linux.replace(
+            "c='/home/demo-linux-user/config/pc.json'", "c='/home/demo-linux-user/config/pc.json'\n" + EDIT_END)
         if version == "1.2.5":
             major, minor, patch = map(int, version.split("."))
             start_version = (f"{major}.{minor}.{patch - 1}에서 {version} 버전으로 올립니다. "
                              f"이미 {version} 이상이면 업데이트 장을 건너뜁니다.")
         fields["START_VERSION"] = start_version + "\n\n" + (
             "파일과 가이드는 같은 승인 묶음에서 받습니다. 회사 로컬 빌드와 공개 Release 파일은 각자의 가이드를 사용합니다.\n\n"
-            "1.2.5 이상 도구는 대화형 터미널에서 첫 줄에 [패키징 서버] 또는 [Linux PC], 호스트 이름과 계정을 표시합니다. "
-            "패키징 서버 콘솔의 **8 자격 현황**, **13 등록 PC**는 폐기된 등록을 숨깁니다. "
+            f"도구는 대화형 터미널에서 첫 줄에 [{SERVER_DEVICE}] 또는 [{LINUX_DEVICE}], 호스트 이름과 계정을 표시합니다. "
+            f"{SERVER_DEVICE} 콘솔의 **8 자격 현황**, **13 등록 PC**는 폐기된 등록을 숨깁니다. "
             "숨긴 항목은 **a 모두 보기**로 열고 자격의 **사용 중 / 폐기됨 / 만료** 상태를 확인합니다."
         )
-        fields["LINUX_NEW_INSTALL_COMMAND"] = linux_new_install_step(
-            '"$HOME/uedt-launchers"', records["launcher-linux-x64.zip"][1])
+        fields["LINUX_NEW_INSTALL_COMMAND"] = linux_new_install_step(records["launcher-linux-x64.zip"][1])
         install_source = "같은 회사 빌드의 [설치 파일](install/) 폴더에 있는 " if local else "이 가이드와 함께 승인된 "
         fields["LINUX_INSTALL_ZIP_SOURCE"] = install_source + "`launcher-linux-x64.zip`"
         fields["WINDOWS_INSTALL_ZIP_SOURCE"] = install_source + "`launcher-win-x64.zip`"

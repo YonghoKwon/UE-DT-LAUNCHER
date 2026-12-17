@@ -51,7 +51,7 @@ def verify_new_linux_install_hash():
         with zipfile.ZipFile(archive, "w") as zipped:
             zipped.writestr("rollout-linux-install.py", "open({!r}, 'w').close()".format(str(marker)))
         env = dict(os.environ, HOME=str(home))
-        bad = blocks.linux_new_install_step(shlex.quote(str(home / "installs")), "0" * 64)
+        bad = blocks.linux_new_install_step("0" * 64)
         for call in (bad, "if " + bad + "; then exit 0; else exit $?; fi",
                      bad + " || exit $?", bad + " && exit 0"):
             result = subprocess.run(["bash", "-c", "set -e\n" + call], env=env,
@@ -59,7 +59,7 @@ def verify_new_linux_install_hash():
             assert result.returncode == 1 and b"checksum" in result.stderr, (call, result)
             assert not marker.exists() and not list(home.glob(".uedt-install.*")), call
         approved = hashlib.sha256(archive.read_bytes()).hexdigest()
-        good = blocks.linux_new_install_step(shlex.quote(str(home / "installs")), approved)
+        good = blocks.linux_new_install_step(approved)
         subprocess.run(["bash", "-c", good], env=env, check=True, timeout=30)
         assert marker.is_file() and not list(home.glob(".uedt-install.*"))
     print("PASS Linux install ZIP hash guards standalone, if, || and && calls")
@@ -1692,7 +1692,7 @@ def short_guide_tests(base):
         for label in labels:
             assert f'"{label}"' in source and f"**{label}**" in windows, label
 
-    values = {name: item[1] for name, item in short.VALUES.items()}
+    values = {name: item[1] for name, item in short.LEGACY_VALUES.items()}
     values.update({"서버 계정": "rollback", "Linux 계정": "testlinux",
                    "Linux 런처 폴더": "/home/testlinux/긴 경로/런처 폴더/" + "a" * 34,
                    "Linux 설정 파일": "/home/testlinux/긴 별도 설정 경로/" + "b" * 35 + ".json",
@@ -1717,7 +1717,7 @@ def short_guide_tests(base):
     document_json, = re.findall(r"(?m)^```json\n(.*?)^```$", values_doc, flags=re.S)
     example = base / "documented-site-values.json"
     example.write_text(document_json, encoding="utf-8")
-    documented_values = short.read_saved_values(example, guide.unique_object)
+    documented_values = short.read_saved_values(example, guide.unique_object, fields=short.LEGACY_VALUES)
     documented_company = short.render(guide.REPO, "1.2.3", "fixture-short-guide-123", COMMIT,
                                       records, documented_values, details)
     guide.check_guide(documented_company, records, details)
@@ -1926,8 +1926,10 @@ def check_windows_converter(base, public, values, expected):
     def filled(candidate):
         _, table, _ = guide.short_rollout_guide.marked(
             public, guide.short_rollout_guide.TABLE_START, guide.short_rollout_guide.TABLE_END)
-        return public.replace(table, guide.short_rollout_guide.value_table(candidate).split("\n", 1)[1]
-                              .rsplit("\n", 1)[0], 1)
+        short = guide.short_rollout_guide
+        filled_table = short.value_table(candidate, fields=short.LEGACY_VALUES)
+        _, replacement, _ = short.marked(filled_table, short.TABLE_START, short.TABLE_END)
+        return public.replace(table, replacement, 1)
 
     convert(public, success=False)
     assert not store.exists()
@@ -1989,7 +1991,7 @@ def guide_124_tests(base):
     guide.server_tool_hashes(root / guide.SERVER, short=True, help_details=details)
     details["uedt-linux"] = short.check_cli_help("uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(),
                                                 "cmd_help")
-    local_values = {name: example for name, (_, example, _) in short.VALUES.items()}
+    local_values = {name: example for name, (_, example, _) in short.LEGACY_VALUES.items()}
     local = short.render(guide.REPO, version, "", COMMIT, records, local_values, details,
                          general_exe_sha256=sha, local=True)
     guide.check_guide(local, records, details, local=True)
@@ -2177,16 +2179,18 @@ def guide_125_device_tests(base):
         assert "older-client" not in chapter and "older-launcher" not in chapter
         assert chapter.index("location set") < chapter.index("run --no-launch") < chapter.index("location show")
         commands = [short.BLOCK_DEVICE.sub("", block[3], count=1).strip() for block in short.FENCE.finditer(chapter)]
-        pc_name = "sample-client-01" if document == public else "demo-fresh"
-        root = "~/uedt-launchers" if document == public else "/dt/demo-new"
-        assert f"{root}/<새-PC-이름>/launcher.config.json" in chapter
+        assert "launcher.config.json" in chapter
         install = next(c for c in commands if "rollout-linux-install.py --new" in c)
-        assert f"n='{pc_name}'" in install
+        assert 'rollout-linux-install.py --new "$u")' in install
+        assert "demo-fresh" not in document and "/dt/demo-new" not in document
+        assert document.count("✏️ 이 장비에 맞게 바꿀 값") == 3
         assert records["launcher-linux-x64.zip"][1] in install
         assert len(install.splitlines()) <= 8 and max(map(len, install.splitlines())) <= 100
         for broken in (
-            document.replace("# [패키징 서버] ", "# ", 1),
-            re.sub(r"(?m)^\*\*🟦 패키징 서버\*\* · [^\n]+(?=\n\n\x60{3}bash)", "**장비**", document, count=1),
+            document.replace(f"# [{short.SERVER_DEVICE}] ", "# ", 1),
+            re.sub(rf"(?m)^\*\*🟦 {short.SERVER_DEVICE}\*\* · [^\n]+$", "**장비**", document, count=1),
+            document.replace("**그대로 실행**", "**실행**", 1),
+            document.replace("| 설정 파일 |", "| 파일 |", 1),
         ):
             try:
                 guide.check_guide(broken, records, details, local=is_local)
@@ -2195,8 +2199,8 @@ def guide_125_device_tests(base):
             else:
                 raise AssertionError("A command block without a matching device label passed.")
     for program, roles in (
-        ("~/bin/uedt-server enroll", ("패키징 서버", "Linux 스트리밍 서버")),
-        ("uedt-linux update", ("Linux 스트리밍 서버", "패키징 서버")),
+        ("~/bin/uedt-server enroll", (short.SERVER_DEVICE, short.LINUX_DEVICE)),
+        ("uedt-linux update", (short.LINUX_DEVICE, short.SERVER_DEVICE)),
     ):
         original_role, changed_role = roles
         suspect = next(block for block in short.FENCE.finditer(public) if program in block[3])
@@ -2204,8 +2208,8 @@ def guide_125_device_tests(base):
         wrong_code = suspect[0].replace(f"[{original_role}]", f"[{changed_role}]", 1)
         wrong_banner = original_banner.replace(
             f"{short.DEVICE_ICONS[original_role]} {original_role}", f"{short.DEVICE_ICONS[changed_role]} {changed_role}")
-        old = original_banner + "\n\n" + suspect[0]
-        wrong = public.replace(old, wrong_banner + "\n\n" + wrong_code, 1)
+        old = original_banner + "\n\n**그대로 실행**\n\n" + suspect[0]
+        wrong = public.replace(old, wrong_banner + "\n\n**그대로 실행**\n\n" + wrong_code, 1)
         assert wrong != public
         try:
             guide.check_guide(wrong, records, details)
@@ -2214,7 +2218,7 @@ def guide_125_device_tests(base):
         else:
             raise AssertionError(f"Wrong device for {program} was accepted.")
 
-    legacy = {name: example for name, (_, example, _) in short.VALUES.items()}
+    legacy = {name: example for name, (_, example, _) in short.LEGACY_VALUES.items()}
     legacy.update({"Linux 런처 폴더": "/dt/production/streaming/launcher",
                    "Linux 새 PC 이름": "demo-city-streaming-linux-01"})
     assert len(legacy) == 10
@@ -2225,14 +2229,16 @@ def guide_125_device_tests(base):
     guide.check_guide(converted_legacy, records, details)
     legacy_install = next(block[3] for block in short.FENCE.finditer(converted_legacy)
                           if "rollout-linux-install.py --new" in block[3])
-    assert "\nr='/dt/production/streaming'\nn='demo-city-streaming-linux-01'\n" in legacy_install
+    assert "/dt/production/" not in converted_legacy and "demo-city-streaming-linux-01" not in converted_legacy
+    assert 'rollout-linux-install.py --new "$u")' in legacy_install
     assert len(legacy_install.splitlines()[1:]) <= 8 and max(map(len, legacy_install.splitlines())) <= 100
     assert "github.com" not in local.lower()
-    assert "🟦 패키징 서버** · demoops" in local and "🟧 Linux 스트리밍 서버** · demoops" in local
+    assert f"🟦 {short.SERVER_DEVICE}** · demoops" in local
+    assert f"🟧 {short.LINUX_DEVICE}** · 실제 등록 계정" in local
     if os.name == "nt":
         before, _, after = short.marked(public, short.TABLE_START, short.TABLE_END)
         source = base / guide.guide_name(version)
-        source.write_text(before + short.value_table(values, new_linux=True) + after, encoding="utf-8")
+        source.write_text(before + short.value_table(values) + after, encoding="utf-8")
         env = dict(os.environ, LOCALAPPDATA=str(base / "converter-125"))
         converter = guide.REPO / "tools/Convert-CompanyRollout.ps1"
         subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -2248,8 +2254,34 @@ def guide_125_device_tests(base):
                         "-File", str(converter), "-Guide", str(source)], env=env, check=True, timeout=30)
         stored = (store / guide.guide_name(version, private=True)).read_text(encoding="utf-8")
         assert stored == converted_legacy
+        assert json.loads((store / "site-values.json").read_text(encoding="utf-8")) == legacy
+        windows = converted_legacy.split('<a id="chapter-6"></a>', 1)[1].split('<a id="chapter-7"></a>', 1)[0]
+        prep_block, = [short.BLOCK_DEVICE.sub("", block[3], count=1) for block in short.FENCE.finditer(windows)
+                       if "& $uedtPrep -PromptForDevice\n" in block[3]]
+        driver = base / "test-device-preview.ps1"
+        driver.write_text(r"""
+param([string]$Prepare, [string]$Folder, [string]$Account, [string]$Answer)
+$ErrorActionPreference = 'Stop'
+$answers = [Collections.Generic.Queue[string]]::new()
+foreach ($entry in @($Folder, $Account, $Answer)) { $answers.Enqueue($entry) }
+function Read-Host { $answers.Dequeue() }
+$uedtPrep = [scriptblock]::Create([IO.File]::ReadAllText($Prepare))
+""" + prep_block + "\nif (Test-Path -LiteralPath $Folder) { exit 2 }\nexit $LASTEXITCODE\n",
+                          encoding="utf-8-sig")
+        for leaf, account in (("north", r"NORTH\operator"), ("south", r"SOUTH\kiosk")):
+            folder = base / f"windows-{leaf}"
+            run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                  str(driver), str(guide.REPO / "scripts/prepare-launcher-folder.ps1"),
+                                  str(folder), account, "n"], capture_output=True, timeout=30)
+            assert run.returncode == 1 and not folder.exists(), run
+            assert str(folder).encode() in run.stdout and account.encode() in run.stdout, run
+        rejected = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                   str(driver), str(guide.REPO / "scripts/prepare-launcher-folder.ps1"),
+                                   str(base / "Demo Launcher"), r"DEMO\DemoUser", "y"],
+                                  capture_output=True, timeout=30)
+        assert rejected.returncode == 1 and not (base / "Demo Launcher").exists(), rejected
 
-    print("PASS: 1.2.5 public and local device labels, tamper rejection and new Linux install root")
+    print("PASS: 1.2.5 public and local device labels, tamper rejection and shared guide with per-device inputs")
 
 
 if __name__ == "__main__":

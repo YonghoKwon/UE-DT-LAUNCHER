@@ -559,10 +559,19 @@ def discover_candidates(allow_missing_config=False):
 
 
 def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_config=False, save_if_single=True,
-                   auto_fix_config_mode=False):
-    """Resolve (launcher, config) without asking for manual input when unambiguous."""
-    def checked_pair(launcher, config):
+                   auto_fix_config_mode=False, confirm_discovered=False):
+    """Resolve (launcher, config), with optional operator confirmation for discovered paths."""
+    def checked_pair(launcher, config, confirm=False):
         check_regular_file(launcher, require_exec=True)
+        if confirm:
+            oprint("기본 런처 · {}".format(launcher))
+            oprint("등록 설정 · {}".format(config))
+            try:
+                answer = input("이 런처를 업데이트하려면 y를 입력하세요: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+            if answer != "y":
+                raise CliError("런처 업데이트를 취소했습니다.", 130)
         if auto_fix_config_mode:
             check_regular_file(config, allow_group_write=True)
             credential_preflight(config)
@@ -587,14 +596,14 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
         lp = Path(entry["launcher"])
         cp = Path(entry["config"])
         if os.path.lexists(str(lp)) and (os.path.lexists(str(cp)) or (allow_missing_config and os.path.lexists(str(lp.parent / ENROLLMENT_STATE)))):
-            return checked_pair(lp, cp)
+            return checked_pair(lp, cp, confirm=confirm_discovered)
 
     # Check legacy ~/uedt-linux-values.json next
     pair = read_legacy_values()
     if pair is not None:
         lp_s, cp_s = pair
         if os.path.lexists(lp_s) and (os.path.lexists(cp_s) or allow_missing_config):
-            checked_pair(lp_s, cp_s)
+            checked_pair(lp_s, cp_s, confirm=confirm_discovered)
             if save_if_single:
                 try:
                     save_state([{"launcher": lp_s, "config": cp_s}], 0)
@@ -612,7 +621,7 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
 
     if len(candidates) == 1:
         chosen = candidates[0]
-        checked_pair(chosen["launcher"], chosen["config"])
+        checked_pair(chosen["launcher"], chosen["config"], confirm=confirm_discovered)
         if save_if_single:
             try:
                 save_state([chosen], 0)
@@ -935,7 +944,9 @@ def cmd_update(argv):
     launcher_arg, config_arg, extra = parse_common_flags(argv)
     if extra:
         raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
-    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True,
+                                      confirm_discovered=all(stream.isatty() for stream in
+                                                             (sys.stdin, sys.stdout, sys.stderr)))
     os.umask(0o077)
     repair_legacy_update_directories(launcher, config)
 
@@ -1741,7 +1752,7 @@ def main(argv):
             account = pwd.getpwuid(uid).pw_name
         except KeyError:
             account = str(uid)
-        banner = "[Linux PC] {} · {}".format(host, account)
+        banner = "[Linux 런처 클라이언트] {} · {}".format(host, account)
         oprint("".join(char if char.isprintable() else "?" for char in banner))
     requested, remaining = help_arguments(argv)
     if not argv or requested:

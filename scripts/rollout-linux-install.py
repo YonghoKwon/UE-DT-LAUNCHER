@@ -623,6 +623,30 @@ def new_install(upload, install_root, name):
     return setup(HERE, upload, install, config, request, name, request_only=True)
 
 
+def prompt_new_install(upload):
+    if platform.system() != "Linux" or os.geteuid() == 0:
+        raise InstallError("Linux에서 비root 등록 사용자로 실행하세요.")
+    identity = pwd.getpwuid(os.geteuid())
+    default_root = Path(identity.pw_dir) / "uedt-launchers"
+    message("[Linux 런처 클라이언트] {} · {}".format(platform.node(), identity.pw_name))
+    name = input("운영자가 배정한 새 PC 이름: ").strip()
+    if name.lower() == "sample-client-01":
+        raise InstallError("예시 PC 이름을 바꾸고 운영자가 배정한 이름을 입력하세요.")
+    name = validate_pc_name(name, "운영자가 배정한 새 PC 이름을 입력하세요.")
+    entered = input("설치 상위 폴더 (기본값 {}): ".format(default_root)).strip()
+    root = Path(entered) if entered else default_root
+    if (not root.is_absolute() or root == Path("/") or ".." in root.parts or
+            any(not char.isprintable() for char in str(root)) or
+            any(part in {"demo-linux-user", "demo-new-linux-user", "example"} for part in root.parts)):
+        raise InstallError("설치 상위 폴더에 이 계정의 실제 절대 경로를 입력하세요.")
+    message("새 PC 이름 · {}".format(name))
+    message("설치 폴더 · {}".format(root / name.lower()))
+    message("운영자에게 PC 이름을 확인하세요. 최종 중복 확인은 서버 승인 단계에서 합니다.")
+    if input("이 장비와 경로로 설치하려면 y를 입력하세요: ").strip() != "y":
+        raise InstallError("설치를 취소했습니다. 다시 실행하여 장비, PC 이름과 경로를 확인하세요.")
+    return new_install(upload, root, name)
+
+
 def setup(archive_dir, upload, install, config, request, name, rejection=None, *, request_only=False):
     if platform.system() != "Linux" or os.geteuid() == 0:
         raise InstallError("Linux에서 비root 등록 사용자로 실행하세요.")
@@ -805,7 +829,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None, *
             message("공개 요청 SHA-256: " + hashlib.sha256(read_private(requests[0])).hexdigest())
             if request_only:
                 message("공개 등록 요청 · {}".format(requests[0]))
-                message("이 파일만 패키징 서버의 ~/uedt-enroll 로 보내세요.")
+                message("이 파일만 Linux 패키지 배포 서버의 ~/uedt-enroll 로 보내세요.")
                 message("등록 세션 · {} · 이 장비에 두세요.".format(session))
                 message("설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요.")
                 return 0
@@ -826,11 +850,14 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None, *
 if __name__ == "__main__":
     try:
         if sys.argv[1:2] == ["--new"]:
+            if len(sys.argv) == 3 and sys.argv[2]:
+                sys.exit(prompt_new_install(sys.argv[2]))
             if len(sys.argv) != 5 or not all(sys.argv[2:]):
                 sys.exit(report("linux-setup", 2, reason="사용법: rollout-linux-install.py --new <반입 폴더> <설치 상위 폴더> <새 PC 이름>"))
             sys.exit(new_install(*sys.argv[2:]))
         if len(sys.argv) not in (7, 8) or not all(sys.argv[1:6]):
             sys.exit(report("linux-setup", 2, reason="값 세팅 블록의 경로를 확인하세요."))
         sys.exit(setup(*sys.argv[1:]))
-    except (OSError, ValueError, InstallError, KeyError, TypeError, KeyboardInterrupt) as error:
-        sys.exit(report("linux-setup", 130 if isinstance(error, KeyboardInterrupt) else 1, error=error))
+    except (OSError, ValueError, InstallError, KeyError, TypeError, EOFError, KeyboardInterrupt) as error:
+        sys.exit(report("linux-setup", 130 if isinstance(error, (EOFError, KeyboardInterrupt)) else 1,
+                        error=error))

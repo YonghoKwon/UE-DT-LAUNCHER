@@ -41,7 +41,7 @@ ROUTES = {
 def test_device_banner():
     if platform.system() != "Linux":
         return
-    for script, role in ((SCRIPT, "Linux PC"), (SERVER_SCRIPT, "패키징 서버")):
+    for script, role in ((SCRIPT, "Linux 런처 클라이언트"), (SERVER_SCRIPT, "Linux 패키지 배포 서버")):
         main = runpy.run_path(str(script))["main"]
         for tty, redirected in ((True, None), (True, "stdin"), (True, "stdout"), (True, "stderr"), (False, None)):
             streams = {name: io.StringIO() for name in ("stdin", "stdout", "stderr")}
@@ -55,6 +55,34 @@ def test_device_banner():
             assert (lines[0] == expected) == (tty and redirected is None), lines
             assert lines[-1].endswith("help <명령>"), lines
     print("PASS terminal device headers and redirected output")
+
+
+def test_confirm_discovered_update():
+    if platform.system() != "Linux":
+        return
+    update = runpy.run_path(str(SCRIPT))["cmd_update"]
+    namespace = update.__globals__
+    install = {"launcher": "/example/UeDtLauncher", "config": "/example/launcher.config.json"}
+    events = []
+    with patch.dict(namespace, {
+        "load_saved_state": lambda: {"installations": [install], "active": 0},
+        "check_regular_file": lambda *_args, **_kwargs: None,
+        "credential_preflight": lambda *_args: events.append("credentials"),
+    }), patch("os.path.lexists", return_value=True), patch("builtins.input", return_value="n"), \
+            patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+            patch("sys.stderr.isatty", return_value=True), patch("subprocess.run", side_effect=AssertionError):
+        output = io.StringIO()
+        output.isatty = lambda: True
+        with contextlib.redirect_stdout(output):
+            try:
+                update([])
+            except namespace["CliError"] as error:
+                assert error.code == 130
+            else:
+                raise AssertionError("The discovered update ran without confirmation.")
+        assert install["launcher"] in output.getvalue() and install["config"] in output.getvalue()
+    assert not events
+    print("PASS declining the discovered update leaves the existing registration untouched")
 
 
 def test_syntax_and_py36_compat():
@@ -685,6 +713,7 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", type=Path, help="Published Linux launcher for forwarded options")
     options = parser.parse_args()
     test_device_banner()
+    test_confirm_discovered_update()
     test_syntax_and_py36_compat()
     test_help()
     if platform.system() == "Linux":

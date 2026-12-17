@@ -16,6 +16,32 @@ LABEL = re.compile(r"\*\*(?:\d+장 \d+단계 · 블록 \d+/\d+|출력 예시)\*\
 ROLE = re.compile(r"\*\*\[.+ · .+\]\*\*")
 BANNER = re.compile(r"> (\S+) \*\*.+ · .+ · .+\*\*")
 LOGIN = re.compile(r"su - [a-z_][a-z0-9_.-]{0,63}")
+EDIT_HEADING = "**✏️ 이 장비에 맞게 바꿀 값**"
+COPY_LABEL = "**그대로 실행**"
+EDIT_END = "# 여기부터는 그대로"
+DEVICE_INPUTS = {
+    "r": ("런처 폴더", "이 장비의 기존 런처 전체 경로", "`uedt-linux status`에서 런처 경로 확인"),
+    "c": ("설정 파일", "이 장비의 기존 설정 JSON 전체 경로", "`uedt-linux status`에서 설정 경로 확인"),
+    "app_dir": ("앱 설치 폴더", "등록 계정의 앱 전용 로컬 경로", "사용할 설치 경로의 상위 폴더 권한 확인"),
+    "track": ("앱 트랙", "`프로젝트:환경:채널`", "`uedt-server app status`에서 게시한 트랙 확인"),
+}
+INPUT_LINE = re.compile(r"^\(?(r|c|app_dir|track)='[^'\n]+'(?:; u=\./UeDtLauncher)?$")
+
+
+def copy_instructions(source):
+    lines = source.splitlines()
+    edits = [(index, match[1]) for index, line in enumerate(lines) if (match := INPUT_LINE.fullmatch(line))]
+    if not edits and EDIT_END not in lines:
+        return COPY_LABEL
+    count = len(edits)
+    if (not count or [index for index, _ in edits] != list(range(count)) or
+            len(lines) <= count + 1 or lines[count] != EDIT_END or lines.count(EDIT_END) != 1):
+        raise ValueError("바꿀 줄을 블록 맨 위에 모으고 '여기부터는 그대로'를 표시하세요.")
+    if any(not re.search(r'\$(?:\{' + name + r'\}|' + name + r'\b)', "\n".join(lines[count + 1:]))
+           for _, name in edits):
+        raise ValueError("바꿀 값을 아래 명령에서 사용하세요.")
+    return "\n".join((EDIT_HEADING, "", "| 항목 | 넣을 값 | 확인 방법 |", "|---|---|---|",
+                      *("| " + " | ".join(DEVICE_INPUTS[name]) + " |" for _, name in edits)))
 
 
 def format_guide(guide):

@@ -1128,7 +1128,7 @@ def help_key(argv):
 def print_help(key=()):
     command = COMMANDS.get(key)
     if command is None:
-        lines = ["uedt-server · 패키징 서버 운영 명령",
+        lines = ["uedt-server · Linux 패키지 배포 서버 운영 명령",
                  "자주 쓰는 명령 · " + " / ".join(FREQUENT_COMMANDS)]
         order = sorted(COMMANDS, key=lambda key: FREQUENT_COMMANDS.index(key[0])
                        if key[0] in FREQUENT_COMMANDS else len(FREQUENT_COMMANDS))
@@ -1222,7 +1222,7 @@ def main(argv=None):
             account = pwd.getpwuid(uid).pw_name
         except KeyError:
             account = str(uid)
-        banner = "[패키징 서버] {} · {}".format(host, account)
+        banner = "[Linux 패키지 배포 서버] {} · {}".format(host, account)
         write_line(sys.stdout, "".join(char if char.isprintable() else "?" for char in banner))
     requested, remaining = help_arguments(argv)
     if not argv or requested:

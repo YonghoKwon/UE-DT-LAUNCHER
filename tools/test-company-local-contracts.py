@@ -50,15 +50,11 @@ def paths_and_company_values(work):
     saved.write_text(json.dumps(legacy), encoding="utf-8")
     with patch("sys.stdin.isatty", return_value=True), patch.object(local, "read_company_value", side_effect=AssertionError):
         loaded, changed = local.read_company_values(saved, "1.2.5")
-        assert loaded == legacy and not changed
+        assert {name: loaded[name] for name in short.VALUES} == values and not changed
         assert not local.validate_company_inputs(source, "1.2.5", "a"*40, loaded, changed)
-    values["공용 PC 폴더"] = "D:\\" + "\\".join(["회사 자료 폴더"] * 14) + "\\Launcher"
-    try:
-        check_guide_inputs(source, "1.2.5", "a"*40, values)
-    except short.CompanyCommandLength as error:
-        assert error.fields == ("공용 PC 폴더",)
-    else:
-        raise AssertionError("A company path over the command limit was accepted.")
+    assert json.loads(saved.read_text(encoding="utf-8")) == legacy
+    legacy["공용 PC 폴더"] = "D:\\" + "\\".join(["회사 자료 폴더"] * 14) + "\\Launcher"
+    check_guide_inputs(source, "1.2.5", "a"*40, legacy)
 
 
 def zip_source_snapshot(work):

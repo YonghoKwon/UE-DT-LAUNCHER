@@ -6,12 +6,42 @@
     [string]$ApprovedBuild,
     [string]$EnrollmentProfile,
     [switch]$PassThru,
-    [switch]$Start
+    [switch]$Start,
+    [switch]$PromptForDevice
 )
 
 $setExitCode = $PSCommandPath -and $MyInvocation.InvocationName -ne '.'
 $writeUedtError = {
     & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args
+}
+
+if ($PromptForDevice) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $login = $identity.Name } finally { $identity.Dispose() }
+    Write-Host "[Windows 런처 클라이언트] $([Environment]::MachineName) · $login"
+    if (!$LauncherFolder) { $LauncherFolder = (Read-Host '이 장비의 런처 폴더 전체 경로').Trim() }
+    if (!$RunAsAccount) {
+        $RunAsAccount = if ($InstallZip) { $login } else {
+            (Read-Host '런처를 사용할 컴퓨터 또는 도메인과 계정 (예시 형식 HOST\User)').Trim()
+        }
+    }
+    $valid = $LauncherFolder -match '\A[A-Za-z]:\\[^\r\n]+\z' -and
+        $LauncherFolder -notmatch '(?i)(?:^|\\)(?:Demo Launcher|Example Launcher)(?:\\|$)' -and
+        $RunAsAccount -match '\A[^\\\r\n]+\\[^\\\r\n]+\z' -and
+        $RunAsAccount -notin @('DEMO\DemoUser', 'HOST\User')
+    if (!$valid) {
+        [Console]::Error.WriteLine('런처 폴더와 실행 계정에 이 장비의 실제 값을 입력하세요.')
+    } else {
+        Write-Host "실행 계정 · $RunAsAccount"
+        Write-Host "런처 폴더 · $LauncherFolder"
+        if ((Read-Host '이 장비에 폴더를 준비하려면 y를 입력하세요') -ceq 'y') { $valid = $true }
+        else { $valid = $false; Write-Host '폴더 준비를 취소했습니다.' }
+    }
+    if (!$valid) {
+        if ($setExitCode) { exit 1 }
+        $global:LASTEXITCODE = 1
+        return
+    }
 }
 
 if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild) {
