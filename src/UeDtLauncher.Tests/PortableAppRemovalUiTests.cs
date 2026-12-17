@@ -136,7 +136,14 @@ public sealed class PortableAppRemovalUiTests
     public Task RemovalDetailsFollowSummaryAndFillAvailableSpace(int dpi, int width, int height) =>
         VerifyRemovalDialogs(dpi, width, height, checkPlacement: true);
 
-    private static async Task VerifyRemovalDialogs(int dpi, int width, int height, bool checkPlacement)
+    [AvaloniaTheory]
+    [InlineData(96, 1366, 768)]
+    [InlineData(120, 1366, 768)]
+    [InlineData(144, 1366, 768)]
+    public Task RemovalWindowsFitClosedDetailsAndRespectUserResize(int dpi, int width, int height) =>
+        VerifyRemovalDialogs(dpi, width, height, checkPlacement: false, checkAutoFit: true);
+
+    private static async Task VerifyRemovalDialogs(int dpi, int width, int height, bool checkPlacement, bool checkAutoFit = false)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new PortableUninstallTests.Fixture();
@@ -175,7 +182,9 @@ public sealed class PortableAppRemovalUiTests
             dialog.Show(owner);
             try
             {
-                Resize(dialog, dpi, width, height);
+                if (checkAutoFit)
+                    CheckAutomaticHeight(dialog, "app-removal-details", "app-removal-confirm", dpi, width, height, placementFailures);
+                else Resize(dialog, dpi, width, height);
                 Assert.False(Find<CheckBox>(dialog, "app-removal-data").IsChecked);
                 var summary = Find<TextBlock>(dialog, "app-removal-size").Text;
                 Assert.StartsWith("비워질 용량 764 B · ", summary);
@@ -219,7 +228,9 @@ public sealed class PortableAppRemovalUiTests
                 while (!uninstall.GetVisualDescendants().OfType<TextBlock>().Any(text =>
                     AutomationProperties.GetAutomationId(text) == "uninstall-remove-summary") && DateTime.UtcNow < deadline)
                     await Task.Delay(20);
-                Resize(uninstall, dpi, width, height);
+                if (checkAutoFit)
+                    CheckAutomaticHeight(uninstall, "uninstall-details-expander", "uninstall-confirm", dpi, width, height, placementFailures);
+                else Resize(uninstall, dpi, width, height);
                 Assert.False(Find<Button>(uninstall, "uninstall-confirm").IsEnabled);
                 Assert.Equal("설치·업데이트 또는 등록 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요.",
                     Find<TextBox>(uninstall, "uninstall-blocks").Text);
@@ -244,6 +255,53 @@ public sealed class PortableAppRemovalUiTests
             Assert.True(placementFailures.Count == 0, string.Join(Environment.NewLine, placementFailures));
         }
         finally { owner.Close(); }
+    }
+
+    private static void CheckAutomaticHeight(Window window, string expanderId, string buttonId,
+        int dpi, int pixelWidth, int pixelHeight, List<string> failures)
+    {
+        var scale = dpi / 96d;
+        typeof(TopLevel).GetMethod("HandleScalingChanged", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(window, [scale]);
+        var limit = Math.Floor(pixelHeight / scale) - 48;
+        window.MaxHeight = limit;
+        Settle();
+        var details = Find<Expander>(window, expanderId);
+        var collapsed = window.ClientSize.Height;
+        var detailsBottom = details.TranslatePoint(new Point(0, details.Bounds.Height), window)!.Value.Y;
+        var footer = ((Grid)window.Content!).Children.MaxBy(Grid.GetRow)!;
+        var gap = footer.TranslatePoint(default, window)!.Value.Y - detailsBottom;
+        if (gap is < 0 or > 24) failures.Add($"{expanderId}: {gap:0.0} DIP between closed details and footer at {dpi} DPI.");
+        Capture(window, expanderId + "-auto-collapsed", dpi, (int)window.ClientSize.Width, (int)Math.Ceiling(collapsed));
+        details.IsExpanded = true;
+        Settle();
+        var expanded = window.ClientSize.Height;
+        if (expanded <= collapsed || expanded > limit + 1)
+            failures.Add($"{expanderId}: collapsed={collapsed:0.0}, expanded={expanded:0.0}, limit={limit:0.0} DIP at {dpi} DPI.");
+        Assert.True(window.ClientSize.Width * scale <= pixelWidth);
+        CheckVisibility(window, buttonId);
+        Capture(window, expanderId + "-auto-expanded", dpi, (int)window.ClientSize.Width, (int)Math.Ceiling(expanded));
+        details.IsExpanded = false;
+        Settle();
+        Assert.Equal(collapsed, window.ClientSize.Height, 1);
+
+        var resized = Math.Min(collapsed + 36, limit);
+        Resize(window, dpi, window.ClientSize.Width, resized);
+        details.IsExpanded = true;
+        Settle();
+        Assert.Equal(resized, window.ClientSize.Height, 1);
+        CheckVisibility(window, buttonId);
+        details.IsExpanded = false;
+        Settle();
+
+        void Settle()
+        {
+            for (var pass = 0; pass < 4; pass++)
+            {
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
     }
 
     private static async Task CheckDetailsPlacementAsync(Window dialog, string id, string fileName,
@@ -618,6 +676,8 @@ public sealed class PortableAppRemovalUiTests
         window.MinHeight = Math.Min(window.MinHeight, height);
         window.Width = width;
         window.Height = height;
+        typeof(Window).GetMethod("HandleResized", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(window, [new Size(width, height), WindowResizeReason.User]);
         Dispatcher.UIThread.RunJobs();
         window.UpdateLayout();
         Assert.Equal(width, window.ClientSize.Width, 1);

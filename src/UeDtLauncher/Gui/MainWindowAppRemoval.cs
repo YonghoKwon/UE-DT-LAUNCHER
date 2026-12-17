@@ -116,7 +116,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch
         }, "app-removal-details", "버전과 경로 자세히");
         var body = new Grid { RowDefinitions = new("Auto,*"), RowSpacing = 6 };
-        body.Children.Add(RemovalDialogLayout.ScrollSummary(body, essentials, detailsExpander));
+        body.Children.Add(RemovalDialogLayout.ScrollSummary(body, essentials, detailsExpander, fitWindow: plan.SelectedPath is null));
         body.Children.Add(AtRow(detailsExpander, 1));
         var feedback = AppRemovalText("");
         var notices = new Dictionary<PortableUninstall.AppRemovalTarget, (TextBlock Partial, Control? Preservation)>();
