@@ -2,6 +2,7 @@
 import ctypes
 import hashlib
 from importlib import import_module
+from argparse import Namespace
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from unittest.mock import patch
 
 from ci_text import configure_console
 from short_rollout_guide import VALUES, split_steps
+from company_local_prerequisites import SourceSnapshot
 
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
@@ -49,6 +51,105 @@ def private_release_paths(local_build, parent):
             local_build.save_release(work, output, assets, "1.2.5", "a" * 40, values)
     assert {item.name for item in (output / "server-upload").iterdir()} == names
     assert (output / "COMPANY-UPDATE-1.2.5.md").read_text(encoding="utf-8") == "synthetic staging guide\n"
+    assert "server-upload/" in (output / "READ-ME.txt").read_text(encoding="utf-8")
+
+
+def values_survive_build_failure(local_build, root):
+    store = root / "profile/UE-DT-Launcher"
+    values_file = store / "CompanyRollout/site-values.json"
+    expected = {name: field[1] for name, field in VALUES.items()}
+    missing = next(iter(VALUES))
+    saved = {**expected, "Linux 새 PC 계정": "demo-legacy-account"}
+    del saved[missing]
+    local_build.save_company_values(values_file, saved)
+    args = Namespace(version="1.2.5", output=root / "unused-release")
+    snapshot = SourceSnapshot(REPO, "a" * 40)
+    tools = (None, snapshot)
+    with patch.multiple(local_build, STORE=store, SITE_VALUES=values_file), \
+            patch.object(local_build, "read_company_value", return_value=expected[missing]) as prompt, \
+            patch.object(local_build, "build_payloads", side_effect=ValueError("fixture publish failure")):
+        for _ in range(2):
+            try:
+                local_build.build_release(args, root, tools, "8.0.428")
+            except ValueError as error:
+                assert str(error) == "fixture publish failure"
+            else:
+                raise AssertionError("Fixture failure was not reached.")
+        prompt.assert_called_once_with(missing)
+    assert json.loads(values_file.read_bytes()) == {**expected, "Linux 새 PC 계정": "demo-legacy-account"}
+    assert not args.output.exists()
+
+
+def discover_tools(powershell, root):
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$repo = $env:UEDT_PROBE_REPO
+$root = $env:UEDT_PROBE_ROOT
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $repo 'scripts/build-company-local.ps1'), [ref]$tokens, [ref]$errors)
+if ($errors) { throw ($errors -join '\n') }
+foreach ($name in 'Invoke-ToolProbe', 'Find-CompanyTool', 'Get-CompanyToolCandidates') {
+    $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    . ([scriptblock]::Create($node.Extent.Text))
+}
+$fixture = Join-Path $root 'probe.exe'
+Add-Type -OutputAssembly $fixture -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.IO;
+using System.Reflection;
+public static class Probe {
+    public static int Main(string[] args) {
+        if (args.Length == 0 || Environment.GetEnvironmentVariable("PYTHON_MANAGER_AUTOMATIC_INSTALL") != "false")
+            return 9;
+        string folder = Path.GetFileName(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
+        switch (folder) {
+            case "stub":
+                Console.Error.WriteLine("Python was not found; run without arguments to install from the Microsoft Store.");
+                return 1;
+            case "old":
+                Console.WriteLine("3.9.13 win-amd64");
+                return 0;
+            case "x86":
+                Console.WriteLine("3.14.7 win32");
+                return 0;
+            default:
+                Console.WriteLine("3.15.3 win-amd64");
+                return 0;
+        }
+    }
+}
+'@
+$paths = foreach ($relative in 'Microsoft/WindowsApps/stub', 'old', 'x86', 'Microsoft/WindowsApps/saved alias') {
+    $directory = Join-Path $root $relative
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $destination = Join-Path $directory 'python.exe'
+    Copy-Item -LiteralPath $fixture -Destination $destination
+    $destination
+}
+$env:PATH = ($paths[0..2] | ForEach-Object { Split-Path -Parent $_ }) -join ';'
+$bad = Find-CompanyTool Python $paths[0..2]
+if ($bad.Path -or $bad.Excluded.Count -ne 3 -or
+    ($bad.Excluded -join ' ') -notmatch 'Microsoft Store' -or
+    ($bad.Excluded -join ' ') -notmatch '3\.9\.13' -or
+    ($bad.Excluded -join ' ') -notmatch 'win32') { throw ("Bad Python candidates were not classified: " + ($bad.Excluded -join ', ')) }
+$good = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @(Split-Path -Parent $paths[3]))
+if ($good.Path -ne $paths[3] -or $good.Excluded.Count) { throw 'Stored PATH did not select the working x64 alias.' }
+$only = Find-CompanyTool Python @($paths[3])
+if ($only.Path -ne $paths[3]) { throw 'A working WindowsApps alias was rejected.' }
+$storeStub = Join-Path $env:LOCALAPPDATA 'Microsoft/WindowsApps/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe/python.exe'
+if (Test-Path -LiteralPath $storeStub -PathType Leaf) {
+    $result = Find-CompanyTool Python @($storeStub)
+    if ($result.Path -or !$result.Excluded.Count) { throw 'The App Installer stub was accepted.' }
+    Write-Output 'PASS Windows App Installer Python stub rejected with probe arguments.'
+}
+Write-Output 'PASS Python alias, saved PATH, multiple versions, x86, and spaced Unicode fixture paths.'
+"""
+    file = root / "discover.ps1"
+    file.write_text(script, encoding="utf-8-sig")
+    subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], check=True,
+                   env={**os.environ, "UEDT_PROBE_REPO": str(REPO), "UEDT_PROBE_ROOT": str(root)})
 
 
 def work_directory_permissions():
@@ -90,6 +191,9 @@ def work_directory_permissions():
             assert alias.resolve(strict=True) == long_directory
             private_release_paths(local_build, alias)
             print("PASS 8.3 work, saved values, and release staging paths.")
+        values_survive_build_failure(local_build, long_directory)
+        print("PASS validated company values and legacy keys survived two build failures.")
+        discover_tools(powershell, long_directory)
 
 
 def main():
@@ -143,6 +247,8 @@ def main():
         assert "[설치 파일](install/) 폴더에 있는 `launcher-win-x64.zip`" in guide
         build = json.loads((release / "install/BUILD-INFO.json").read_bytes())
         assert build["version"] == version and build["sourceCommit"] == commit
+        assert build["sourceKind"] == "git" and "sourceContentSha256" not in build
+        assert (release / "READ-ME.txt").is_file()
         records = {}
         for line in (release / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines():
             digest, name = line.split("  ", 1)

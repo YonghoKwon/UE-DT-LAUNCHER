@@ -13,10 +13,12 @@ import sys
 import tempfile
 from uuid import uuid4
 
+sys.dont_write_bytecode = True
+
 from ci_text import configure_console
 from company_local_prerequisites import (
     READER_PROJECT, SBOM_VERSION, TARGETS, VERSION, WHEEL, WHEEL_PATH,
-    RestoreError, check_wheel, digest, dotnet_environment, find_dotnet,
+    RestoreError, check_wheel, digest, dotnet_environment, find_dotnet, is_git_source,
     prepare_offline, restore, restore_step, restore_target, run_build_step, snapshot_source, verify_offline,
 )
 import company_local_payload as payload
@@ -64,7 +66,7 @@ def work_directory(parent, prefix):
             print(f"정리할 임시 폴더 · {directory.name}", file=sys.stderr)
 
 
-def read_company_values(values_file, version):
+def read_company_values(values_file, _version):
     values = {}
     saved = values_file.exists()
     if saved:
@@ -79,18 +81,14 @@ def read_company_values(values_file, version):
     missing = [name for name in guide.short_rollout_guide.VALUES if values.get(name) in (None, "")]
     for name in missing:
         values[name] = read_company_value(name)
-    if not saved and version != "1.2.4" and sys.stdin.isatty():
-        for name in guide.short_rollout_guide.NEW_LINUX_VALUES:
-            if name not in values:
-                values[name] = read_company_value(name)
-                missing.append(name)
-    return guide.short_rollout_guide.validate_values(values), bool(missing)
+    # Keep legacy fields when a newer guide validates only the current prompts.
+    values.update(guide.short_rollout_guide.validate_values(values))
+    return values, bool(missing)
 
 
 def read_company_value(name):
-    description, example, _ = guide.short_rollout_guide.ALL_VALUES[name]
-    label = f"{name} · {description}" if name in guide.short_rollout_guide.NEW_LINUX_VALUES else name
-    return input(f"{label} (예: {example}) ").strip()
+    _, example, _ = guide.short_rollout_guide.ALL_VALUES[name]
+    return input(f"{name} (예: {example}) ").strip()
 
 
 def validate_company_inputs(source, version, commit, values, changed):
@@ -119,36 +117,58 @@ def save_company_values(file, values):
         temporary.unlink(missing_ok=True)
 
 
+def selected_git():
+    if os.environ.get("UEDT_COMPANY_DISCOVERY") == "1":
+        return os.environ.get("UEDT_COMPANY_GIT")
+    return shutil.which("git.exe")
+
+
 def run_prerequisites(args, work, sdk_version, offline):
     rows = {}
     rows["PowerShell"] = (POWERSHELL.is_file(), "Windows PowerShell 5.1", "Windows PowerShell 5.1을 확인하세요.")
     python_ok = sys.version_info >= (3, 10) and sys.maxsize > 2**32
-    rows["Python"] = (python_ok, f"{sys.version.split()[0]} x64", "Python 3.10 이상 x64를 준비하세요.")
-    git = shutil.which("git.exe")
-    source = commit = None
+    python_path = os.environ.get("UEDT_COMPANY_PYTHON") or sys.executable
+    rows["Python"] = (python_ok, f"{sys.version.split()[0]} x64 · {python_path}",
+                      "Python 3.10 이상 x64를 준비하세요.")
+    git = selected_git()
+    git_checkout = is_git_source(REPO)
+    if git_checkout:
+        rows["Git"] = (bool(git), git, "Git for Windows 또는 PortableGit을 준비하세요.")
+    else:
+        rows["Git"] = (True, "Git 없이 진행", "")
+    snapshot = None
     try:
-        if not git:
-            raise ValueError("Git for Windows 또는 PortableGit을 PATH에 넣으세요.")
-        source, commit = snapshot_source(REPO, git, work)
-        rows["Git"] = (True, "회사 Git checkout 확인", "")
-    except (ValueError, subprocess.CalledProcessError) as error:
-        rows["Git"] = (False, "", str(error))
+        snapshot = snapshot_source(REPO, git, work)
+        if git_checkout:
+            detail = f"Git checkout · {snapshot.commit}"
+        else:
+            detail = (f"소스 ZIP · 기록된 커밋 {snapshot.commit}\n"
+                      f"소스 내용 SHA-256 · {snapshot.content_sha256} · 풀린 파일 기준")
+        rows["소스"] = (True, detail, "")
+    except ValueError as error:
+        rows["소스"] = (None if git_checkout and not git else False, "", str(error))
+    except (OSError, subprocess.SubprocessError):
+        rows["소스"] = (False, "", "소스 폴더와 Git checkout 상태를 확인하세요.")
     try:
         dotnet, found = find_dotnet(REPO, work, offline, sdk_version)
         rows[".NET SDK"] = (True, f"{sdk_version} · {found}", "")
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         dotnet = None
-        rows[".NET SDK"] = (False, "", str(error))
+        rows[".NET SDK"] = (False, "", str(error) if isinstance(error, ValueError) else
+                            f".NET SDK {sdk_version} x64 또는 반입 ZIP을 확인하세요.")
     wheel = None
     offline_message = ""
     mode = "온라인"
     try:
-        wheel = check_wheel((offline / WHEEL) if args.offline_only else ((source or REPO) / WHEEL_PATH))
+        wheel = check_wheel((offline / WHEEL) if args.offline_only else
+                            ((snapshot.path if snapshot else REPO) / WHEEL_PATH))
         rows["ELF 검사"] = (True, "pyelftools 0.32 · SHA-256 확인", "")
     except (OSError, ValueError):
         rows["ELF 검사"] = (False, "", "소스 또는 반입 폴더의 pyelftools 0.32 wheel을 확인하세요.")
     env = nuget_config = sbom = None
-    if dotnet and source:
+    if dotnet and snapshot and python_ok:
+        source = snapshot.path
+        print("NuGet 복원과 SBOM 도구를 확인합니다.", flush=True)
         online_work = work / "online"
         if not args.offline_only:
             try:
@@ -181,19 +201,31 @@ def run_prerequisites(args, work, sdk_version, offline):
             rows["SBOM"] = (True, SBOM_VERSION, "")
     if "SBOM" in rows and "NuGet" not in rows:
         rows["NuGet"] = (True, mode, "")
-    rows.setdefault("NuGet", (False, "", "SDK·Git·NuGet 원본 또는 오프라인 묶음을 확인하세요."))
-    rows.setdefault("SBOM", (False, "", f"NuGet 복원이 되면 {SBOM_VERSION}을 준비합니다."))
-    for name in ("PowerShell", ".NET SDK", "Python", "Git", "ELF 검사", "NuGet", "SBOM"):
+    rows.setdefault("NuGet", (None, "", "Python·SDK·소스 확인 후 복원합니다."))
+    rows.setdefault("SBOM", (None, "", f"NuGet 복원 후 확인합니다 · {SBOM_VERSION}"))
+    order = ("PowerShell", "Python", ".NET SDK", "Git", "소스", "ELF 검사", "NuGet", "SBOM")
+    for name in order:
         ok, found, action = rows[name]
-        answer = f"있음 · {found}" if ok else f"없음 · {action}"
+        if name == "Git" and not git_checkout:
+            answer = "생략 · 소스 ZIP"
+        else:
+            answer = f"있음 · {found}" if ok else f"{'미확인' if ok is None else '없음'} · {action}"
         print(f"{name} · {answer}", flush=True)
-    missing = sum(not row[0] for row in rows.values())
-    print(f"빌드 불가 · 빠진 것 {missing}개" if missing else "빌드 가능", flush=True)
-    if missing:
+        if ok is False and name in (".NET SDK", "Git"):
+            key = "DOTNET" if name == ".NET SDK" else "GIT"
+            for excluded in os.environ.get(f"UEDT_COMPANY_{key}_EXCLUDED", "").splitlines():
+                print(f"  제외 · {excluded}", flush=True)
+    failed = next((name for name in order if rows[name][0] is False), None)
+    if failed:
+        print(f"빌드 불가 · 먼저 {rows[failed][2]}", flush=True)
         return None
+    if not all(row[0] for row in rows.values()):
+        print("빌드 불가 · NuGet 복원과 SBOM 도구 준비 결과를 확인하세요.", flush=True)
+        return None
+    print("빌드 가능", flush=True)
     if not args.check_only:
         sys.path.insert(0, str(wheel))
-    return dotnet, source, commit, env, nuget_config, sbom, mode == "오프라인"
+    return dotnet, snapshot, env, nuget_config, sbom, mode == "오프라인"
 
 
 def make_windows_archives(source, publish, assets):
@@ -212,11 +244,13 @@ def make_windows_archives(source, publish, assets):
 
 
 def build_payloads(work, tools, version, sdk_version):
-    dotnet, source, commit, env, config, sbom, offline = tools
+    dotnet, snapshot, env, config, sbom, offline = tools
+    source, commit = snapshot.path, snapshot.commit
     publish = work / "publish"
     assets = work / "assets"
     assets.mkdir()
     for target in TARGETS:
+        print(f"{target.name} 게시", flush=True)
         restore_target(dotnet, target, source, env, config, offline)
         run_build_step([dotnet, "publish", target.project_path(), "--no-restore", "--disable-build-servers",
                         "--runtime", target.rid,
@@ -234,7 +268,7 @@ def build_payloads(work, tools, version, sdk_version):
                    source, env, "빌드 정보 확인 도구 빌드")
     payload.verify_identity(dotnet, reader, publish, version, commit)
     make_windows_archives(source, publish, assets)
-    payload.assemble(work, version, commit, sdk_version, dotnet, reader)
+    payload.assemble(work, version, snapshot, sdk_version, dotnet, reader)
     (assets / "SHA256SUMS.txt").unlink()
     run_build_step([sbom, "generate", "-b", assets, "-bc", source, "-pn", "UeDtLauncher", "-pv", version,
                     "-ps", "UE-DT", "-nsb", "https://ue-dt.local/sbom", "-mi", "SPDX:2.2"],
@@ -249,10 +283,10 @@ def build_payloads(work, tools, version, sdk_version):
     return assets, commit
 
 
-def save_release(work, output, assets, version, commit, values):
+def save_release(work, output, assets, version, commit, values, *, source=REPO):
     outside_repo(output)
-    import_module("release-paths").verify_assets(assets, (work, REPO, Path.home()))
-    document, records = payload.render_guide(assets, version, commit, values)
+    import_module("release-paths").verify_assets(assets, (work, assets.parent, REPO, Path.home()))
+    document, records = payload.render_guide(assets, version, commit, values, source=source)
     release = work / "release"
     guide.prepare_private_staging(release)
     upload = release / "server-upload"
@@ -265,7 +299,7 @@ def save_release(work, output, assets, version, commit, values):
     copied = {}
     for name, expected in records.items():
         path = (upload if name in upload_names else install) / name
-        (assets / name).rename(path)
+        shutil.copyfile(assets / name, path)
         if (path.stat().st_size, digest(path)) != expected:
             raise ValueError(f"출력 파일의 크기 또는 해시가 달라졌습니다 · {name}")
         copied[path.relative_to(release).as_posix()] = expected[1]
@@ -273,6 +307,7 @@ def save_release(work, output, assets, version, commit, values):
         raise ValueError("서버 업로드 폴더에는 승인 파일 6개가 필요합니다.")
     name = guide.guide_name(version, private=True)
     guide.write_new(release / name, document, private=True)
+    guide.write_new(release / "READ-ME.txt", payload.output_guide(name), private=True)
     guide.write_new(release / "SHA256SUMS.txt", "".join(
         f"{sha}  {file}\n" for file, sha in sorted(copied.items())), private=True)
     release.rename(output)
@@ -280,6 +315,7 @@ def save_release(work, output, assets, version, commit, values):
     print(f"서버 번들 SHA-256 · {records[guide.SERVER][1]}")
     print(f"서버 업로드 6개 · {output / 'server-upload'}")
     print(f"회사용 가이드 · {output / name}")
+    print(f"파일 용도 안내 · {output / 'READ-ME.txt'}")
 
 
 def main():
@@ -292,6 +328,7 @@ def main():
     parser.add_argument("--offline-bundle", type=Path, default=BUILD_HOME / "offline")
     parser.add_argument("--offline-only", action="store_true")
     parser.add_argument("--nuget-config", type=Path)
+    parser.add_argument("--open-output", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.name != "nt":
         raise ValueError("Windows x64 PowerShell에서 실행하세요.")
@@ -304,49 +341,60 @@ def main():
     if args.prepare_offline_bundle:
         output = new_output(args.prepare_offline_bundle)
         output.parent.mkdir(parents=True, exist_ok=True)
-        git = shutil.which("git.exe")
-        if not git:
-            raise ValueError("Git for Windows 또는 PortableGit을 PATH에 넣으세요.")
         with work_directory(output.parent, ".uedt-prepare-") as work:
-            source, _ = snapshot_source(REPO, git, work)
-            prepare_offline(output, source, work, sdk_version, args.nuget_config)
+            snapshot = snapshot_source(REPO, selected_git(), work)
+            prepare_offline(output, snapshot.path, work, sdk_version, args.nuget_config)
         return 0
     offline = outside_repo(args.offline_bundle)
-    version = args.version
-    if not args.check_only and version is None:
-        version = input(f"빌드 버전 [{DEFAULT_VERSION}] ").strip() or DEFAULT_VERSION
-    if version is not None and (not VERSION.fullmatch(version) or tuple(map(int, version.split("."))) < (1, 2, 4)):
-        raise ValueError("회사 로컬 빌드는 1.2.4 이상 숫자 버전을 지정하세요.")
-    default_output = BUILD_HOME / f"release-{version}-{datetime.now():%Y%m%d-%H%M%S}"
-    output_arg = args.output
-    if not args.check_only and output_arg is None:
-        answer = input(f"새 출력 폴더 [{default_output}] ").strip()
-        output_arg = Path(answer) if answer else default_output
-    output = new_output(output_arg) if output_arg else outside_repo(default_output)
-    values_file = outside_repo(SITE_VALUES) if not args.check_only else None
-    parent = output.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    with work_directory(parent, ".uedt-local-") as work:
+    build_home = outside_repo(BUILD_HOME)
+    build_home.mkdir(parents=True, exist_ok=True)
+    with work_directory(build_home, ".uedt-local-") as work:
         tools = run_prerequisites(args, work, sdk_version, offline)
         if tools is None:
             return 1
         if args.check_only:
             return 0
-        # An 8.3 Windows path may resolve to its long name without involving a link.
-        for entry in (STORE, SITE_VALUES.parent, SITE_VALUES):
-            try:
-                attributes = entry.lstat().st_file_attributes
-            except FileNotFoundError:
-                continue
-            if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                raise ValueError("회사 값 폴더의 경로를 확인하세요. 링크는 사용할 수 없습니다.")
-        values, changed = read_company_values(values_file, version)
-        changed = validate_company_inputs(tools[1], version, tools[2], values, changed)
-        assets, commit = build_payloads(work, tools, version, sdk_version)
-        save_release(work, output, assets, version, commit, values)
-        if changed:
-            save_company_values(values_file, values)
+        output = build_release(args, work, tools, sdk_version)
+    if args.open_output and sys.stdin.isatty():
+        try:
+            os.startfile(output)
+        except OSError:
+            print(f"출력 폴더를 열 수 없습니다 · {output}", file=sys.stderr)
     return 0
+
+
+def build_release(args, work, tools, sdk_version):
+    version = args.version
+    if version is None:
+        version = input(f"빌드 버전 [{DEFAULT_VERSION}] ").strip() or DEFAULT_VERSION
+    if version is not None and (not VERSION.fullmatch(version) or tuple(map(int, version.split("."))) < (1, 2, 4)):
+        raise ValueError("회사 로컬 빌드는 1.2.4 이상 숫자 버전을 지정하세요.")
+    default_output = BUILD_HOME / f"release-{version}-{datetime.now():%Y%m%d-%H%M%S}"
+    output_arg = args.output
+    if output_arg is None:
+        answer = input(f"새 출력 폴더 [{default_output}] ").strip()
+        output_arg = Path(answer) if answer else default_output
+    output = new_output(output_arg)
+    values_file = outside_repo(SITE_VALUES)
+    # An 8.3 Windows path may resolve to its long name without involving a link.
+    for entry in (STORE, SITE_VALUES.parent, SITE_VALUES):
+        try:
+            attributes = entry.lstat().st_file_attributes
+        except FileNotFoundError:
+            continue
+        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("회사 값 폴더의 경로를 확인하세요. 링크는 사용할 수 없습니다.")
+    values, changed = read_company_values(values_file, version)
+    snapshot = tools[1]
+    changed = validate_company_inputs(snapshot.path, version, snapshot.commit, values, changed)
+    if changed:
+        save_company_values(values_file, values)
+        print(f"회사 값 저장 · {values_file}", flush=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    assets, commit = build_payloads(work, tools, version, sdk_version)
+    with work_directory(output.parent, ".uedt-output-") as staging:
+        save_release(staging, output, assets, version, commit, values, source=snapshot.path)
+    return output
 
 
 if __name__ == "__main__":

@@ -1,0 +1,20 @@
+{
+  "python": {
+    "label": "Python",
+    "version": "3.14.7",
+    "url": "https://api.nuget.org/v3-flatcontainer/python/3.14.7/python.3.14.7.nupkg",
+    "bytes": 15623417,
+    "algorithm": "SHA256",
+    "hash": "46a4da5529a92d18ff894911f6e6033a8253198d705b8161bf28c9123c87d46b",
+    "executable": "tools/python.exe"
+  },
+  "sdk": {
+    "label": ".NET SDK",
+    "version": "8.0.428",
+    "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-win-x64.zip",
+    "bytes": 285304526,
+    "algorithm": "SHA512",
+    "hash": "cce1dc5cfb2c5b73ddd9d3658f6009deb85be3a58dbec44a6dfe3910bb32b044ad2fc6bb28c77aded70c73270a204d207fe790dcb82ffca6c7b42c1335b51c21",
+    "executable": "dotnet.exe"
+  }
+}
