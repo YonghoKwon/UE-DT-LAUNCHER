@@ -66,6 +66,12 @@ internal static class WindowsFirstLaunch
         LauncherSlotPaths.Find(root) is null && !LauncherUpdateStartup.IsManagedRoot(root);
 
     internal static void ValidateLocation(string root, string executable)
+        => ValidateLocation(root, executable, firstLaunch: true);
+
+    internal static void ValidateBaseRecoveryLocation(string root, string executable)
+        => ValidateLocation(root, executable, firstLaunch: false);
+
+    private static void ValidateLocation(string root, string executable, bool firstLaunch)
     {
         try
         {
@@ -76,7 +82,7 @@ internal static class WindowsFirstLaunch
             var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
             var failures = update.InspectWindowsUpdateFolders();
             if (failures.Length != 0) throw new IOException(LauncherUpdateFolderFailure.Format(failures));
-            if (!update.HasNoSlotHistory()) throw new IOException("이 폴더에 기존 런처 슬롯 기록이 있습니다.");
+            if (firstLaunch && !update.HasNoSlotHistory()) throw new IOException("이 폴더에 기존 런처 슬롯 기록이 있습니다.");
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is System.Security.SecurityException)
         {

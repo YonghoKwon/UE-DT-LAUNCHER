@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 using UeDtLauncher.Gui;
 
@@ -16,7 +18,7 @@ internal static partial class LauncherUpdateStartup
     internal enum RecoveryAction { Inspect, RollBack, Apply }
     internal sealed record RecoveryStatus(string Message, LauncherUpdateFailure? Failure = null,
         LauncherUpdateRecovery? Receipt = null, bool Restart = false, string? SupportId = null, bool Recheck = false,
-        bool Unavailable = false);
+        bool Unavailable = false, string? BaseBinding = null);
 
     [SupportedOSPlatform("windows")]
     internal static async Task<(int Exit, string Message)> RunLegacyRecoveryAsync(string[] args)
@@ -123,6 +125,19 @@ internal static partial class LauncherUpdateStartup
                     if (state.Pending is not null && state.Pending != failure?.Slot ||
                         state.Trial is not null && state.Trial != failure?.Slot)
                         return new(RecoveryBusy, SupportId: supportId, Recheck: true);
+                    if (state.Active is null && _root is { } root && WindowsFirstLaunch.IsBase(root, executable))
+                    {
+                        var baseStatus = await CheckBaseRecoveryAsync(update, config, state, root, executable, configPath,
+                            registration, token, cancellationToken).ConfigureAwait(false);
+                        if (action != RecoveryAction.Apply || baseStatus.Receipt is null) return baseStatus;
+                        if (selected?.BaseBinding != baseStatus.BaseBinding)
+                            return new("업데이트 상태나 등록이 바뀌었습니다. 다시 확인해 주세요.", SupportId: supportId, Recheck: true);
+                        if (!CanRestartWithLocalRuntime(config))
+                            return baseStatus with { Message = "실행 중인 3D 앱을 닫아 주세요." };
+                        await StartRecoveryControllerAsync(executable, configPath, baseStatus.BaseBinding!, token).ConfigureAwait(false);
+                        Volatile.Write(ref _restartScheduled, true);
+                        return new("런처를 다시 시작합니다.", Restart: true);
+                    }
                     if (state.Active is not { } active || Version.Parse(active.Version) < RecoveryControllerMinimum ||
                         active.Version != running || !SafePath.FileSystemComparer.Equals(update.Executable(active), executable))
                         return new("가이드 7장의 업데이트 복구 절차를 확인해 주세요.", SupportId: supportId);
@@ -136,7 +151,8 @@ internal static partial class LauncherUpdateStartup
                             return CheckedRecoveryStatus(active.Version, receipt, verification.Failure);
                         if (selected?.Receipt != receipt) return new("업데이트 상태가 바뀌었습니다. 다시 확인해 주세요.");
                         if (!CanRestartWithLocalRuntime(config)) return new("실행 중인 3D 앱을 닫아 주세요.", Receipt: receipt);
-                        await StartRecoveryControllerAsync(executable, configPath, receipt, token).ConfigureAwait(false);
+                        await StartRecoveryControllerAsync(executable, configPath, PortableLauncherUpdate.RecoveryBinding(receipt), token)
+                            .ConfigureAwait(false);
                         Volatile.Write(ref _restartScheduled, true);
                         return new("런처를 다시 시작합니다.", Restart: true);
                     }
@@ -166,6 +182,71 @@ internal static partial class LauncherUpdateStartup
         }
     }
 
+    [SupportedOSPlatform("windows")]
+    private static async Task<RecoveryStatus> CheckBaseRecoveryAsync(PortableLauncherUpdate update, LauncherConfig config,
+        LauncherUpdateState state, string root, string executable, string configPath, FileStream registration,
+        CancellationToken token, CancellationToken lifetime)
+    {
+        await VerifyBaseRecoveryControllerAsync(update, config, state, root, executable, configPath, LauncherBuildInfo.Version, token)
+            .ConfigureAwait(false);
+        var running = LauncherBuildInfo.Version.Split('+', 2)[0];
+        var candidate = SelectBaseRecovery(update, config, state, configPath, running, out var failure);
+        var supportId = candidate?.FailedReapply ?? failure?.Attempt;
+        if (candidate is null) return new(RecoveryAdministrator, SupportId: supportId, Recheck: true);
+        var verification = await CheckRecoveryCandidateAsync(update, config, candidate.Slot, token, lifetime).ConfigureAwait(false);
+        if (failure is null)
+            return CheckedRecoveryStatus(running, candidate, verification.Failure) with { BaseBinding = BindBaseRecovery(state, registration) };
+        var notice = PortableLauncherUpdate.FailureNotice(failure);
+        if (verification.Failure is { } unavailable)
+            return new(notice + "\n" + ReapplyFailureMessage(unavailable) + " 다시 확인해 주세요.", SupportId: supportId, Recheck: true);
+        return new(notice + "\n[다시 적용]을 누르면 같은 버전을 한 번 다시 시도합니다. 런처가 한 번 꺼졌다가 켜집니다.",
+            Receipt: candidate, SupportId: supportId, BaseBinding: BindBaseRecovery(state, registration));
+    }
+
+    internal static LauncherUpdateRecovery? SelectBaseRecovery(PortableLauncherUpdate update, LauncherConfig config,
+        LauncherUpdateState state, string configPath, string running, out LauncherUpdateFailure? failure)
+    {
+        failure = update.LatestRecoveryFailure(config, state, running);
+        if (state.Recovery is { } receipt)
+        {
+            if (PortableLauncherUpdate.RecoveryFor(receipt.Slot, configPath).ConfigHash != receipt.ConfigHash) return null;
+            if (failure is null || Version.Parse(failure.Slot.Version) < Version.Parse(receipt.Slot.Version))
+            {
+                failure = null;
+                return update.CanQueueRecovery(state, receipt, configPath) ? receipt : null;
+            }
+        }
+        return failure is not null && update.CanRollBackFailure(state, failure)
+            ? PortableLauncherUpdate.RecoveryFor(failure.Slot, configPath) : null;
+    }
+
+    private static string BindBaseRecovery(LauncherUpdateState state, FileStream registration)
+    {
+        var snapshot = JsonSerializer.SerializeToUtf8Bytes(state, JsonFiles.Options);
+        return "base-" + Convert.ToHexString(SHA256.HashData(snapshot)) + Convert.ToHexString(SHA256.HashData(registration));
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static async Task VerifyBaseRecoveryControllerAsync(PortableLauncherUpdate update, LauncherConfig config,
+        LauncherUpdateState state, string root, string executable, string configPath, string version, CancellationToken token,
+        HttpClient? client = null)
+    {
+        var build = version.Split('+', 2);
+        WindowsFirstLaunch.ValidateBaseRecoveryLocation(root, executable);
+        using var input = WindowsPortableStorage.OpenUpdateRegistration(executable);
+        if (build.Length != 2 || !Program.ValidUpdateBuild(build[0], build[1]) ||
+            Version.Parse(build[0]) < RecoveryControllerMinimum ||
+            WindowsFirstLaunch.IsPending(configPath) ||
+            !WindowsFirstLaunch.MatchesApproval(executable, configPath, build[0], build[1], version))
+            throw new InvalidDataException("Launcher recovery requires the approved base executable.");
+        update.ValidateFirstWindowsRecoveryState(config, state, Version.Parse(build[0]));
+        var published = await update.ReadPublishedExecutableAsync(config, build[0], build[1], token, client).ConfigureAwait(false);
+        if (input.Length != published.Size ||
+            !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(input, token).ConfigureAwait(false)),
+                published.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new CryptographicException("The approved base executable does not match the signed launcher release.");
+    }
+
     private static string FailureWithHelp(LauncherUpdateFailure failure) =>
         PortableLauncherUpdate.FailureNotice(failure) + "\n" + RecoveryAdministrator;
 
@@ -190,15 +271,15 @@ internal static partial class LauncherUpdateStartup
     };
 
     [SupportedOSPlatform("windows")]
-    private static async Task<(LauncherReapplyFailure? Failure, Exception? Error)> CheckRecoveryCandidateAsync(PortableLauncherUpdate update,
-        LauncherConfig config, LauncherUpdateSlot slot, CancellationToken token, CancellationToken lifetime = default)
+    internal static async Task<(LauncherReapplyFailure? Failure, Exception? Error)> CheckRecoveryCandidateAsync(PortableLauncherUpdate update,
+        LauncherConfig config, LauncherUpdateSlot slot, CancellationToken token, CancellationToken lifetime = default, HttpClient? client = null)
     {
         var phase = LauncherReapplyFailure.SlotVerification;
         try
         {
             await VerifyRecoverySlotAsync(update, config, slot, token).ConfigureAwait(false);
             phase = LauncherReapplyFailure.RecommendationUnavailable;
-            return await update.AuthorizeAsync(config, slot, token).ConfigureAwait(false)
+            return await update.AuthorizeAsync(config, slot, token, client).ConfigureAwait(false)
                 ? (null, null) : (LauncherReapplyFailure.RecommendationChanged, null);
         }
         catch (Exception error) when (Expected(error) && !lifetime.IsCancellationRequested)
@@ -207,13 +288,14 @@ internal static partial class LauncherUpdateStartup
         }
     }
 
-    private static async Task<LauncherConfig> ReadRecoveryConfigAsync(string configPath, CancellationToken token)
+    internal static async Task<LauncherConfig> ReadRecoveryConfigAsync(string configPath, CancellationToken token)
     {
         var config = await JsonFiles.ReadAsync<LauncherConfig>(configPath, token).ConfigureAwait(false);
         LauncherBuildInfo.RequireGuiRegistration(config);
         LauncherPaths.ResolveInPlace(config, configPath);
         LauncherConfigValidator.Validate(config);
-        if (!PortableLauncherUpdate.Eligible(config)) throw new InvalidDataException("Launcher recovery registration is ineligible.");
+        if (!PortableLauncherUpdate.Eligible(config) || config.TargetPlatform != LauncherBuildInfo.Platform)
+            throw new InvalidDataException("Launcher recovery registration is ineligible.");
         return config;
     }
 
@@ -251,14 +333,14 @@ internal static partial class LauncherUpdateStartup
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task StartRecoveryControllerAsync(string executable, string configPath, LauncherUpdateRecovery receipt,
+    private static async Task StartRecoveryControllerAsync(string executable, string configPath, string binding,
         CancellationToken token)
     {
         var attempt = Guid.NewGuid().ToString("N");
         using var channel = new NamedPipeServerStream(RecoveryRestartCommand + attempt, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         var start = new ProcessStartInfo(executable) { UseShellExecute = false };
-        foreach (var argument in new[] { RecoveryRestartCommand, configPath, attempt, PortableLauncherUpdate.RecoveryBinding(receipt) })
+        foreach (var argument in new[] { RecoveryRestartCommand, configPath, attempt, binding })
             start.ArgumentList.Add(argument);
         using var process = Process.Start(start) ?? throw new IOException("Launcher recovery controller did not start.");
         using var connect = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -273,15 +355,20 @@ internal static partial class LauncherUpdateStartup
     internal static int RestartRecoveryAfterExit(string[] args)
     {
         if (args.Length != 4 || !Path.IsPathFullyQualified(args[1]) || !Guid.TryParseExact(args[2], "N", out _) ||
-            Environment.ProcessPath is not { } executable || LauncherSlotPaths.Find(executable) is not { } location ||
-            IsManagedRoot(location.Bootstrap)) return 2;
+            Environment.ProcessPath is not { } executable) return 2;
+        var location = LauncherSlotPaths.Find(executable);
+        var root = location?.Bootstrap ?? Path.GetDirectoryName(executable)!;
+        var fromBase = location is null;
+        if (IsManagedRoot(root) || fromBase != args[3].StartsWith("base-", StringComparison.Ordinal) ||
+            fromBase && !WindowsFirstLaunch.IsBase(root, executable)) return 2;
         var configPath = args[1];
         var attempt = args[2];
-        _root = location.Bootstrap;
+        _root = root;
         var launchArgs = new[] { WindowsIntegration.ShortcutGuiCommand, "--config", configPath };
-        var update = new PortableLauncherUpdate(location.Bootstrap, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+        var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
         TrialProcess? promoted = null;
         LauncherUpdateSlot? fallback = null;
+        var restartBase = false;
         try
         {
             using (var pipe = new NamedPipeClientStream(".", RecoveryRestartCommand + attempt, PipeDirection.InOut,
@@ -296,13 +383,18 @@ internal static partial class LauncherUpdateStartup
                 WritePhaseAsync(pipe, 1, startup.Token).AsTask().GetAwaiter().GetResult();
                 ReadPhaseAsync(pipe, 2, startup.Token).GetAwaiter().GetResult();
                 if (!parent.WaitForExit(30_000)) return 1;
+                restartBase = fromBase;
             }
 
             var waiting = Stopwatch.StartNew();
             SingleInstanceLock? session;
             while (!update.TrySession(out session))
             {
-                if (waiting.Elapsed >= TimeSpan.FromSeconds(15)) return 1;
+                if (waiting.Elapsed >= TimeSpan.FromSeconds(15))
+                {
+                    if (fromBase) throw new IOException(RecoveryBusy);
+                    return 1;
+                }
                 Thread.Sleep(100);
             }
             using (session)
@@ -313,7 +405,8 @@ internal static partial class LauncherUpdateStartup
                     var config = ReadRecoveryConfigAsync(configPath, timeout.Token).GetAwaiter().GetResult();
                     using var paths = update.BindProtectedPaths(config, configPath);
                     var state = update.ReadState();
-                    fallback = VerifyRecoveryControllerAsync(update, config, state, executable, timeout.Token).GetAwaiter().GetResult();
+                    if (!fromBase)
+                        fallback = VerifyRecoveryControllerAsync(update, config, state, executable, timeout.Token).GetAwaiter().GetResult();
                     if (!update.OtherProfile().TrySession(out var otherSession)) throw new IOException(RecoveryBusy);
                     using (otherSession)
                     {
@@ -321,10 +414,28 @@ internal static partial class LauncherUpdateStartup
                         using (lease)
                         {
                             state = update.ReadRecoveryState();
-                            if (state.Active != fallback || state.Recovery is not { } receipt ||
-                                PortableLauncherUpdate.RecoveryBinding(receipt) != args[3] ||
-                                !update.CanQueueRecovery(state, receipt, configPath) || !CanRestartWithLocalRuntime(config))
+                            if (!CanRestartWithLocalRuntime(config))
                                 throw new InvalidDataException("The launcher recovery is no longer available.");
+                            var receipt = state.Recovery;
+                            LauncherUpdateFailure? firstFailure = null;
+                            if (fromBase)
+                            {
+                                if (BindBaseRecovery(state, registration) != args[3])
+                                    throw new InvalidDataException("The base recovery state or registration changed.");
+                                var build = LauncherBuildInfo.Version;
+                                VerifyBaseRecoveryControllerAsync(update, config, state, root, executable, configPath, build, timeout.Token)
+                                    .GetAwaiter().GetResult();
+                                receipt = SelectBaseRecovery(update, config, state, configPath, build.Split('+', 2)[0], out firstFailure);
+                            }
+                            if (state.Active != fallback || receipt is null ||
+                                !fromBase && (PortableLauncherUpdate.RecoveryBinding(receipt) != args[3] ||
+                                    !update.CanQueueRecovery(state, receipt, configPath)))
+                                throw new InvalidDataException("The launcher recovery is no longer available.");
+                            if (firstFailure is not null)
+                            {
+                                update.RollBackFailure(firstFailure, configPath, timeout.Token);
+                                state = update.ReadRecoveryState();
+                            }
                             var verification = CheckRecoveryCandidateAsync(update, config, receipt.Slot, timeout.Token).GetAwaiter().GetResult();
                             if (verification.Failure is { } failure)
                             {
@@ -359,10 +470,19 @@ internal static partial class LauncherUpdateStartup
             }
         }
         catch (Exception error) when (Expected(error)) { ReportRecoveryFailure(attempt, error); }
-        if (fallback is null) return 1;
+        if (fallback is null && !restartBase) return 1;
         try
         {
-            using var process = Start(executable, launchArgs, "active");
+            if (restartBase)
+            {
+                var start = new ProcessStartInfo(executable) { UseShellExecute = false };
+                foreach (var argument in launchArgs) start.ArgumentList.Add(argument);
+                using var process = Process.Start(start) ?? throw new IOException("The base launcher could not restart.");
+            }
+            else
+            {
+                using var process = Start(executable, launchArgs, "active");
+            }
         }
         catch (Exception error) when (Expected(error)) { ReportRecoveryFailure(attempt, error); }
         return 1;

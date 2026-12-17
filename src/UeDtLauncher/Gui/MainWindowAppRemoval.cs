@@ -116,7 +116,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch
         }, "app-removal-details", "버전과 경로 자세히");
         var body = new Grid { RowDefinitions = new("Auto,*"), RowSpacing = 6 };
-        body.Children.Add(RemovalDialogLayout.ScrollSummary(body, essentials, detailsExpander));
+        body.Children.Add(RemovalDialogLayout.ScrollSummary(body, essentials, detailsExpander, fitWindow: plan.SelectedPath is null));
         body.Children.Add(AtRow(detailsExpander, 1));
         var feedback = AppRemovalText("");
         var notices = new Dictionary<PortableUninstall.AppRemovalTarget, (TextBlock Partial, Control? Preservation)>();
@@ -166,17 +166,12 @@ public sealed partial class MainWindow
             var includeData = option.IsChecked == true;
             var remove = new List<PortableUninstall.AppRemovalItem>();
             var kept = new List<PortableUninstall.AppRemovalItem>();
-            var partialCount = 0;
+            var partialTargets = new HashSet<PortableUninstall.AppRemovalTarget>();
             foreach (var target in plan.Targets.Where(target => target.Block is null))
             {
                 // Execution retains the approved records if a selected file was unavailable at approval.
                 var keepsRecords = target.Items.Any(item => !item.Record && item.File is null && item.Selected(includeData));
-                if (keepsRecords) partialCount++;
-                var (partialNotice, preservation) = notices[target];
-                partialNotice.IsVisible = keepsRecords;
-                if (preservation is not null)
-                    preservation.IsVisible = !keepsRecords &&
-                        target.Items.Any(item => !item.Record && !item.Selected(includeData));
+                if (keepsRecords) partialTargets.Add(target);
                 foreach (var item in target.Items)
                 {
                     if (item.File is not null && item.Selected(includeData) && (!item.Record || !keepsRecords))
@@ -184,6 +179,16 @@ public sealed partial class MainWindow
                     else
                         kept.Add(item);
                 }
+            }
+            // Publish the calculated selection together so auto-fit measures the completed preview.
+            var partialCount = partialTargets.Count;
+            foreach (var (target, (partialNotice, preservation)) in notices)
+            {
+                var keepsRecords = partialTargets.Contains(target);
+                partialNotice.IsVisible = keepsRecords;
+                if (preservation is not null)
+                    preservation.IsVisible = !keepsRecords &&
+                        target.Items.Any(item => !item.Record && !item.Selected(includeData));
             }
             var completeCount = removable - partialCount;
             if (plan.SelectedPath is null)

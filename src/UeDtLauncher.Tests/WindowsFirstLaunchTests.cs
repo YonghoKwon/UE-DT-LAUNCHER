@@ -514,6 +514,133 @@ public sealed class WindowsFirstLaunchTests
     }
 
     [Fact]
+    public async Task RecoveryRegistrationMustTargetTheRunningPlatform()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableLauncherUpdateTests.Fixture();
+        fixture.Config.ClientProfile = LauncherBuildInfo.Profile;
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        await JsonFiles.WriteAsync(configPath, fixture.Config, overwrite: true);
+        var valid = await LauncherUpdateStartup.ReadRecoveryConfigAsync(configPath, CancellationToken.None);
+        Assert.Equal(LauncherBuildInfo.Platform, valid.TargetPlatform);
+
+        fixture.Config.TargetPlatform = "linux-x64";
+        await JsonFiles.WriteAsync(configPath, fixture.Config, overwrite: true);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            LauncherUpdateStartup.ReadRecoveryConfigAsync(configPath, CancellationToken.None));
+        Assert.Equal("Launcher recovery registration is ineligible.", error.Message);
+    }
+
+    [Fact]
+    public async Task ApprovedBaseCanControlRecoveryAfterFirstStartupFailure()
+    {
+        if (!OperatingSystem.IsWindows() || LauncherBuildInfo.Edition != LauncherEdition.General) return;
+        using var root = new TempPrivateDirectory("first-update-recovery");
+        using var fixture = new PortableLauncherUpdateTests.Fixture(root: root.Path);
+        var executable = Path.Combine(root.Path, "UeDtLauncher.exe");
+        byte[] executableBytes = [1, 2, 3];
+        await File.WriteAllBytesAsync(executable, executableBytes);
+        var configPath = EnrollmentWizard.WindowsUserConfiguration(root.Path);
+        WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(configPath)!);
+        using var cleanup = new CleanupFile(Path.GetDirectoryName(configPath)!);
+        await JsonFiles.WriteAsync(configPath, fixture.Config, overwrite: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        using var published = fixture.Client(null, deadline, version: TestVersion, generalPayload: executableBytes);
+        await WindowsFirstLaunch.VerifyAsync(root.Path, executable, configPath, token, published, TestBuild);
+        const string next = "2.0.1";
+        using var candidate = fixture.Client(null, deadline, version: next,
+            generalPayload: await File.ReadAllBytesAsync(ConsoleStreamsTests.Launcher, token));
+        Assert.Equal(LauncherUpdateReason.Ready, await fixture.Update.StageAsync(fixture.Config, TestVersion, token, candidate));
+        var pending = fixture.Update.ReadState();
+        var rejected = fixture.Update.Reject(pending, pending.Pending!, "startup-verification-failed", Guid.NewGuid().ToString("N"));
+        Assert.Null(rejected.Active);
+        Assert.Equal(LauncherUpdateReason.CandidateRejected, await fixture.Update.StageAsync(fixture.Config, TestVersion, token, candidate));
+        await LauncherUpdateStartup.VerifyBaseRecoveryControllerAsync(fixture.Update, fixture.Config, rejected,
+            root.Path, executable, configPath, TestBuild, token, published);
+        var failure = Assert.Single(rejected.Failures!);
+        var candidateSlot = failure.Slot;
+        var receipt = LauncherUpdateStartup.SelectBaseRecovery(fixture.Update, fixture.Config, rejected, configPath, TestVersion, out var selected);
+        Assert.Equal(failure, selected);
+        Assert.Equal(PortableLauncherUpdate.RecoveryFor(candidateSlot, configPath), receipt);
+        Assert.Equal(rejected.Failures, fixture.Update.ReadRecoveryState().Failures);
+        Assert.Null((await LauncherUpdateStartup.CheckRecoveryCandidateAsync(fixture.Update, fixture.Config, candidateSlot, token,
+            client: candidate)).Failure);
+        using var changedRecommendation = fixture.Client("no-recommendation", deadline, version: next);
+        Assert.Equal(LauncherReapplyFailure.RecommendationChanged,
+            (await LauncherUpdateStartup.CheckRecoveryCandidateAsync(fixture.Update, fixture.Config, candidateSlot, token,
+                client: changedRecommendation)).Failure);
+
+        var slotExecutable = fixture.Update.Executable(candidateSlot);
+        foreach (var path in new[] { slotExecutable, Path.Combine(Path.GetDirectoryName(slotExecutable)!, "manifest.sig") })
+        {
+            var original = await File.ReadAllBytesAsync(path, token);
+            await File.WriteAllBytesAsync(path, [4, 5, 6], token);
+            try
+            {
+                Assert.Equal(LauncherReapplyFailure.SlotVerification,
+                    (await LauncherUpdateStartup.CheckRecoveryCandidateAsync(fixture.Update, fixture.Config, candidateSlot, token,
+                        client: candidate)).Failure);
+            }
+            finally { await File.WriteAllBytesAsync(path, original, token); }
+        }
+
+        foreach (var inconsistent in new[] { rejected with { Pending = candidateSlot }, pending with { Trial = candidateSlot },
+                     rejected with { Previous = candidateSlot }, rejected with { Active = candidateSlot },
+                     rejected with { Failures = [failure, failure] },
+                     rejected with { Failures = [failure with { Slot = candidateSlot with { Origin = "https://other.example" } }] } })
+            Assert.Throws<InvalidDataException>(() => fixture.Update.ValidateFirstWindowsRecoveryState(fixture.Config, inconsistent,
+                Version.Parse(TestVersion)));
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        {
+            if (OperatingSystem.IsWindows())
+                await LauncherUpdateStartup.VerifyBaseRecoveryControllerAsync(fixture.Update, fixture.Config, rejected,
+                    root.Path, executable, configPath + ".other", TestBuild, token, published);
+        });
+
+        // A second update cannot replace state during the explicit retry. A repeat startup failure returns to the base
+        // with the rejected candidate preserved, and remains eligible for a new manual retry.
+        Assert.True(fixture.Update.TryLock(out var lease));
+        using (lease)
+        {
+            Assert.Equal(LauncherUpdateReason.UpdateBusy, await fixture.Update.StageAsync(fixture.Config, TestVersion, token, candidate));
+            fixture.Update.RollBackFailure(failure, configPath, token);
+            var rolledBack = fixture.Update.ReadRecoveryState();
+            Assert.Null(LauncherUpdateStartup.SelectBaseRecovery(fixture.Update, fixture.Config, rolledBack,
+                configPath + ".other", TestVersion, out _));
+            var attempt = Guid.NewGuid().ToString("N");
+            var trial = fixture.Update.QueueRecovery(receipt!, configPath, attempt, token);
+            var failedAgain = fixture.Update.Reject(trial, candidateSlot, "candidate-exited", attempt);
+            Assert.Null(failedAgain.Active);
+            Assert.Null(failedAgain.Pending);
+            Assert.Null(failedAgain.Trial);
+            Assert.Equal(receipt, LauncherUpdateStartup.SelectBaseRecovery(fixture.Update, fixture.Config, failedAgain,
+                configPath, TestVersion, out var newFailure));
+            Assert.Equal(attempt, newFailure!.Attempt);
+        }
+        Assert.Equal(LauncherUpdateReason.CandidateRejected, await fixture.Update.StageAsync(fixture.Config, TestVersion, token, candidate));
+
+        const string later = "2.0.2";
+        using var newer = fixture.Client(null, deadline, version: later);
+        Assert.Equal(LauncherUpdateReason.Ready, await fixture.Update.StageAsync(fixture.Config, TestVersion, token, newer));
+        var newerState = fixture.Update.ReadRecoveryState();
+        var multiple = fixture.Update.Reject(newerState, newerState.Pending!, "candidate-exited", Guid.NewGuid().ToString("N"));
+        fixture.Update.ValidateFirstWindowsRecoveryState(fixture.Config, multiple, Version.Parse(TestVersion));
+        Assert.Equal(later, LauncherUpdateStartup.SelectBaseRecovery(fixture.Update, fixture.Config, multiple,
+            configPath, TestVersion, out _)!.Slot.Version);
+        Assert.Throws<InvalidDataException>(() => fixture.Update.OtherProfile().ValidateFirstWindowsRecoveryState(fixture.Config,
+            multiple, Version.Parse(TestVersion)));
+
+        using var changedBase = fixture.Client(null, deadline, version: TestVersion, generalPayload: [6, 5, 4]);
+        await Assert.ThrowsAsync<System.Security.Cryptography.CryptographicException>(async () =>
+        {
+            if (OperatingSystem.IsWindows())
+                await LauncherUpdateStartup.VerifyBaseRecoveryControllerAsync(fixture.Update, fixture.Config, multiple,
+                    root.Path, executable, configPath, TestBuild, token, changedBase);
+        });
+    }
+
+    [Fact]
     public async Task M5_VerifyAsyncCreatesReusesAndPreservesMismatchedApprovalRecord()
     {
         if (!OperatingSystem.IsWindows()) return;

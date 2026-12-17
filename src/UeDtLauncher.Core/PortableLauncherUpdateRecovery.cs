@@ -26,9 +26,38 @@ internal sealed partial class PortableLauncherUpdate
         (state.Recovery is not { } receipt || !SameRelease(receipt.Slot, failure.Slot)) &&
         (state.Pending is null || state.Pending == failure.Slot) &&
         (state.Trial is null || state.Trial == failure.Slot && state.TrialAttempt == failure.Attempt) &&
-        failure.Reason is "startup-timeout" or "candidate-exited" or "interrupted-trial" or "startup-verification-failed" &&
+        IsStartupFailure(failure) &&
         IsUnconfirmedCandidate(state, failure.Slot) &&
         (state.Failures ?? []).Where(item => SameRelease(item.Slot, failure.Slot)).SequenceEqual([failure]);
+
+    private static bool IsStartupFailure(LauncherUpdateFailure failure) =>
+        failure.Reason is "startup-timeout" or "candidate-exited" or "interrupted-trial" or "startup-verification-failed";
+
+    internal void ValidateFirstWindowsRecoveryState(LauncherConfig config, LauncherUpdateState state, Version running)
+    {
+        if (platform != "windows-x64" || profile != "general" || state.Active is not null || state.Previous is not null ||
+            state.Pending is not null || state.Trial is not null || state.Failures is not { Length: > 0 } failures)
+            throw new InvalidDataException("The base launcher requires a completed first-update failure.");
+
+        var origin = Origin(config);
+        if (failures.Any(failure => failure.Slot.Origin != origin || Version.Parse(failure.Slot.Version) <= running ||
+                !(IsStartupFailure(failure) || failure.Reason == ManualRecoveryHold && failure.Attempt is null)) ||
+            failures.Select(failure => failure.Slot.Version).Distinct(StringComparer.Ordinal).Count() != failures.Length ||
+            state.Recovery is { } receipt &&
+                !failures.Any(failure => failure is { Reason: ManualRecoveryHold } && failure.Slot == receipt.Slot))
+            throw new InvalidDataException("The first-update failure history is inconsistent.");
+
+        var rejectedDirectories = failures.Select(failure => SlotName(failure.Slot)).ToHashSet(StringComparer.Ordinal);
+        var knownProofs = failures.Where(failure => failure.Attempt is { } attempt && HasConfirmation(failure.Slot, attempt))
+            .Select(failure => failure.Attempt + ".confirmed").ToHashSet(StringComparer.Ordinal);
+        // Publishing leaves the transfer-cache directory even when its candidate has moved into a slot.
+        if (HasUpdateEntries(Staging, path => Path.GetFileName(path) != "transfer-windows-x64-general" ||
+                !Directory.Exists(path) || HasUpdateEntries(path)) ||
+            HasUpdateEntries(PathFor(VersionsDirectory), path => !rejectedDirectories.Contains(Path.GetFileName(path))) ||
+            HasUpdateEntries(StateDirectory, path => Path.GetExtension(path).Equals(".confirmed", StringComparison.OrdinalIgnoreCase) &&
+                !knownProofs.Contains(Path.GetFileName(path))))
+            throw new InvalidDataException("The first-update failure has unrelated slot or preparation files.");
+    }
 
     private static bool IsUnconfirmedCandidate(LauncherUpdateState state, LauncherUpdateSlot slot) =>
         (state.Active is null || !SameRelease(state.Active, slot) && Version.Parse(state.Active.Version) < Version.Parse(slot.Version)) &&
