@@ -15,6 +15,17 @@ $writeUedtError = {
     & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args
 }
 
+function Initialize-LauncherFolderAcl {
+    if ('UeDtLauncher.WindowsLauncherFolderAcl' -as [type]) { return }
+    $code = @'
+__UE_DT_ACL_SOURCE__
+'@
+    if ($code.Trim() -eq ('__UE_DT_ACL' + '_SOURCE__')) {
+        $code = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'WindowsLauncherFolderAcl.cs') -Raw -Encoding UTF8
+    }
+    Add-Type -TypeDefinition $code
+}
+
 if ($PromptForDevice) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try { $login = $identity.Name } finally { $identity.Dispose() }
@@ -149,11 +160,15 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild)
                     try {
                         $file = [IO.File]::Open($path, 'Open', 'Read', 'Read')
                         $retained.Add($name, $file)
-                        $matchesApproval = if ($name -ieq $receiptName) { Test-PlacementReceipt $file $approval }
+                        Initialize-LauncherFolderAcl
+                        $singleLink = [UeDtLauncher.WindowsLauncherFolderAcl]::HasSingleFileLink($file.SafeFileHandle)
+                        $matchesApproval = if (!$singleLink) { $false }
+                        elseif ($name -ieq $receiptName) { Test-PlacementReceipt $file $approval }
                         else { (Get-FileHash -InputStream $file -Algorithm SHA256).Hash -ieq $expectedHashes[$name] }
                     } catch {
                         throw "남은 파일을 확인할 수 없습니다 · $name · 파일 사용을 마친 뒤 재시도하거나 새 빈 폴더를 지정하세요."
                     }
+                    if (!$singleLink) { throw "남은 파일에 하드 링크가 있습니다 · $name · 새 빈 폴더를 지정하세요." }
                     if (!$matchesApproval) {
                         throw "남은 파일이 승인 자료와 다릅니다 · $name · 승인 자료와 경로를 확인하거나 새 빈 폴더를 지정하세요."
                     }
@@ -215,13 +230,7 @@ $success = & {
             throw 'Use -LauncherFolder and -RunAsAccount.'
         }
         $sid = ([Security.Principal.NTAccount]::new($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
-$code = @'
-__UE_DT_ACL_SOURCE__
-'@
-        if ($code.Trim() -eq ('__UE_DT_ACL' + '_SOURCE__')) {
-            $code = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'WindowsLauncherFolderAcl.cs') -Raw -Encoding UTF8
-        }
-        if (-not ('UeDtLauncher.WindowsLauncherFolderAcl' -as [type])) { Add-Type -TypeDefinition $code }
+        Initialize-LauncherFolderAcl
         [UeDtLauncher.WindowsLauncherFolderAcl]::Apply($Folder, $sid, $expiry)
         Write-Host ("{0} 업데이트 폴더 권한 확인 완료 · {1}" -f [char]0x2705, $Folder)
         return $true

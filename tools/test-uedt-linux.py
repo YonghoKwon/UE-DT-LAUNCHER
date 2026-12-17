@@ -102,7 +102,7 @@ def test_update_selects_from_saved_registrations():
         "credential_preflight": lambda config: events.append(str(config)),
         "resolve_active_launcher": lambda launcher, *_args, **_kwargs: (launcher, False),
         "read_build_info": lambda _launcher: {"version": "1.3.0+fixture"},
-        "supports_subcommand": lambda *_args: False,
+        "supports_subcommand": lambda *_args: True,
         "repair_legacy_update_directories": lambda launcher, config: events.append((launcher, config)),
     }), patch("os.path.lexists", return_value=True), patch("os.umask"), \
             patch("builtins.input", return_value="2") as choose, \
@@ -117,6 +117,9 @@ def test_update_selects_from_saved_registrations():
     choose.assert_called_once()
     selected = saved["installations"][1]
     assert events == [selected["config"], (selected["launcher"], selected["config"])]
+    assert "업데이트한 런처 · /south/UeDtLauncher" in output.getvalue()
+    assert "기본 런처 · /north/UeDtLauncher" in output.getvalue()
+    assert output.getvalue().splitlines()[-1] == "OK active=1.3.0 doctor=ok"
     assert [call.args[0] for call in invoked.call_args_list] == [
         [selected["launcher"], "run", "--no-launch", "--config", selected["config"]],
         [selected["launcher"], "run", "--no-launch", "--config", selected["config"]],

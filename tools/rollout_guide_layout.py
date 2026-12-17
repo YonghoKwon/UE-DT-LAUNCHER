@@ -42,7 +42,8 @@ POWERSHELL_TOKEN = re.compile(
     + POWERSHELL_VARIABLE + r"|(?P<end>[;\n{}])"
 )
 WINDOWS_DEVICE_PATH = re.compile(
-    r"\b[A-Za-z]:[\\/]|(?<!\\)\\\\[^\\\s]+\\|\.[\\/](?:[^\s'\"]*[\\/])?(?:demo|sample|example)[ ._\\/-]",
+    r"\b[A-Za-z]:[\\/]|(?<!\\)\\\\[^\\\s]+\\|\.[\\/](?:[^\s'\"]*[\\/])?(?:demo|sample|example)[ ._\\/-]"
+    r"|['\"](?:demo|sample|example)(?:[ ._-][^'\n\"\\/]+)?\.(?:zip|exe|json|ps1)['\"]",
     re.I,
 )
 
@@ -82,7 +83,15 @@ def copy_instructions(source, language):
         edit_indexes = {index for index, _ in edits}
         if any(WINDOWS_DEVICE_PATH.search(line) for index, line in enumerate(lines) if index not in edit_indexes):
             raise ValueError("PowerShell의 장비별 절대 경로를 블록 맨 위 수정 줄에 넣으세요.")
+        if re.search(r"\bGet-FileHash\s+-LiteralPath\b", source, re.I) and not re.search(
+                r"\bGet-FileHash\s+-LiteralPath\s+\.\\launcher-win-x64\.zip(?=\s)", source, re.I):
+            raise ValueError("승인 ZIP 확인 대상은 launcher-win-x64.zip이어야 합니다.")
+        if re.search(r"\[IO\.File\]::ReadAllBytes\(", source, re.I) and not re.search(
+                r"\[IO\.File\]::ReadAllBytes\(\(Join-Path \$PWD 'prepare-launcher-folder\.ps1'\)\)", source, re.I):
+            raise ValueError("승인 준비 스크립트 확인 대상은 prepare-launcher-folder.ps1이어야 합니다.")
     if not edits and EDIT_END not in lines:
+        if powershell and "Get-Variable -Name uedtPrep" in source:
+            return COPY_LABEL + " · 앞 단계와 같은 창에서 실행"
         return COPY_LABEL
     count = len(edits)
     if (not count or [index for index, _ in edits] != list(range(count)) or

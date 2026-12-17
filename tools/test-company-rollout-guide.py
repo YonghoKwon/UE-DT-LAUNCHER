@@ -2187,6 +2187,7 @@ def guide_125_device_tests(base, version="1.2.5"):
         assert 'rollout-linux-install.py --new "$u")' in install
         assert "demo-fresh" not in document and "/dt/demo-new" not in document
         assert document.count("✏️ 이 장비에 맞게 바꿀 값") == 5
+        assert document.count("**그대로 실행** · 앞 단계와 같은 창에서 실행") == 2
         assert records["launcher-linux-x64.zip"][1] in install
         assert len(install.splitlines()) <= 8 and max(map(len, install.splitlines())) <= 100
         for broken in (
@@ -2209,8 +2210,13 @@ def guide_125_device_tests(base, version="1.2.5"):
         missing_config = re.sub(r"(?m)^\$config = .+\n", "", document, count=1)
         sample_in_command = document.replace("pack $package", r"pack 'D:\Builds\Demo Windows.zip'", 1)
         relative_sample = document.replace("pack $package", r"pack '.\Demo Windows.zip'", 1)
+        sample_zip = document.replace(r"-LiteralPath .\launcher-win-x64.zip", "-LiteralPath 'Demo Windows.zip'", 1)
+        wrong_zip = document.replace(r"-LiteralPath .\launcher-win-x64.zip", r"-LiteralPath .\other.zip", 1)
+        wrong_script = document.replace("Join-Path $PWD 'prepare-launcher-folder.ps1'",
+                                        "Join-Path $PWD 'different.ps1'", 1)
         for broken, diagnostic in ((missing_config, "$config"), (sample_in_command, "절대 경로"),
-                                   (relative_sample, "절대 경로")):
+                                   (relative_sample, "절대 경로"), (sample_zip, "절대 경로"),
+                                   (wrong_zip, "launcher-win-x64.zip"), (wrong_script, "prepare-launcher-folder.ps1")):
             assert broken != document
             try:
                 guide.check_guide(broken, records, details, local=is_local)
@@ -2386,6 +2392,25 @@ def check_windows_placement_resume(base, prepare=None):
         assert result.returncode == 1 and name.encode() in result.stderr, result
         operator_error(result.stderr, "windows-setup", 1)
         assert snapshot(folder) == before
+    origin = work / "hard-link-source"
+    target = work / "hard-link-target"
+    origin.mkdir()
+    target.mkdir()
+    expected = approved(target)
+    for name, data in expected.items():
+        original = origin / name
+        original.write_bytes(data)
+        linked = target / name
+        os.link(original, linked)
+        before = snapshot(target)
+        result = setup(target)
+        assert result.returncode == 1 and name.encode() in result.stderr, result
+        operator_error(result.stderr, "windows-setup", 1)
+        assert "하드 링크".encode() in result.stderr, result
+        assert snapshot(target) == before and os.path.samefile(original, linked)
+        linked.unlink()
+    assert {path.name: path.read_bytes() for path in origin.iterdir()} == expected
+    assert not tuple(target.iterdir())
     print("PASS: Windows placement replay after each file, with changed and unknown files preserved")
 
 
