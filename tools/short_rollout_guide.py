@@ -37,7 +37,7 @@ LEGACY_NEW_LINUX_VALUES = {
     "Linux 새 PC 계정": ("신규 설치에 쓸 Linux 계정 (비우면 Linux 계정)", "demo-new-linux-user", "account"),
     "Linux 새 설치 상위 폴더": ("새 PC 이름 폴더를 만들 절대 경로 (비우면 기존 런처의 상위)", "/home/demo-new-linux-user/uedt-launchers", "linuxPath"),
 }
-VALUES = {name: LEGACY_VALUES[name] for name in ("?? ??", "?? ??", "?? ??", "?? ? ??")}
+VALUES = {name: LEGACY_VALUES[name] for name in ("서버 계정", "서버 주소", "서버 포트", "서명 키 이름")}
 NEW_LINUX_VALUES = {}
 ALL_VALUES = {**LEGACY_VALUES, **LEGACY_NEW_LINUX_VALUES}
 # Use the same character classes in Windows PowerShell and Python. Quotes, escapes,
@@ -130,6 +130,7 @@ def value_table(values=None, *, fields=VALUES):
 
 def validate_values(values, *, fields=VALUES):
     require(isinstance(values, dict) and values.keys() <= ALL_VALUES.keys(), "회사 값 · 알 수 없는 칸")
+    values = {name: values[name] for name in fields if name in values}
     for name, (_, _, rule) in fields.items():
         value = values.get(name)
         if name in LEGACY_NEW_LINUX_VALUES and value in (None, ""):
