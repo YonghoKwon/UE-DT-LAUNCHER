@@ -19,6 +19,7 @@ internal sealed record UninstallSummary(
     IReadOnlyList<UninstallCategorySummary> RemoveCategories,
     IReadOnlyList<UninstallCategorySummary> KeepCategories,
     int RemoveFileCount,
+    int RemoveLockCount,
     int RemoveEmptyDirCount,
     long RemoveKnownBytes,
     bool RemoveHasUnknownSize,
@@ -232,7 +233,6 @@ internal sealed class PortableUninstallSession(
 
     internal static string BuildFinalConfirmationMessage(UninstallPlan plan, UninstallSummary summary)
     {
-        var actualFileCount = plan.Entries.Count(entry => entry.Remove && entry.Kind == "file");
         var removingApps = summary.Apps.Where(app => app.WillRemove).ToArray();
         var keptSelectedApps = summary.Apps.Where(app => app.KeptEvenWhenSelected).ToArray();
         var removingSupportLogs = plan.Options.RemoveSupportLogs && plan.Entries.Any(entry =>
@@ -240,7 +240,9 @@ internal sealed class PortableUninstallSession(
             (entry.Reason.Contains("확인·지원 로그", StringComparison.Ordinal) ||
              entry.Reason.Contains("진단", StringComparison.Ordinal)));
 
-        var parts = new List<string> { $"승인된 파일 {actualFileCount}개를 삭제합니다." };
+        var parts = new List<string> { $"승인된 파일 {summary.RemoveFileCount}개를 삭제합니다." };
+        if (summary.RemoveLockCount > 0)
+            parts.Add($"전용 잠금 {summary.RemoveLockCount}개는 해제 뒤 정리합니다.");
         if (removingApps.Length > 0)
             parts.Add($"선택한 3D 앱 {removingApps.Length}개의 관리 파일이 함께 삭제됩니다.");
         if (keptSelectedApps.Length > 0)
@@ -327,7 +329,8 @@ internal sealed class PortableUninstallSession(
         return new(
             removeCategories,
             keepCategories,
-            removeFiles.Length,
+            removeFiles.Count(entry => entry.Kind == "file"),
+            removeFiles.Count(entry => entry.Kind == "lock"),
             removeDirs.Length,
             removeFiles.Sum(entry => entry.Bytes ?? 0),
             removeFiles.Any(entry => !entry.Bytes.HasValue),

@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -131,7 +132,23 @@ internal static class PortableUninstallUi
             LauncherVisualTokens.Brush(LauncherVisualTokens.Warning));
         noticeCard.IsVisible = false;
 
-        var dynamicContent = new StackPanel { Spacing = LauncherVisualTokens.SpaceMd };
+        var summaryContent = new StackPanel { Spacing = 4 };
+        var dynamicContent = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
+        var detailsExpander = Identify(new Expander
+        {
+            Header = "자세히",
+            FontSize = LauncherVisualTokens.FontBody * scale,
+            ContentTransition = null,
+            Padding = new Thickness(0),
+            IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = dynamicContent
+            }
+        }, "uninstall-details-expander", "자세히");
 
         var removeApps = Identify(new CheckBox
         {
@@ -156,20 +173,21 @@ internal static class PortableUninstallUi
             FontSize = LauncherVisualTokens.FontBody * scale
         }, "uninstall-remove-support-logs", "확인·지원 로그도 삭제");
 
-        var optionsCard = Card(new StackPanel
+        var optionsCard = new StackPanel
         {
-            Spacing = LauncherVisualTokens.SpaceSm,
+            Spacing = 2,
             Children =
             {
                 Text("추가 삭제 선택 (기본으로 남깁니다)", LauncherVisualTokens.FontBody, true),
-                removeApps,
-                appNoticeCard,
-                removeSupportLogs
+                new WrapPanel { Children = { removeApps, removeSupportLogs } },
+                appNoticeCard
             }
-        });
+        };
+        removeApps.Margin = new Thickness(0, 0, 16, 0);
 
         var feedback = Identify(Text("", LauncherVisualTokens.FontCaption, false, mutedFg),
             "uninstall-feedback", "작업 안내");
+        MainWindow.ShowFeedbackWhenPopulated(feedback);
 
         var closeButton = Identify(ActionButton("닫기", scale, fg, surface, border, (_, _) => window.Close(), isCancel: true),
             "uninstall-cancel", "닫기");
@@ -242,6 +260,9 @@ internal static class PortableUninstallUi
             else noticeCard.IsVisible = false;
 
             dynamicContent.Children.Clear();
+            summaryContent.Children.Clear();
+            detailsExpander.IsVisible = false;
+            optionsCard.IsVisible = false;
 
             if (session.IsExecuting)
             {
@@ -259,15 +280,15 @@ internal static class PortableUninstallUi
                 statusText.Text = issue.Title;
                 optionsCard.IsVisible = false;
                 var panel = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
-                panel.Children.Add(Text(issue.Reason, LauncherVisualTokens.FontBody, true));
-                panel.Children.Add(Text(issue.NextSteps, LauncherVisualTokens.FontBody));
+                summaryContent.Children.Add(Text(issue.Reason, LauncherVisualTokens.FontBody, true));
+                summaryContent.Children.Add(Text(issue.NextSteps, LauncherVisualTokens.FontBody));
                 if (!string.IsNullOrWhiteSpace(issue.Path))
                 {
                     panel.Children.Add(ReadOnlyPathBox(issue.Path, scale, "uninstall-issue-path", "확인 경로"));
+                    detailsExpander.Header = "자세히 · 확인 경로";
+                    detailsExpander.IsVisible = true;
+                    dynamicContent.Children.Add(panel);
                 }
-                dynamicContent.Children.Add(Card(panel,
-                    dark ? surface : LauncherVisualTokens.Brush(LauncherVisualTokens.WarningSoft),
-                    LauncherVisualTokens.Brush(LauncherVisualTokens.Warning)));
                 return;
             }
             if (session.CurrentPlan is not { } plan)
@@ -288,19 +309,22 @@ internal static class PortableUninstallUi
 
             if (plan.Blocks.Length > 0)
             {
-                statusText.Text = "지금은 제거를 시작할 수 없습니다. 아래 항목을 먼저 해결한 뒤 '다시 확인'을 누르세요.";
+                statusText.Text = "제거 차단 · 해결 후 다시 확인";
+                var reasons = plan.Blocks.Select(RemovalDialogText.BlockReason).Distinct();
+                summaryContent.Children.Add(ReadOnlyPathBox(string.Join("\n", reasons), scale,
+                    "uninstall-blocks", "제거 차단 사유"));
                 var blockPanel = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
                 blockPanel.Children.Add(Text("시작할 수 없는 이유", LauncherVisualTokens.FontBody, true,
                     LauncherVisualTokens.Brush(LauncherVisualTokens.Danger)));
                 blockPanel.Children.Add(ReadOnlyPathBox(string.Join(Environment.NewLine, plan.Blocks), scale,
-                    "uninstall-blocks", "제거 차단 사유"));
+                    "uninstall-block-paths", "제거 차단 사유와 경로"));
                 dynamicContent.Children.Add(Card(blockPanel,
                     dark ? surface : LauncherVisualTokens.Brush(LauncherVisualTokens.DangerSoft),
                     LauncherVisualTokens.Brush(LauncherVisualTokens.Danger)));
             }
             else
             {
-                statusText.Text = "아래 내용을 확인한 뒤 '런처 제거'를 누르세요.";
+                statusText.Text = "제거할 항목을 확인해 주세요.";
             }
 
             // Summary: Remove
@@ -308,9 +332,9 @@ internal static class PortableUninstallUi
             var removeSizeText = PortableUninstallSession.FormatBytes(summary.RemoveKnownBytes) +
                 (summary.RemoveHasUnknownSize ? " 이상" : "");
             var removeHeader = $"지울 항목 · 파일 {summary.RemoveFileCount}개 ({removeSizeText})" +
+                (summary.RemoveLockCount > 0 ? $" · 해제 뒤 정리할 잠금 {summary.RemoveLockCount}개" : "") +
                 (summary.RemoveEmptyDirCount > 0 ? $" · 비어 있으면 지울 폴더 {summary.RemoveEmptyDirCount}개" : "");
-            removePanel.Children.Add(Identify(Text(removeHeader, LauncherVisualTokens.FontBody, true),
-                "uninstall-remove-summary", "지울 항목 요약"));
+            removePanel.Children.Add(Text("지울 항목 상세", LauncherVisualTokens.FontBody, true));
             foreach (var category in summary.RemoveCategories)
             {
                 var sizePart = category.Bytes is { } b
@@ -318,14 +342,37 @@ internal static class PortableUninstallUi
                     : "";
                 removePanel.Children.Add(Text($"• {category.Label}: {category.Count}개{sizePart}", LauncherVisualTokens.FontSecondary));
             }
-            dynamicContent.Children.Add(Card(removePanel));
 
             // Summary: Keep
             var keepPanel = new StackPanel { Spacing = LauncherVisualTokens.SpaceXs };
             var keepSizeText = PortableUninstallSession.FormatBytes(summary.KeepKnownBytes) +
                 (summary.KeepHasUnknownSize ? " 이상" : "");
-            keepPanel.Children.Add(Identify(Text($"남길 항목 · {summary.KeepCount}개 ({keepSizeText})", LauncherVisualTokens.FontBody, true),
-                "uninstall-keep-summary", "남길 항목 요약"));
+            keepPanel.Children.Add(Text("남길 항목 상세", LauncherVisualTokens.FontBody, true));
+            var overview = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 12 };
+            overview.Children.Add(new StackPanel
+            {
+                Spacing = 2,
+                Children =
+                {
+                    Identify(Text(removeHeader, LauncherVisualTokens.FontBody, true), "uninstall-remove-summary", "지울 항목 요약"),
+                    Text(string.Join(" · ", summary.RemoveCategories.Select(category => category.Label)), LauncherVisualTokens.FontCaption)
+                }
+            });
+            var keepOverview = new StackPanel
+            {
+                Spacing = 2,
+                Children =
+                {
+                    Identify(Text($"남길 항목 · {summary.KeepCount}개 ({keepSizeText})", LauncherVisualTokens.FontBody, true),
+                        "uninstall-keep-summary", "남길 항목 요약"),
+                    Text(string.Join(" · ", summary.KeepCategories.Select(category => category.Label).Append("서버 등록")),
+                        LauncherVisualTokens.FontCaption)
+                }
+            };
+            Grid.SetColumn(keepOverview, 1);
+            overview.Children.Add(keepOverview);
+            summaryContent.Children.Add(overview);
+            dynamicContent.Children.Add(Card(removePanel));
             if (summary.KeepCategories.Count == 0)
             {
                 keepPanel.Children.Add(Text("• 남는 항목이 없습니다.", LauncherVisualTokens.FontSecondary, false, mutedFg));
@@ -376,7 +423,7 @@ internal static class PortableUninstallUi
 
             // Server registration notice + PC Name copy
             var serverPanel = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
-            serverPanel.Children.Add(Text("서버 등록 안내", LauncherVisualTokens.FontBody, true));
+            serverPanel.Children.Add(Text($"{LauncherDeviceNames.DistributionServer} 등록 안내", LauncherVisualTokens.FontBody, true));
             serverPanel.Children.Add(Text(plan.ServerRegistration, LauncherVisualTokens.FontSecondary));
             var pcRow = new WrapPanel { Orientation = Orientation.Horizontal };
             var pcLabel = Identify(Text($"등록 PC 이름: {plan.PcName}", LauncherVisualTokens.FontBody, true),
@@ -394,7 +441,6 @@ internal static class PortableUninstallUi
 
             // Details expander (all absolute paths & reasons)
             var detailsBox = ReadOnlyPathBox(summary.DetailsText, scale, "uninstall-details-text", "제거 계획 전체 경로");
-            detailsBox.MaxHeight = 260;
             var copyDetails = Identify(ActionButton("전체 경로 복사", scale, fg, surface, border, async (_, _) =>
             {
                 await CopyTextAsync(window.Clipboard, feedback, summary.DetailsText, "전체 경로 목록을");
@@ -404,39 +450,23 @@ internal static class PortableUninstallUi
                 Spacing = LauncherVisualTokens.SpaceSm,
                 Children = { detailsBox, copyDetails }
             };
-            var expander = Identify(new Expander
-            {
-                Header = $"자세히 ({plan.Entries.Length}개 경로 모두 보기)",
-                FontSize = LauncherVisualTokens.FontBody * scale,
-                IsExpanded = false,
-                Content = detailsContent
-            }, "uninstall-details-expander", "자세히");
-            dynamicContent.Children.Add(expander);
+            dynamicContent.Children.Add(detailsContent);
+            detailsExpander.Header = $"자세히 · 버전과 경로 {plan.Entries.Length}개";
+            detailsExpander.IsVisible = true;
         }
 
         session.Changed += () => Dispatcher.UIThread.Post(RefreshUi);
 
-        var scrollBody = new StackPanel
+        var essentials = new StackPanel
         {
-            Spacing = LauncherVisualTokens.SpaceMd,
-            Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceMd, 0),
+            Spacing = 5,
             Children =
             {
-                Text("런처 제거", LauncherVisualTokens.FontSection, true),
-                Text("선택한 등록의 런처와 관련 파일을 한 번에 제거합니다. 확인하기 전까지는 아무것도 지우지 않습니다.",
-                    LauncherVisualTokens.FontSecondary, false, mutedFg),
                 statusBanner,
                 noticeCard,
-                dynamicContent,
+                summaryContent,
                 optionsCard
             }
-        };
-
-        var scroller = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-            Content = scrollBody
         };
 
         var buttons = new WrapPanel
@@ -453,17 +483,20 @@ internal static class PortableUninstallUi
         var footer = new StackPanel
         {
             Spacing = LauncherVisualTokens.SpaceXs,
-            Margin = new Thickness(0, LauncherVisualTokens.SpaceMd, 0, 0),
             Children = { feedback, buttons }
         };
 
         var root = new Grid
         {
-            RowDefinitions = new("*,Auto"),
-            Margin = new Thickness(LauncherVisualTokens.SpaceLg)
+            RowDefinitions = new("Auto,*,Auto"),
+            RowSpacing = 6,
+            Margin = new Thickness(12)
         };
-        root.Children.Add(scroller);
-        Grid.SetRow(footer, 1);
+        KeyboardNavigation.SetTabNavigation(root, KeyboardNavigationMode.Cycle);
+        root.Children.Add(RemovalDialogLayout.ScrollSummary(root, essentials, detailsExpander, footer));
+        Grid.SetRow(detailsExpander, 1);
+        root.Children.Add(detailsExpander);
+        Grid.SetRow(footer, 2);
         root.Children.Add(footer);
         window.Content = root;
 

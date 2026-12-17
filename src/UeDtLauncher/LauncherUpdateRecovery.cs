@@ -15,7 +15,8 @@ internal static partial class LauncherUpdateStartup
     private static readonly Version RecoveryControllerMinimum = new(1, 2, 4);
     internal enum RecoveryAction { Inspect, RollBack, Apply }
     internal sealed record RecoveryStatus(string Message, LauncherUpdateFailure? Failure = null,
-        LauncherUpdateRecovery? Receipt = null, bool Restart = false, string? SupportId = null, bool Recheck = false);
+        LauncherUpdateRecovery? Receipt = null, bool Restart = false, string? SupportId = null, bool Recheck = false,
+        bool Unavailable = false);
 
     [SupportedOSPlatform("windows")]
     internal static async Task<(int Exit, string Message)> RunLegacyRecoveryAsync(string[] args)
@@ -161,7 +162,7 @@ internal static partial class LauncherUpdateStartup
         }
         catch (Exception error) when (Expected(error))
         {
-            return new(RecoveryAdministrator, SupportId: supportId);
+            return new(RecoveryAdministrator, SupportId: supportId, Unavailable: true);
         }
     }
 
@@ -183,7 +184,7 @@ internal static partial class LauncherUpdateStartup
     private static string ReapplyFailureMessage(LauncherReapplyFailure? failure) => failure switch
     {
         LauncherReapplyFailure.SlotVerification => "시작 전 파일이나 접근 권한을 확인하지 못했습니다.",
-        LauncherReapplyFailure.RecommendationUnavailable => "배포 서버에서 권장 버전을 확인하지 못했습니다.",
+        LauncherReapplyFailure.RecommendationUnavailable => "Linux 패키징 배포 서버에서 권장 버전을 확인하지 못했습니다.",
         LauncherReapplyFailure.RecommendationChanged => "현재 권장 버전과 다릅니다.",
         _ => "시작 전 검증을 마치지 못했습니다."
     };

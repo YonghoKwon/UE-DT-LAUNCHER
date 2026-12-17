@@ -95,7 +95,7 @@ public sealed class LauncherTrayTests
             (LauncherUpdateStartup.DownloadNotice(37), "받는 중 · 37%"),
             (LauncherUpdateStartup.CheckNotice(LauncherUpdateDiagnostics.Result(LauncherUpdateReason.Ready)), "준비됨 — 완전 종료"),
             (LauncherUpdateStartup.CheckNotice(LauncherUpdateDiagnostics.Result(LauncherUpdateReason.UpToDate)), "최신 버전 사용 중"),
-            (LauncherUpdateStartup.CheckNotice(LauncherUpdateDiagnostics.Result(LauncherUpdateReason.CatalogAuthentication)), "실패 · 배포 서버 인증")
+            (LauncherUpdateStartup.CheckNotice(LauncherUpdateDiagnostics.Result(LauncherUpdateReason.CatalogAuthentication)), "실패 · Linux 패키징 배포 서버 인증")
         };
         foreach (var (notice, expected) in stages)
         {
@@ -104,6 +104,20 @@ public sealed class LauncherTrayTests
             Assert.True(status.IsVisible);
             Assert.Contains(expected, status.Header);
         }
+        var presenter = new MenuFlyoutPresenter();
+        var updateRow = new MenuItem { Header = status.Header, IsEnabled = false };
+        presenter.Items.Add(updateRow);
+        var host = new Window { Content = presenter, SizeToContent = SizeToContent.WidthAndHeight };
+        try
+        {
+            host.Show();
+            host.UpdateLayout();
+            var text = Assert.Single(updateRow.GetVisualDescendants().OfType<TextBlock>(),
+                block => block.Text == "런처 업데이트 확인 실패 · Linux 패키징 배포 서버 인증 실패");
+            Assert.InRange(text.TextLayout.Width, 1, text.Bounds.Width + 1);
+            Assert.InRange(text.TextLayout.Height, 1, text.Bounds.Height + 1);
+        }
+        finally { host.Close(); }
         LauncherTray.RenderLauncherUpdateRows(version, status, null, applied: true);
         Assert.Equal($"런처 {MainWindow.LauncherDisplayVersion} · 업데이트 적용됨", version.Header);
         Assert.False(status.IsVisible);

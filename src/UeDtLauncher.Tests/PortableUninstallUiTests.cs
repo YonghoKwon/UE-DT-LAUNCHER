@@ -356,6 +356,8 @@ public sealed class PortableUninstallUiTests
         var message = PortableUninstallSession.BuildFinalConfirmationMessage(plan, summary);
 
         Assert.Contains("승인된 파일 2개", message);
+        Assert.Equal(2, summary.RemoveFileCount);
+        Assert.Contains("전용 잠금 1개", message);
         Assert.Contains("공유 등 사유로 남는 3D 앱 1개는 유지합니다", message);
         Assert.DoesNotContain("함께 삭제됩니다", message);
     }

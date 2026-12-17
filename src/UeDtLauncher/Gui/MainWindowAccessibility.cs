@@ -57,14 +57,18 @@ public sealed partial class MainWindow
     private Window AccessibleDialog(Window? owner,string title,Control body,Button cancel,params Button[] actions) =>
         AccessibleDialog(owner, title, body, null, cancel, actions);
 
-    private Window AccessibleDialog(Window? owner,string title,Control body,TextBlock? feedback,Button cancel,params Button[] actions)
+    private Window AccessibleDialog(Window? owner,string title,Control body,TextBlock? feedback,Button cancel,params Button[] actions) =>
+        CreateAccessibleDialog(owner, title, body, feedback, cancel, scrollBody: true, actions);
+
+    private Window CreateAccessibleDialog(Window? owner, string title, Control body, TextBlock? feedback,
+        Button cancel, bool scrollBody, params Button[] actions)
     {
         var origin=owner?.FocusManager?.GetFocusedElement() as Control;
         var originId=origin is null?null:AutomationProperties.GetAutomationId(origin);
         var dialog=new Window();
         var screen=(owner is null ? null : owner.Screens.ScreenFromWindow(owner))??dialog.Screens.Primary;
         var maxWidth=(screen?.WorkingArea.Width??1200)/(screen?.Scaling??1)-32;
-        var maxHeight=(screen?.WorkingArea.Height??800)/(screen?.Scaling??1)-80;
+        var maxHeight=(screen?.WorkingArea.Height??800)/(screen?.Scaling??1)-(scrollBody ? 80 : 48);
         dialog.Title=title;
         dialog.Width=Math.Min(640,maxWidth);
         dialog.Height=Math.Min(540,maxHeight);
@@ -76,14 +80,21 @@ public sealed partial class MainWindow
         if(HighContrast)dialog.Classes.Add("high-contrast");
         _openDialogs.Add(dialog);
         cancel.IsCancel=true; cancel.IsDefault=false; foreach(var button in actions)button.IsDefault=false;
-        var root=new Grid {RowDefinitions=new(feedback is null ? "Auto,*,Auto" : "Auto,*,Auto,Auto"),RowSpacing=16,Margin=new Thickness(20)};
+        var root=new Grid {RowDefinitions=new(feedback is null ? "Auto,*,Auto" : "Auto,*,Auto,Auto"),
+            RowSpacing=scrollBody ? 16 : 6, Margin=new Thickness(scrollBody ? 20 : 12)};
         KeyboardNavigation.SetTabNavigation(root,KeyboardNavigationMode.Cycle);
         root.Children.Add(Txt(title,20,true));
-        var scroll=Identify(new ScrollViewer {Content=body,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},"dialog-body","대화상자 내용");
-        root.Children.Add(AtRow(scroll,1));
+        var content = scrollBody
+            ? new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }
+            : body;
+        root.Children.Add(AtRow(Identify(content, "dialog-body", "대화상자 내용"), 1));
         var footer=new WrapPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         foreach(var button in new[]{cancel}.Concat(actions)){button.Margin=new Thickness(8,4,0,0);footer.Children.Add(button);}
-        if (feedback is not null) root.Children.Add(AtRow(feedback, 2));
+        if (feedback is not null)
+        {
+            if (!scrollBody) ShowFeedbackWhenPopulated(feedback);
+            root.Children.Add(AtRow(feedback, 2));
+        }
         root.Children.Add(AtRow(footer, feedback is null ? 2 : 3));dialog.Content=root;
         dialog.Opened+=(_,_)=>Dispatcher.UIThread.Post(()=>cancel.Focus(NavigationMethod.Tab));
         dialog.Closed+=(_,_)=>
@@ -96,6 +107,15 @@ public sealed partial class MainWindow
             });
         };
         return dialog;
+    }
+
+    internal static void ShowFeedbackWhenPopulated(TextBlock feedback)
+    {
+        feedback.IsVisible = !string.IsNullOrEmpty(feedback.Text);
+        feedback.PropertyChanged += (_, args) =>
+        {
+            if (args.Property == TextBlock.TextProperty) feedback.IsVisible = !string.IsNullOrEmpty(feedback.Text);
+        };
     }
     private async Task<bool> ShowConfirmationAsync(string title, Control body, string actionLabel,
         string cancelLabel = "취소", bool allowHidden = false, Window? ownerOverride = null)

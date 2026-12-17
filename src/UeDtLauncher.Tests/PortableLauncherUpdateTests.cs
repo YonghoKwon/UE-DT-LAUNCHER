@@ -627,7 +627,7 @@ public sealed class PortableLauncherUpdateTests
         var status = LauncherUpdateStartup.CheckedRecoveryStatus(reopened.Active!.Version, reopened.Recovery!);
 
         Assert.Contains("다시 적용하지 못해 이전 버전(1.2.4)을 계속 사용합니다", status.Message);
-        Assert.Contains("배포 서버에서 권장 버전을 확인하지 못했습니다", status.Message);
+        Assert.Contains("Linux 패키징 배포 서버에서 권장 버전을 확인하지 못했습니다", status.Message);
         Assert.Contains("1.2.5를 다시 적용", status.Message);
         Assert.Equal(attempt, status.SupportId);
         Assert.Equal(reopened.Recovery, status.Receipt);

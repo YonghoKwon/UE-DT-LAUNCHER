@@ -49,8 +49,26 @@ public sealed partial class MainWindow
         var action = Txt("", 14, false);
         var support = Identify(new TextBox { IsReadOnly = true },
             "launcher-update-check-support", "업데이트 확인 지원 ID");
+        Window? dialog = null;
+        var feedback = Txt("", 13, false);
+        var copy = Identify(SecondaryButton("지원 ID 복사", async (_, _) =>
+        {
+            if (support.IsEffectivelyVisible && support.Text is { } id)
+                await CopySupportTextAsync(dialog!.Clipboard, feedback, id, "지원 ID를");
+        }, 40), "launcher-update-check-copy-support", "지원 ID 복사");
         var supportArea = new StackPanel { Spacing = 4, IsVisible = false,
-            Children = { Txt("지원 ID", 13, true), support } };
+            Children = { Txt("지원 ID", 13, true), support, copy, feedback } };
+        var checkDetails = Identify(new TextBox { IsReadOnly = true },
+            "launcher-update-check-detail-id", "업데이트 확인 지원 ID");
+        var details = Identify(new Expander { Header = "자세히 · 업데이트 확인 지원 ID", Content = checkDetails,
+            IsVisible = false }, "launcher-update-check-details", "업데이트 확인 자세히");
+        void ShowCheckSupport(LauncherUpdateStartup.RecoveryStatus? recovery)
+        {
+            supportArea.IsVisible = support.Text is not null && recovery is { SupportId: null, Recheck: false, Unavailable: false };
+            details.IsVisible = support.Text is not null && !supportArea.IsVisible && support.Text != recovery?.SupportId;
+            if (!supportArea.IsVisible) feedback.Text = "";
+            checkDetails.Text = support.Text;
+        }
         var body = new StackPanel { Spacing = 12, Children =
         {
             summary, DeveloperKeyValue("런처 버전", build[0]), DeveloperKeyValue("커밋", commit.Length == 0 ? "확인할 수 없음" : commit),
@@ -59,7 +77,6 @@ public sealed partial class MainWindow
         var cancellation = new CancellationTokenSource();
         var finished = false;
         var showFirstRunGuideAfterClose = false;
-        Window? dialog = null;
         var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
         dialog = AccessibleDialog(UpdateCheckLabel, body, close);
         _launcherUpdateCheck = dialog;
@@ -79,6 +96,8 @@ public sealed partial class MainWindow
                     Program.VerifyCurrentUpdateAsync(target, cancellationToken: token));
                 var result = await Task.Run(() => verify(path, cancellation.Token));
                 if (cancellation.IsCancellationRequested) return;
+                if (result.SupportId is { } checkId)
+                    AppendLog($"[{checkId}] 런처 업데이트 확인 · {result.Stage}");
                 if (!SafePath.FileSystemComparer.Equals(ConfigPath, path))
                 {
                     summary.Text = "등록 설정이 변경됐습니다.";
@@ -102,7 +121,6 @@ public sealed partial class MainWindow
                             online.Text = "온라인 연결 · 확인 필요";
                             action.Text = "관리자에게 슬롯 상태와 지원 ID를 알려 주세요.";
                             support.Text = result.SupportId;
-                            supportArea.IsVisible = result.SupportId is not null;
                             return;
                         }
                     }
@@ -129,7 +147,6 @@ public sealed partial class MainWindow
                             online.Text = "온라인 연결 · 성공";
                             action.Text = "처음 설정을 다시 열고 업데이트 확인을 실행하세요.";
                             support.Text = ReportFirstLaunchFailure("first-launch-completion", error);
-                            supportArea.IsVisible = true;
                             return;
                         }
                     }
@@ -165,7 +182,6 @@ public sealed partial class MainWindow
                         _ => "지원 담당자에게 런처 버전과 지원 ID를 알려 주세요."
                     });
                 support.Text = result.SupportId;
-                supportArea.IsVisible = result.SupportId is not null;
                 if (result.ExitCode == 0 && UpdateCheckReminderVisible)
                 {
                     try
@@ -188,7 +204,12 @@ public sealed partial class MainWindow
             {
                 finished = true;
                 if (cancellation.IsCancellationRequested) cancellation.Dispose();
-                else if (LauncherRecoveryPanel(path) is { } recovery) body.Children.Add(recovery);
+                else
+                {
+                    if (LauncherRecoveryPanel(path, ShowCheckSupport) is { } recovery) body.Children.Add(recovery);
+                    else ShowCheckSupport(new(""));
+                    body.Children.Add(details);
+                }
             }
         };
         dialog.Show(PresentationWindow);

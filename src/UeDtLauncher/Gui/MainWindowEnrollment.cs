@@ -355,7 +355,7 @@ public sealed partial class MainWindow
             ShowStep(3);
             ShowReport(null);
             copyFeedback.Text = "";
-            status.Text = "배포 서버에서 등록과 권한을 확인 중입니다.";
+            status.Text = $"{LauncherDeviceNames.DistributionServer}에서 등록과 권한을 확인 중입니다.";
             try
             {
                 if (firstLaunch && OperatingSystem.IsWindows())

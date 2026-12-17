@@ -569,6 +569,10 @@ internal sealed partial class PortableUninstall
                 }
             }
         }
+        else
+        {
+            remaining.AddRange(currentRecords.Select(item => item with { Reason = "부분 정리로 설치 기록을 남겼습니다." }));
+        }
 
         // Keep the retry record until the final inventory has accounted for files created during removal.
         if (Directory.Exists(app.Path))
