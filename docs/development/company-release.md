@@ -145,7 +145,29 @@ powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GU
 - **정상 결과** — `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout`에 `COMPANY-UPDATE-1.3.0.md`와 다음 판에서 재사용할 `site-values.json`이 생성됩니다. 승인된 사내 위치에 보관합니다.
 - **안 되면** — 파일명과 가이드 제목의 버전, 원본의 마지막 확인 줄과 표 입력을 대조합니다. 회사 값 열 외의 내용이 바뀌었다면 승인된 공개 원본에서 다시 시작합니다.
 
-1.3.0의 `site-values.json`은 평면 JSON이며 공통 회사 값 네 개를 사용합니다. 장비의 로그인 계정, 설치 위치 및 PC 이름은 각 장비에서 설치할 때 확인합니다. 이미 저장된 옛 키는 변환기가 보존합니다. 1.2.4 이하를 변환할 때는 해당 버전의 공개 가이드와 변환 파일을 사용하세요.
+1.3.0의 `site-values.json`은 평면 JSON이며 [공통 회사 값 네 개](#130-회사-값-json)를 사용합니다. 장비의 로그인 계정, 설치 위치 및 PC 이름은 각 장비에서 설치할 때 확인합니다. 이미 저장된 옛 키는 변환기가 보존합니다. 이전 버전을 변환할 때는 해당 버전의 공개 가이드와 변환 파일을 사용하세요.
+
+<details>
+<summary>1.2.3·1.2.4 공개 가이드의 회사 값 예시</summary>
+
+```json
+{
+  "서버 계정": "sample-ops",
+  "Linux 계정": "sample-client",
+  "Linux 런처 폴더": "/home/sample-client/uedt-launcher",
+  "Linux 설정 파일": "/home/sample-client/config/pc.json",
+  "Linux 새 PC 이름": "sample-client-02",
+  "서버 주소": "192.0.2.55",
+  "서버 포트": "80",
+  "서명 키 이름": "sample-release",
+  "공용 PC 계정": "DEMO\\sample-user",
+  "공용 PC 폴더": "D:\\DT Launcher"
+}
+```
+
+</details>
+
+### 1.3.0 회사 값 JSON
 
 ```json
 {
@@ -157,7 +179,7 @@ powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GU
 ```
 
 
-개발 PC에서 공개본과 회사용 문서를 함께 조립할 때는 위 블록의 `$siteValuesPath`에 평면 JSON의 절대 경로만 넣습니다. 블록이 비공개 출력 폴더를 후보 바로 아래 `private`로 고정해 `candidate.json`에 회사 가이드를 함께 기록합니다. `$siteValuesPath`를 비워 두면 `--public-only`로 공개 전용 후보를 기록합니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 레거시 값 형식과 템플릿을 사용합니다.
+개발 PC에서 공개본과 회사용 문서를 함께 조립할 때는 [공개 후보 조립](#windows-개발-pc에서-공개-릴리스-후보-만들기)의 `$siteValuesPath`에 이 형식으로 저장한 JSON의 절대 경로를 넣습니다. 출력 폴더는 후보 바로 아래 `private`이고 `candidate.json`에 회사 가이드의 정보가 기록됩니다. `$siteValuesPath`를 비워 두면 `--public-only`로 공개 전용 후보를 기록합니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 값 형식과 템플릿을 사용합니다.
 
 ### 후보 인수와 GitHub Release 게시
 
