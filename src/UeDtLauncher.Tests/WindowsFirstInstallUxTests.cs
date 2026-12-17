@@ -31,7 +31,7 @@ public sealed class WindowsFirstInstallUxTests
         {
             window.Show();
             var dialogTask = window.OpenEnrollmentAsync(profilePath, firstLaunch: false);
-            var dialog = await WaitForOwnedDialogAsync(window, "Windows 런처 클라이언트 등록");
+            var dialog = await WaitForOwnedDialogAsync(window, "이 PC 등록");
             await WaitUntilAsync(() => FindByName<Button>(dialog, "enrollment-prepare")?.IsEnabled == true);
 
             Assert.Equal("1 / 3 · 요청 만들기", FindByName<TextBlock>(dialog, "enrollment-step")?.Text);
@@ -50,7 +50,7 @@ public sealed class WindowsFirstInstallUxTests
             await dialogTask;
 
             dialogTask = window.OpenEnrollmentAsync(profilePath, firstLaunch: false);
-            dialog = await WaitForOwnedDialogAsync(window, "Windows 런처 클라이언트 등록");
+            dialog = await WaitForOwnedDialogAsync(window, "이 PC 등록");
             await WaitUntilAsync(() => FindByName<Button>(dialog, "enrollment-publish")?.IsVisible == true);
             Assert.Equal("1 / 3 · 요청 만들기", FindByName<TextBlock>(dialog, "enrollment-step")?.Text);
 
@@ -59,7 +59,7 @@ public sealed class WindowsFirstInstallUxTests
             var session = Path.Combine(configPath + ".enrollment", EnrollmentWizard.SessionFileName);
             File.Move(session, session + ".verified-reset");
             dialogTask = window.OpenEnrollmentAsync(profilePath, firstLaunch: false);
-            dialog = await WaitForOwnedDialogAsync(window, "Windows 런처 클라이언트 등록");
+            dialog = await WaitForOwnedDialogAsync(window, "이 PC 등록");
             await WaitUntilAsync(() => FindByName<Button>(dialog, "enrollment-reset")?.IsVisible == true);
             Assert.Equal("1 / 3 · 요청 만들기", FindByName<TextBlock>(dialog, "enrollment-step")?.Text);
             Assert.False(FindByName<Button>(dialog, "enrollment-open-request-folder")?.IsVisible);
@@ -68,7 +68,7 @@ public sealed class WindowsFirstInstallUxTests
             await dialogTask;
             File.Move(session + ".verified-reset", session);
             dialogTask = window.OpenEnrollmentAsync(profilePath, firstLaunch: false);
-            dialog = await WaitForOwnedDialogAsync(window, "Windows 런처 클라이언트 등록");
+            dialog = await WaitForOwnedDialogAsync(window, "이 PC 등록");
             await WaitUntilAsync(() => FindByName<Button>(dialog, "enrollment-publish")?.IsVisible == true);
 
             // Publish request -> now transitions to 2 / 3 and shows [폴더 열기]
@@ -114,7 +114,7 @@ public sealed class WindowsFirstInstallUxTests
         {
             window.Show();
             var dialogTask = window.OpenEnrollmentAsync(profilePath, firstLaunch: false);
-            var dialog = await WaitForOwnedDialogAsync(window, "Windows 런처 클라이언트 등록");
+            var dialog = await WaitForOwnedDialogAsync(window, "이 PC 등록");
             await WaitUntilAsync(() => FindByName<Button>(dialog, "enrollment-prepare")?.IsEnabled == true);
 
             FindByName<TextBox>(dialog, "enrollment-pc-name")!.Text = "fix160-pc02";
@@ -165,7 +165,7 @@ public sealed class WindowsFirstInstallUxTests
             unregistered.Show();
             Dispatcher.UIThread.RunJobs();
             Assert.NotNull(FindByName<TextBlock>(unregistered, "unregistered-notice"));
-            Assert.Equal("Windows 런처 클라이언트 등록이 아직 끝나지 않았습니다", FindByName<TextBlock>(unregistered, "unregistered-notice")!.Text);
+            Assert.Equal("이 PC 등록이 아직 끝나지 않았습니다", FindByName<TextBlock>(unregistered, "unregistered-notice")!.Text);
             Assert.NotNull(FindByName<Button>(unregistered, "open-enrollment"));
             Assert.Null(FindByName<Control>(unregistered, "deployment-catalog-error"));
             Assert.Null(FindByName<Control>(unregistered, "startup-failure"));

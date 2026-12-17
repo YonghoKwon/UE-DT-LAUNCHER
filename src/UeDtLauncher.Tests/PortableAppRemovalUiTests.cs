@@ -97,12 +97,14 @@ public sealed class PortableAppRemovalUiTests
             { SelectedPath = null, Targets = [target, backup] });
             all.Show(owner);
             Resize(all, dpi, 800 * 96d / dpi, 600 * 96d / dpi);
+            var approveAll = Find<Button>(all, "app-removal-confirm");
+            Assert.Equal("모두 삭제", Assert.IsType<TextBlock>(approveAll.Content).Text);
+            Capture(all, "confirm-all", dpi);
             Find<Expander>(all, "app-removal-details").IsExpanded = true;
             all.UpdateLayout();
             Assert.Contains(all.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == backup.App.Path);
             Assert.Contains(all.GetVisualDescendants().OfType<TextBlock>(), text => text.Text?.Contains("바로 되돌릴 수 없습니다") == true);
             AssertTextFits(all);
-            Capture(all, "confirm-all", dpi);
             all.Close();
 
             var retained = target.Items.Single(item => item.Path == changed);
@@ -132,6 +134,11 @@ public sealed class PortableAppRemovalUiTests
         var reader = new PortableUninstall(fixture.Configuration, fixture.Executable, new(true, false), fixture.Account);
         var plan = reader.ReadAppRemoval("fixture", app, default);
         var target = Assert.Single(plan.Targets);
+        target = target with
+        {
+            Items = target.Items.Select(item => item.Selected(false)
+                ? item with { Bytes = item.Path == payload ? 764 : 0 } : item).ToArray()
+        };
         var blockedPath = Path.Combine(app, new string('x', 75), new string('y', 75), new string('z', 45));
         var blocked = target with
         {
@@ -155,8 +162,13 @@ public sealed class PortableAppRemovalUiTests
             {
                 Resize(dialog, dpi, width, height);
                 Assert.False(Find<CheckBox>(dialog, "app-removal-data").IsChecked);
-                Assert.Contains("남김 · 앱이 만들었거나 직접 넣은 파일 1개", Find<TextBlock>(dialog, "app-removal-size").Text);
+                var summary = Find<TextBlock>(dialog, "app-removal-size").Text;
+                Assert.StartsWith("비워질 용량 764 B · ", summary);
+                Assert.Contains("남김 · 앱이 만들었거나 직접 넣은 파일 1개", summary);
                 Assert.DoesNotContain(blockedPath, Find<TextBlock>(dialog, "app-removal-blocks").Text);
+                var approve = Find<Button>(dialog, "app-removal-confirm");
+                Assert.Equal("1개 버전 삭제", Assert.IsType<TextBlock>(approve.Content).Text);
+                Assert.Equal("1개 버전 삭제", AutomationProperties.GetName(approve));
                 AssertKeyNavigation(dialog, "app-removal-cancel", "app-removal-confirm");
                 CheckSummary(dialog, "app-removal-details", "app-removal-size", "app-removal-blocks", "app-removal-data",
                     "app-removal-cancel", "app-removal-confirm");

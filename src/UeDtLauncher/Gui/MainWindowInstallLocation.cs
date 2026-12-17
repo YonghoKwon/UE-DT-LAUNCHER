@@ -23,7 +23,7 @@ public sealed partial class MainWindow
 
     private string? InstallLocationBlockReason()
     {
-        if (_config.IsManagedDeployment) return "설치 위치는 업데이트 서비스에서 관리합니다. 관리자에게 요청해 주세요.";
+        if (_config.IsManagedDeployment) return "설치 위치는 업데이트 서비스에서 관리합니다. PC 관리자에게 요청해 주세요.";
         if (_configurationError is not null || !HasProject) return "런처 설정과 프로젝트를 확인해 주세요.";
         if (_running || _trayExitPending) return "진행 중인 작업을 마친 뒤 다시 선택해 주세요.";
         if (_viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked) return "프로그램을 종료하고 실행 상태를 다시 확인해 주세요.";

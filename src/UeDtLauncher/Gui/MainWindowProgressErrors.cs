@@ -136,8 +136,8 @@ public sealed partial class MainWindow : Window
         _installDetail = IsDeveloper ? FriendlyError(ex) : uiError.Code switch
         {
             "authentication-failed" when DeviceAuthenticationDiagnostics.IdentityFrom(ex) is null =>
-                "이 장비의 인증 정보를 확인해야 합니다. 지원 정보를 복사해 담당자에게 보내 주세요.",
-            "access-denied" => "이 장비는 이 프로그램을 받을 권한이 없습니다. 장비 이름과 IP를 담당자에게 알려 주세요.",
+                "이 PC의 인증 정보를 확인해야 합니다. 지원 정보를 복사해 담당자에게 보내 주세요.",
+            "access-denied" => "이 PC는 이 프로그램을 받을 권한이 없습니다. PC 이름과 IP를 담당자에게 알려 주세요.",
             _ => uiError.Message
         };
         _viewModel.GeneralState = runtimeBlocked is null ? GeneralLauncherState.RecoverableError : GeneralLauncherState.RuntimeBlocked;

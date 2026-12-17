@@ -150,7 +150,9 @@ public sealed partial class MainWindow
             static string Counts(IEnumerable<PortableUninstall.AppRemovalItem> items) =>
                 $"앱이 만들었거나 직접 넣은 파일 {items.Count(item => item.Optional && !item.Changed && item.File is not null)}개 · " +
                 $"내용이 바뀐 설치 파일 {items.Count(item => item.Changed)}개";
-            summary.Text = $"비워질 용량 {InstalledAppText.FormatSize(remove.Sum(item => item.Bytes ?? 0))} · " +
+            var removeBytes = remove.Sum(item => item.Bytes ?? 0);
+            var removeSize = removeBytes < 1024 ? DiskSpace.FormatBytes(removeBytes) : InstalledAppText.FormatSize(removeBytes);
+            summary.Text = $"비워질 용량 {removeSize} · " +
                 $"남는 항목 {kept.Length}개 / {DiskSpace.FormatBytes(kept.Sum(item => item.Bytes ?? 0))}" +
                 (kept.Any(IsUserFile) ? $"\n남김 · {Counts(kept)}" : "") +
                 (remove.Any(IsUserFile) ? $"\n삭제 · {Counts(remove)}" : "") +
@@ -166,12 +168,14 @@ public sealed partial class MainWindow
         Window? dialog = null;
         bool? chosen = null;
         var cancel = Identify(SecondaryButton("취소", (_, _) => dialog!.Close(), 40), "app-removal-cancel", "취소");
-        var approve = Identify(PrimaryButton(title == "3D 앱 삭제" ? "삭제" : "모두 삭제", (_, _) =>
+        var partial = plan.SelectedPath is null && removable > 0 && blocked.Length > 0;
+        var approveLabel = partial ? $"{removable}개 버전 삭제" : plan.SelectedPath is null ? "모두 삭제" : "삭제";
+        var approve = Identify(PrimaryButton(approveLabel, (_, _) =>
         {
             chosen = option.IsChecked == true;
             dialog!.Close();
-        }, 40), "app-removal-confirm", title);
-        approve.IsEnabled = plan.Targets.Any(target => target.Block is null);
+        }, 40), "app-removal-confirm", partial ? approveLabel : title);
+        approve.IsEnabled = removable > 0;
         option.IsEnabled = approve.IsEnabled;
         dialog = CreateAccessibleDialog(owner, title, body, feedback, cancel, scrollBody: false, approve);
         return (dialog, () => chosen);

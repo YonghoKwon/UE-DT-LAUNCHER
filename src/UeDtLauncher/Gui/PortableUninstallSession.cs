@@ -180,7 +180,7 @@ internal sealed class PortableUninstallSession(
 
         if (LauncherUpdateStartup.IsManagedRoot(root))
             return new(null, null, new(UninstallTargetIssueKind.Managed, "관리형 설치는 이 화면에서 제거할 수 없습니다.",
-                "이 폴더는 관리형(MSI/Agent) 설치입니다.", "제거가 필요하면 관리자에게 문의하세요.", fullExecutable));
+                "이 폴더는 관리형(MSI/Agent) 설치입니다.", "제거가 필요하면 PC 관리자에게 문의하세요.", fullExecutable));
 
         if (!File.Exists(fullConfig))
             return new(null, null, new(UninstallTargetIssueKind.Unregistered, "지울 등록이 없습니다.",
@@ -206,7 +206,7 @@ internal sealed class PortableUninstallSession(
 
         if (parsed.IsManagedDeployment || !string.Equals(parsed.DeploymentMode, "portable", StringComparison.OrdinalIgnoreCase))
             return new(null, null, new(UninstallTargetIssueKind.Managed, "관리형 설치는 이 화면에서 제거할 수 없습니다.",
-                "선택한 등록은 관리형 배포입니다.", "제거가 필요하면 관리자에게 문의하세요.", fullConfig));
+                "선택한 등록은 관리형 배포입니다.", "제거가 필요하면 PC 관리자에게 문의하세요.", fullConfig));
 
         var legacyRecheck = approved is null ? null : new LegacyRecheck(approved.LegacyChecks);
         var plan = new PortableUninstall(fullConfig, fullExecutable, options, windowsAccount).Read(token, legacyRecheck);

@@ -142,7 +142,7 @@ public sealed partial class MainWindow
                 content.Children.Add(toolbar);
             }
             if (!registrationDeferred && CanOpenEnrollment)
-                content.Children.Add(EnterpriseButton(EnrollmentTitle, "open-enrollment", async (_, _) => await OpenEnrollmentAsync(), primary: true));
+                content.Children.Add(EnterpriseButton("이 PC 등록", "open-enrollment", async (_, _) => await OpenEnrollmentAsync(), primary: true));
             else if (!registrationDeferred && CanRunWindowsFirstLaunch)
             {
                 var firstLaunchButton = EnterpriseButton("처음 설정 계속", "continue-first-launch",
@@ -182,9 +182,9 @@ public sealed partial class MainWindow
                 content.Children.Add(ProjectCardsBack());
             if (registrationDeferred)
             {
-                content.Children.Add(Identify(Txt($"{LauncherDeviceNames.Client} 등록이 아직 끝나지 않았습니다", LauncherVisualTokens.FontBody, true),
-                    "unregistered-notice", $"{LauncherDeviceNames.Client} 등록이 아직 끝나지 않았습니다"));
-                content.Children.Add(EnterpriseButton(EnrollmentTitle, "open-enrollment",
+                content.Children.Add(Identify(Txt("이 PC 등록이 아직 끝나지 않았습니다", LauncherVisualTokens.FontBody, true),
+                    "unregistered-notice", "이 PC 등록이 아직 끝나지 않았습니다"));
+                content.Children.Add(EnterpriseButton("이 PC 등록", "open-enrollment",
                     async (_, _) => await OpenEnrollmentAsync(), primary: true, tracked: false));
             }
             else if (ShowsProjectCards)
@@ -212,9 +212,9 @@ public sealed partial class MainWindow
                 if (!IsDeveloper && _hasAuthorizedCatalog) SetShortcut(refresh, Key.F6, "프로그램 목록과 설치 상태 확인");
                 content.Children.Add(EmptyState(
                     "deployment-empty", LauncherIconKind.Package,
-                    IsDeveloper ? "사용 가능한 프로젝트가 없습니다" : "받을 수 있는 프로그램이 없습니다",
+                    IsDeveloper ? "사용 가능한 프로젝트가 없습니다" : "이 PC에서 받을 수 있는 프로그램이 없습니다",
                     !IsDeveloper ? "배포가 필요한 경우 관리자에게 문의해 주세요." : unavailable
-                        ? "이 장비에 허용된 배포를 확인하거나 관리자에게 문의해 주세요."
+                        ? "이 PC에 허용된 배포를 확인하거나 관리자에게 문의해 주세요."
                         : "아직 공개된 버전이 없습니다. 담당자가 공개하면 표시됩니다.",
                     refresh));
             }

@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         var info = SettingsPanel(DialogCard(SettingsPanel(
             Identify(Txt(LauncherSubtitle, LauncherVisualTokens.FontBody, true), "launcher-info-subtitle", LauncherSubtitle),
             KeyValue("런처 버전", LauncherDisplayVersion),
-            KeyValue(DeviceNameLabel, Environment.MachineName),
+            KeyValue("PC 이름", Environment.MachineName),
             KeyValue("지원 ID", LauncherUiError.IsSupportTag(supportId) ? supportId! : "없음"))));
         var updateStatus = Identify(Muted("", LauncherVisualTokens.FontCaption), "launcher-update-status", "런처 업데이트 상태");
         var updateFolders = UpdateFoldersButton(() => dialog);
@@ -266,7 +266,7 @@ public sealed partial class MainWindow
         }, tracked: false);
         var card = DialogCard(SettingsPanel(
             Txt("런처 제거", LauncherVisualTokens.FontBody, true),
-            Muted($"이 {LauncherDeviceNames.Client}에 등록된 런처와 관련 파일을 제거합니다. 3D 앱과 확인·지원 로그는 기본으로 남깁니다.", LauncherVisualTokens.FontCaption),
+            Muted("이 PC에 등록된 런처와 관련 파일을 한 번에 제거합니다. 3D 앱과 확인·지원 로그는 기본으로 남깁니다.", LauncherVisualTokens.FontCaption),
             button,
             feedback));
         card.Margin = new Thickness(0, LauncherVisualTokens.SpaceXl, 0, 0);

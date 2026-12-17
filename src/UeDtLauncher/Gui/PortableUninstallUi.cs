@@ -423,17 +423,16 @@ internal static class PortableUninstallUi
             // Server registration notice + PC Name copy
             var serverPanel = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
             serverPanel.Children.Add(Text($"{LauncherDeviceNames.DistributionServer} 등록 안내", LauncherVisualTokens.FontBody, true));
-            serverPanel.Children.Add(Text("서버 등록은 남습니다. 등록 장비 이름을 운영 관리자에게 전달하세요.",
-                LauncherVisualTokens.FontSecondary));
+            serverPanel.Children.Add(Text(plan.ServerRegistration, LauncherVisualTokens.FontSecondary));
             var pcRow = new WrapPanel { Orientation = Orientation.Horizontal };
-            var pcLabel = Identify(Text($"등록 장비 이름: {plan.PcName}", LauncherVisualTokens.FontBody, true),
-                "uninstall-pc-name", "등록 장비 이름");
+            var pcLabel = Identify(Text($"등록 PC 이름: {plan.PcName}", LauncherVisualTokens.FontBody, true),
+                "uninstall-pc-name", "등록 PC 이름");
             pcLabel.VerticalAlignment = VerticalAlignment.Center;
             pcLabel.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, LauncherVisualTokens.SpaceXs);
-            var copyPc = Identify(ActionButton("장비 이름 복사", scale, fg, surface, border, async (_, _) =>
+            var copyPc = Identify(ActionButton("PC 이름 복사", scale, fg, surface, border, async (_, _) =>
             {
-                await CopyTextAsync(window.Clipboard, feedback, plan.PcName, "장비 이름을");
-            }), "uninstall-copy-pc-name", "장비 이름 복사");
+                await CopyTextAsync(window.Clipboard, feedback, plan.PcName, "PC 이름을");
+            }), "uninstall-copy-pc-name", "PC 이름 복사");
             pcRow.Children.Add(pcLabel);
             pcRow.Children.Add(copyPc);
             serverPanel.Children.Add(pcRow);
@@ -771,20 +770,20 @@ internal static class PortableUninstallUi
 
             // Server registration + PC Name
             var serverPanel = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
-            serverPanel.Children.Add(Text("서버 등록은 남습니다. 정리가 필요하면 아래 장비 이름을 운영 관리자에게 전달하세요.",
+            serverPanel.Children.Add(Text("서버 등록은 남습니다. 정리가 필요하면 아래 PC 이름을 운영 관리자에게 전달하세요.",
                 LauncherVisualTokens.FontSecondary));
             var pcRow = new WrapPanel { Orientation = Orientation.Horizontal };
             var hasPcName = !string.IsNullOrWhiteSpace(outcome.PcName);
             var pcDisplay = hasPcName ? outcome.PcName! : "확인 불가";
-            var pcText = Identify(Text($"등록 장비 이름: {pcDisplay}", LauncherVisualTokens.FontBody, true),
-                "uninstall-result-pc-name", "등록 장비 이름");
+            var pcText = Identify(Text($"등록 PC 이름: {pcDisplay}", LauncherVisualTokens.FontBody, true),
+                "uninstall-result-pc-name", "등록 PC 이름");
             pcText.VerticalAlignment = VerticalAlignment.Center;
             pcText.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, LauncherVisualTokens.SpaceXs);
-            var copyPc = Identify(ActionButton("장비 이름 복사", scale, fg, surface, border, async (_, _) =>
+            var copyPc = Identify(ActionButton("PC 이름 복사", scale, fg, surface, border, async (_, _) =>
             {
                 if (!hasPcName) return;
-                await CopyTextAsync(window.Clipboard, feedback, outcome.PcName!, "장비 이름을");
-            }), "uninstall-result-copy-pc", "장비 이름 복사");
+                await CopyTextAsync(window.Clipboard, feedback, outcome.PcName!, "PC 이름을");
+            }), "uninstall-result-copy-pc", "PC 이름 복사");
             copyPc.IsEnabled = hasPcName;
             pcRow.Children.Add(pcText);
             pcRow.Children.Add(copyPc);

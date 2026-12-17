@@ -159,7 +159,7 @@ public sealed partial class MainWindow
             Children =
             {
                 Txt($"{_selectedProject.DisplayName}의 권장 버전이 {change.Recommended.Version}으로 바뀌었습니다.", LauncherVisualTokens.FontBody, true),
-                Txt($"이 장비에 이전에 설치한 버전은 {change.Previous.Version}입니다.", LauncherVisualTokens.FontBody, false),
+                Txt($"이 PC에 이전에 설치한 버전은 {change.Previous.Version}입니다.", LauncherVisualTokens.FontBody, false),
                 Txt(guidance, LauncherVisualTokens.FontBody, false)
             }
         };

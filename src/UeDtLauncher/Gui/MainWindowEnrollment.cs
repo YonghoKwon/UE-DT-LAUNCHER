@@ -8,8 +8,6 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private const string DeviceNameLabel = "장비 이름";
-    private static string EnrollmentTitle => $"{LauncherDeviceNames.Client} 등록";
     private readonly string _enrollmentProfilePath;
     internal Action<string>? SelectEnrollmentRequestInExplorerForTest { get; init; }
     internal Action<string>? BindActivationConfiguration { get; set; }
@@ -28,7 +26,7 @@ public sealed partial class MainWindow
     {
         var dialog = new Window
         {
-            Title = EnrollmentTitle, Width = 580, SizeToContent = SizeToContent.Height,
+            Title = "이 PC 등록", Width = 580, SizeToContent = SizeToContent.Height,
             MaxHeight = 650, WindowStartupLocation = WindowStartupLocation.CenterOwner, RequestedThemeVariant = PresentationWindow.RequestedThemeVariant
         };
         var profileSummary = Identify(Txt("배포 대상을 확인하고 있습니다.", 15, true), "enrollment-target", "배포 대상");
@@ -36,8 +34,8 @@ public sealed partial class MainWindow
         var steps = new[] { Txt("1 요청 만들기", 15, true), Txt("2 관리자에게 전달", 15, false), Txt("3 등록 확인", 15, false) };
         var stepStatus = Identify(Muted("1 / 3 · 요청 만들기", 14), "enrollment-step", "현재 등록 단계");
         AutomationProperties.SetLiveSetting(stepStatus, AutomationLiveSetting.Polite);
-        var nameLabel = new TextBlock { Text = DeviceNameLabel };
-        var name = Identify(new TextBox { Watermark = "예: lab-pc01", MaxLength = 60 }, "enrollment-pc-name", DeviceNameLabel);
+        var nameLabel = new TextBlock { Text = "PC 이름" };
+        var name = Identify(new TextBox { Watermark = "예: lab-pc01", MaxLength = 60 }, "enrollment-pc-name", "PC 이름");
         var nameGuidance = Muted(EnrollmentWizard.NameGuidance, 13);
         var status = Identify(new SelectableTextBlock { TextWrapping = TextWrapping.Wrap }, "enrollment-status", "등록 상태");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -211,7 +209,7 @@ public sealed partial class MainWindow
                 ? result.Published ? "초기화가 중단됐습니다. 서버 거절 결과를 다시 입력한 뒤 초기화를 마치세요."
                     : "초안 초기화가 중단됐습니다. 요청 다시 만들기를 눌러 마치세요."
                 : !result.Published
-                ? $"{DeviceNameLabel}을 확인한 뒤 [공개 요청 파일 만들기]를 누르세요. 파일을 만들기 전에는 [요청 다시 만들기]로 이름을 바꿀 수 있습니다."
+                ? "PC 이름을 확인한 뒤 [공개 요청 파일 만들기]를 누르세요. 파일을 만들기 전에는 [요청 다시 만들기]로 이름을 바꿀 수 있습니다."
                 : result.HasObservation
                 ? "표시된 공개 요청 파일(.enroll.json)을 관리자에게 전달하세요. 승인 안내를 받으면 [전달 후 등록 확인]을 누르세요."
                 : "공개 요청 파일(.enroll.json)을 관리자에게 전달하세요. 서버 관측 주소가 없어 관리자가 IP를 확인해야 합니다. 승인 안내를 받으면 [전달 후 등록 확인]을 누르세요.";
@@ -244,7 +242,7 @@ public sealed partial class MainWindow
             catch (CliArgumentException error) { status.Text = error.Message; prepare.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
             {
-                status.Text = $"요청을 만들 수 없습니다. {DeviceNameLabel}, 기존 등록 키와 폴더 쓰기 권한을 확인하세요.";
+                status.Text = "요청을 만들 수 없습니다. PC 이름, 기존 등록 키와 폴더 쓰기 권한을 확인하세요.";
                 prepare.IsEnabled = true;
             }
             finally { busy = false; }
@@ -317,7 +315,7 @@ public sealed partial class MainWindow
                 FinishLabel("전달 후 등록 확인");
                 ShowReport(null);
                 ShowStep(1);
-                status.Text = $"이전 요청을 초기화했습니다. 새 {DeviceNameLabel}을 입력하세요.";
+                status.Text = "이전 요청을 초기화했습니다. 새 PC 이름을 입력하세요.";
                 name.Focus();
             }
             catch (CliArgumentException error) { status.Text = error.Message; }
