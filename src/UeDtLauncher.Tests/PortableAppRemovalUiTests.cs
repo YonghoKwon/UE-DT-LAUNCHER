@@ -137,7 +137,7 @@ public sealed class PortableAppRemovalUiTests
         {
             App = target.App with { Path = blockedPath, Version = "0.8.0" },
             Items = [],
-            Block = $"설치 폴더를 사용하는 작업이 진행 중입니다.\n{blockedPath}\n작업이 끝난 뒤 다시 시도하세요."
+            Block = $"설치 폴더를 사용하는 작업이 진행 중입니다. 작업이 끝난 뒤 다시 시도하세요.\n{blockedPath}\n마지막 단계 확인 필요"
         };
         var targets = new[] { target, blocked }.Concat(Enumerable.Range(1, 5).Select(index => blocked with
         {
@@ -156,6 +156,7 @@ public sealed class PortableAppRemovalUiTests
                 Resize(dialog, dpi, width, height);
                 Assert.False(Find<CheckBox>(dialog, "app-removal-data").IsChecked);
                 Assert.Contains("남김 · 앱이 만들었거나 직접 넣은 파일 1개", Find<TextBlock>(dialog, "app-removal-size").Text);
+                Assert.DoesNotContain(blockedPath, Find<TextBlock>(dialog, "app-removal-blocks").Text);
                 AssertKeyNavigation(dialog, "app-removal-cancel", "app-removal-confirm");
                 CheckSummary(dialog, "app-removal-details", "app-removal-size", "app-removal-blocks", "app-removal-data",
                     "app-removal-cancel", "app-removal-confirm");
@@ -174,7 +175,7 @@ public sealed class PortableAppRemovalUiTests
             var removal = fixture.Plan() with
             {
                 Entries = [new(fixture.Executable, "런처", 1024 * 1024, true), new(blockedPath, "사용자 파일", 2048, false)],
-                Blocks = [blockedPath + " · 파일을 사용하는 프로그램을 닫고 다시 확인하세요."]
+                Blocks = [$"설치·업데이트 또는 등록 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요. {blockedPath}"]
             };
             var uninstall = PortableUninstallUi.CreateConfirmationWindow(fixture.Configuration, fixture.Executable, null,
                 new(), null, null, () => { }, _ => { },
@@ -189,6 +190,8 @@ public sealed class PortableAppRemovalUiTests
                     await Task.Delay(20);
                 Resize(uninstall, dpi, width, height);
                 Assert.False(Find<Button>(uninstall, "uninstall-confirm").IsEnabled);
+                Assert.Equal("설치·업데이트 또는 등록 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요.",
+                    Find<TextBox>(uninstall, "uninstall-blocks").Text);
                 Assert.False(Find<CheckBox>(uninstall, "uninstall-remove-apps").IsChecked);
                 Assert.False(Find<CheckBox>(uninstall, "uninstall-remove-support-logs").IsChecked);
                 AssertKeyNavigation(uninstall, "uninstall-cancel", "uninstall-recheck");

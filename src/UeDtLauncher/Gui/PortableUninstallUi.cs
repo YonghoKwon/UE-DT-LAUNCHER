@@ -309,12 +309,7 @@ internal static class PortableUninstallUi
             if (plan.Blocks.Length > 0)
             {
                 statusText.Text = "제거 차단 · 해결 후 다시 확인";
-                var reasons = plan.Blocks.Select(block =>
-                {
-                    var separator = block.IndexOf(" · ", StringComparison.Ordinal);
-                    return separator > 0 && Path.IsPathFullyQualified(block[..separator])
-                        ? block[(separator + 3)..] : block;
-                }).Distinct();
+                var reasons = plan.Blocks.Select(RemovalDialogText.BlockReason).Distinct();
                 summaryContent.Children.Add(ReadOnlyPathBox(string.Join("\n", reasons), scale,
                     "uninstall-blocks", "제거 차단 사유"));
                 var blockPanel = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };

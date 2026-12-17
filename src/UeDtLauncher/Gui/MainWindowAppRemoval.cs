@@ -94,8 +94,7 @@ public sealed partial class MainWindow
             AppRemovalText("되돌릴 수 없습니다. 다시 쓰려면 내려받아야 합니다.") } };
         if (blocked.Length > 0)
         {
-            var reasons = blocked.Select(target => string.Join(" ", target.Block!.Split('\n')
-                .Select(line => line.Trim()).Where(line => !Path.IsPathFullyQualified(line)))).Distinct();
+            var reasons = blocked.Select(target => RemovalDialogText.BlockReason(target.Block!)).Distinct();
             essentials.Children.Add(Identify(AppRemovalText($"삭제할 수 없는 버전 {blocked.Length}개\n" +
                 string.Join("\n", reasons)), "app-removal-blocks", "삭제 차단 사유"));
         }
