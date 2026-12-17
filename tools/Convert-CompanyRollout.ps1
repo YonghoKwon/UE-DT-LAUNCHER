@@ -47,7 +47,12 @@ $rules = [ordered]@{
     '공용 PC 계정' = "$segment\\$segment"
     '공용 PC 폴더' = "[A-Za-z]:\\$segment(?:\\$segment)*"
 }
-$newLinux = $doc.Contains('rollout-linux-install.py --new')
+$sharedOnly = $block.Groups[1].Value.Split("`n").Count -eq 6
+if ($sharedOnly) {
+    foreach ($name in @('Linux 계정', 'Linux 런처 폴더', 'Linux 설정 파일', 'Linux 새 PC 이름',
+                        '공용 PC 계정', '공용 PC 폴더')) { $rules.Remove($name) }
+}
+$newLinux = !$sharedOnly -and $doc.Contains('rollout-linux-install.py --new')
 if ($newLinux) {
     $rules.Add('Linux 새 PC 계정', $rules['Linux 계정'])
     $rules.Add('Linux 새 설치 상위 폴더', $rules['Linux 런처 폴더'])
@@ -183,6 +188,7 @@ function Save-CompanyFile([string]$Destination, [string]$Content) {
     }
 }
 Save-CompanyFile $result $resultBody
-Save-CompanyFile $savedPath (($values | ConvertTo-Json) + "`n")
+foreach ($name in $values.Keys) { $saved[$name] = $values[$name] }
+Save-CompanyFile $savedPath (($saved | ConvertTo-Json -Depth 64) + "`n")
 Write-Host "다음 버전용 값 저장 위치 · $savedPath"
 Write-Host "회사용 가이드 · $result"

@@ -30,17 +30,14 @@ def server_step(operation, args, tool_directory, tool_hash, manifest_hash, versi
     return script.format(directory=tool_directory, values_guard=values_guard, sha=tool_hash, call=call)
 
 
-def linux_new_install_step(install_root, archive_sha):
+def linux_new_install_step(archive_sha):
     # Only the verified private snapshot is unpacked. The installer checks the original intake paths.
-    return r"""(u=~/uedt-upload
-r={root}
-n='sample-client-01'
-trap 'exit 1' HUP INT TERM
+    return r"""(u=~/uedt-upload; trap 'exit 1' HUP INT TERM
 umask 077; [[ $EUID != 0 ]]&&t=$(mktemp -d ~/.uedt-install.XXXXXXXX)&&trap 'rm -rf -- "$t"' EXIT &&
 z=$u/launcher-linux-x64.zip&&[[ -f $z ]]&&cp -P -- "$z" "$t/z"&&cd "$t"&&[[ -f z && ! -L z ]] &&
-echo '{sha}  z'|sha256sum -c --strict &&
-python3 -IBm zipfile -e z . && python3 -IB rollout-linux-install.py --new "$u" "$r" "$n")""".replace(
-        "{sha}", archive_sha).replace("{root}", install_root)
+echo '{sha}  z' |
+sha256sum -c --strict --quiet &&
+python3 -IBm zipfile -e z . && python3 -IB rollout-linux-install.py --new "$u")""".replace("{sha}", archive_sha)
 
 
 def pinned_linux_setup_step(stage, command, prefix, wrapper, size, sha, archive_sha, values):

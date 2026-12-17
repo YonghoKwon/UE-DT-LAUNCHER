@@ -214,7 +214,7 @@ def build_candidate(base: Path, commit: str, public_only: bool = False):
         private.mkdir(parents=True)
         short = guide.short_rollout_guide
         public_doc = (public / guide.guide_name(VERSION)).read_text(encoding="utf-8")
-        values = {name: item[1] for name, item in short.VALUES.items()}
+        values = {name: item[1] for name, item in short.company_value_fields(VERSION).items()}
         (private / guide.guide_name(VERSION, private=True)).write_text(
             short.render_company(public_doc, values), encoding="utf-8", newline="\n")
     (root / "environment.json").write_text(json.dumps({"sourceCommit": commit}), encoding="utf-8")

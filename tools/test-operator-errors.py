@@ -297,7 +297,7 @@ def windows(root, env, detail):
     assert shared.read_bytes() == saved
     # The release ZIP carries the helper inline. The checked-in script loads
     # the same implementation by its full sibling path.
-    for name in ("operator-error.ps1", "uedt-update.ps1", "prepare-launcher-folder.ps1"):
+    for name in ("operator-error.ps1", "uedt-update.ps1", "prepare-launcher-folder.ps1", "WindowsLauncherFolderAcl.cs"):
         (root / name).write_text((SCRIPTS / name).read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
     call([*powershell, str(root / "uedt-update.ps1")], 2, "input", windows_env, "입력")
     call([*powershell, str(root / "prepare-launcher-folder.ps1")], 1, "prepare-folder", windows_env, "Use -LauncherFolder")
@@ -314,7 +314,10 @@ def windows(root, env, detail):
     expected = hashlib.sha256(archive.read_bytes()).hexdigest()
     installed = subprocess.run([*arguments, expected], env=windows_env, capture_output=True, check=True)
     assert b"OK stage=windows-setup" in installed.stdout
-    call([*arguments, expected], 1, "windows-setup", windows_env, "빈 폴더")
+    unrelated = destination / "unrelated.txt"
+    unrelated.write_bytes(b"unrelated")
+    call([*arguments, expected], 1, "windows-setup", windows_env, unrelated.name)
+    assert unrelated.read_bytes() == b"unrelated"
     assert (destination / "UeDtLauncher.exe").read_bytes() == b"fixture launcher bytes"
     assert (destination / "company-enrollment.json").read_bytes() == profile.read_bytes()
 

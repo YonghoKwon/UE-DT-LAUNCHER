@@ -39,6 +39,14 @@ namespace UeDtLauncher
             return sid == account || sid == Administrators || sid == SystemAccount || sid == TrustedInstaller;
         }
 
+        public static bool HasSingleFileLink(SafeFileHandle handle)
+        {
+            FileInformation info;
+            if (!GetFileInformationByHandle(handle, out info)) throw LastError();
+            return info.NumberOfLinks == 1 &&
+                (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+        }
+
         public static void Apply(string folder, string runAsSid, long expiry)
         {
             using (var identity = WindowsIdentity.GetCurrent())

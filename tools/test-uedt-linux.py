@@ -22,7 +22,7 @@ import sys
 import tempfile
 import unicodedata
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -41,7 +41,7 @@ ROUTES = {
 def test_device_banner():
     if platform.system() != "Linux":
         return
-    for script, role in ((SCRIPT, "Linux PC"), (SERVER_SCRIPT, "패키징 서버")):
+    for script, role in ((SCRIPT, "Linux 런처 클라이언트"), (SERVER_SCRIPT, "Linux 패키징 배포 서버")):
         main = runpy.run_path(str(script))["main"]
         for tty, redirected in ((True, None), (True, "stdin"), (True, "stdout"), (True, "stderr"), (False, None)):
             streams = {name: io.StringIO() for name in ("stdin", "stdout", "stderr")}
@@ -57,6 +57,78 @@ def test_device_banner():
     print("PASS terminal device headers and redirected output")
 
 
+def test_confirm_discovered_update():
+    if platform.system() != "Linux":
+        return
+    update = runpy.run_path(str(SCRIPT))["cmd_update"]
+    namespace = update.__globals__
+    install = {"launcher": "/example/UeDtLauncher", "config": "/example/launcher.config.json"}
+    events = []
+    with patch.dict(namespace, {
+        "load_saved_state": lambda: {"installations": [install], "active": 0},
+        "check_regular_file": lambda *_args, **_kwargs: None,
+        "credential_preflight": lambda *_args: events.append("credentials"),
+    }), patch("os.path.lexists", return_value=True), patch("builtins.input", return_value="n"), \
+            patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+            patch("sys.stderr.isatty", return_value=True), patch("subprocess.run", side_effect=AssertionError):
+        output = io.StringIO()
+        output.isatty = lambda: True
+        with contextlib.redirect_stdout(output):
+            try:
+                update([])
+            except namespace["CliError"] as error:
+                assert error.code == 130
+            else:
+                raise AssertionError("The discovered update ran without confirmation.")
+        assert install["launcher"] in output.getvalue() and install["config"] in output.getvalue()
+    assert not events
+    print("PASS declining the discovered update leaves the existing registration untouched")
+
+
+def test_update_selects_from_saved_registrations():
+    if platform.system() != "Linux":
+        return
+    update = runpy.run_path(str(SCRIPT))["cmd_update"]
+    namespace = update.__globals__
+    saved = {"active": 0, "installations": [
+        {"launcher": "/north/UeDtLauncher", "config": "/north/launcher.config.json"},
+        {"launcher": "/south/UeDtLauncher", "config": "/south/launcher.config.json"},
+    ]}
+    events = []
+    with patch.dict(namespace, {
+        "load_saved_state": lambda: saved,
+        "save_state": lambda *_args, **_kwargs: events.append("save"),
+        "check_regular_file": lambda *_args, **_kwargs: None,
+        "credential_preflight": lambda config: events.append(str(config)),
+        "resolve_active_launcher": lambda launcher, *_args, **_kwargs: (launcher, False),
+        "read_build_info": lambda _launcher: {"version": "1.3.0+fixture"},
+        "supports_subcommand": lambda *_args: True,
+        "repair_legacy_update_directories": lambda launcher, config: events.append((launcher, config)),
+    }), patch("os.path.lexists", return_value=True), patch("os.umask"), \
+            patch("builtins.input", return_value="2") as choose, \
+            patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=b"", stderr=b"")) as invoked:
+        output = io.StringIO()
+        output.isatty = lambda: True
+        with contextlib.redirect_stdout(output):
+            assert update([]) == 0
+    for registered in saved["installations"]:
+        assert registered["launcher"] in output.getvalue() and registered["config"] in output.getvalue()
+    choose.assert_called_once()
+    selected = saved["installations"][1]
+    assert events == [selected["config"], (selected["launcher"], selected["config"])]
+    assert "업데이트한 런처 · /south/UeDtLauncher" in output.getvalue()
+    assert "기본 런처 · /north/UeDtLauncher" in output.getvalue()
+    assert output.getvalue().splitlines()[-1] == "OK active=1.3.0 doctor=ok"
+    assert [call.args[0] for call in invoked.call_args_list] == [
+        [selected["launcher"], "run", "--no-launch", "--config", selected["config"]],
+        [selected["launcher"], "run", "--no-launch", "--config", selected["config"]],
+        [selected["launcher"], "doctor", "--online", "--config", selected["config"]],
+        [selected["launcher"], "install-cli"],
+    ]
+    print("PASS interactive update chooses the second saved registration for this run")
+
+
 def test_syntax_and_py36_compat():
     assert SCRIPT.is_file(), f"Missing {SCRIPT}"
     raw = SCRIPT.read_bytes()
@@ -70,6 +142,107 @@ def test_syntax_and_py36_compat():
     for node in ast.walk(tree):
         assert not isinstance(node, getattr(ast, "NamedExpr", ())), "Avoid walrus operator for Python 3.6 compatibility"
     print("PASS syntax and Python 3.6 compatibility")
+
+
+def test_successful_update_postprocessing(issues=("broken", "permissions", "legacy", "first-selection",
+                                                  "native-initialized", "save-refused", "refresh-refused")):
+    if platform.system() != "Linux" or os.geteuid() == 0:
+        return
+    main = runpy.run_path(str(SCRIPT))["main"]
+    namespace = main.__globals__
+    success = "OK active=1.3.0 doctor=ok log=/example/verify.log"
+
+    def run_command(args, interactive, invoke, answer="2"):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        stdout.isatty = stderr.isatty = lambda: interactive
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
+                patch("sys.stdin.isatty", return_value=interactive), patch("builtins.input", return_value=answer), \
+                patch("subprocess.run", side_effect=invoke):
+            rc = main(["update", *args])
+        return rc, stdout.getvalue(), stderr.getvalue()
+
+    def successful(args, **_options):
+        output = (success + "\n").encode() if args[1] == "update-check" else b""
+        return SimpleNamespace(returncode=0, stdout=output, stderr=b"")
+
+    for issue in issues:
+        with tempfile.TemporaryDirectory(prefix="uedt-update-cleanup-") as temporary:
+            home = Path(temporary)
+            candidates = []
+            for name in ("north", "south"):
+                folder = home / name
+                folder.mkdir(mode=0o700)
+                launcher, config = folder / "UeDtLauncher", folder / "launcher.config.json"
+                launcher.touch(mode=0o700)
+                config.touch(mode=0o600)
+                candidates.append({"launcher": str(launcher), "config": str(config)})
+            selected = candidates[1]
+            calls = []
+
+            def invoke(args, **options):
+                calls.append(args)
+                if issue == "native-initialized" and args[1] == "run" and not state_path.exists():
+                    namespace["save_state"]([selected], wrapper_sha256="a" * 64)
+                if issue == "refresh-refused" and args[1] == "install-cli":
+                    return SimpleNamespace(returncode=4, stdout=b"", stderr=b"managed wrapper digest mismatch")
+                return successful(args, **options)
+
+            with patch.dict(namespace, {
+                "account_home": lambda: home,
+                "discover_candidates": lambda **_options: candidates,
+                "credential_preflight": lambda _config: None,
+                "repair_legacy_update_directories": lambda *_args: None,
+                "resolve_active_launcher": lambda launcher, *_args, **_options: (launcher, True),
+                "read_build_info": lambda _launcher: {"version": "1.3.0+fixture"},
+                "supports_subcommand": lambda *_args: True,
+            }):
+                state_path = namespace["state_file"]()
+                if issue in {"first-selection", "native-initialized"}:
+                    for interactive in (True, False):
+                        rc, stdout, stderr = run_command([], interactive, invoke)
+                        assert rc == 0 and stdout.splitlines()[-1] == success, (rc, stdout, stderr)
+                        assert all(args[0] == selected["launcher"] for args in calls)
+                        assert calls[-1] == [selected["launcher"], "install-cli"]
+                        state = namespace["load_saved_state"]()
+                        assert state["installations"] == candidates and state["active"] == 1, state
+                        if issue == "native-initialized":
+                            assert state["wrapperSha256"] == "a" * 64
+                        calls.clear()
+                    continue
+                if issue == "save-refused":
+                    with patch.dict(namespace, {"write_private_json": Mock(side_effect=PermissionError("cannot save"))}):
+                        rc, stdout, stderr = run_command([], True, invoke)
+                    assert rc == 0 and stdout.splitlines()[-1] == success, (rc, stdout, stderr)
+                    assert "cannot save" in stderr and "uedt-linux setup" in stderr
+                    assert not state_path.exists()
+                    continue
+                args = ["--launcher", selected["launcher"], "--config", selected["config"]]
+                if issue == "refresh-refused":
+                    namespace["save_state"](candidates)
+                    before = state_path.read_bytes()
+                    rc, stdout, stderr = run_command(args, True, invoke)
+                    assert rc == 0 and stdout.splitlines()[-1] == success, (rc, stdout, stderr)
+                    assert "런처 업데이트는 완료됐습니다. 짧은 명령 갱신은 보류됐습니다." in stderr
+                    assert "managed wrapper digest mismatch" in stderr and "uedt-linux status" in stderr
+                    assert state_path.read_bytes() == before and calls[-1] == [selected["launcher"], "install-cli"]
+                    continue
+                path = namespace["legacy_values_file"]() if issue == "legacy" else state_path
+                if issue != "legacy":
+                    path.parent.mkdir(mode=0o700)
+                data = b'{"schema":1,"active":0,"installations":[]}' if issue == "permissions" else b"{malformed"
+                path.write_bytes(data)
+                mode = 0o664 if issue == "permissions" else 0o600
+                path.chmod(mode)
+                for interactive in (True, False):
+                    rc, stdout, stderr = run_command(args, interactive, invoke)
+                    assert rc == 0 and stdout.splitlines()[-1] == success, (rc, stdout, stderr)
+                    if interactive:
+                        assert "기본 런처 · 확인 불가" in stdout
+                    assert str(path) in stderr and "보존" in stderr
+                    assert not any(args[1] == "install-cli" for args in calls)
+                    assert path.read_bytes() == data and stat.S_IMODE(path.stat().st_mode) == mode
+                    calls.clear()
+    print("PASS update postprocessing preserves status across read, save and refresh refusals and remembers the first choice")
 
 
 def test_help():
@@ -685,6 +858,9 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", type=Path, help="Published Linux launcher for forwarded options")
     options = parser.parse_args()
     test_device_banner()
+    test_confirm_discovered_update()
+    test_update_selects_from_saved_registrations()
+    test_successful_update_postprocessing()
     test_syntax_and_py36_compat()
     test_help()
     if platform.system() == "Linux":

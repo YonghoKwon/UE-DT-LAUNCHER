@@ -41,7 +41,16 @@ def paths_and_company_values(work):
     values = {name: fields[1] for name, fields in short.VALUES.items()}
     source = guide.REPO
     check_guide_inputs(source, "1.2.5", "a"*40, values)
-    legacy = dict(values, **{
+    for version, count in (("1.2.4", 10), ("1.2.5", 4)):
+        required = {name: definition[1] for name, definition in short.company_value_fields(version).items()}
+        assert len(required) == count
+        with patch.object(local, "read_company_value", side_effect=required.__getitem__) as prompt:
+            entered, changed = local.read_company_values(work / "missing.json", version)
+        assert entered == required and changed
+        assert [call.args[0] for call in prompt.call_args_list] == list(required)
+        check_guide_inputs(source, version, "a"*40, entered)
+    legacy = {name: fields[1] for name, fields in short.LEGACY_VALUES.items()}
+    legacy.update({
         "Linux 런처 폴더": "/dt/production/streaming/launcher",
         "Linux 설정 파일": "/home/demoops/demo-company-long-path/client-fleet/rollout-cohort/config/demo-existing-pc.json",
         "Linux 새 PC 이름": "demo-client-integration-long-hostname-for-company-rollout-01",
@@ -50,15 +59,21 @@ def paths_and_company_values(work):
     saved.write_text(json.dumps(legacy), encoding="utf-8")
     with patch("sys.stdin.isatty", return_value=True), patch.object(local, "read_company_value", side_effect=AssertionError):
         loaded, changed = local.read_company_values(saved, "1.2.5")
-        assert loaded == legacy and not changed
+        assert {name: loaded[name] for name in short.VALUES} == values and not changed
         assert not local.validate_company_inputs(source, "1.2.5", "a"*40, loaded, changed)
-    values["공용 PC 폴더"] = "D:\\" + "\\".join(["회사 자료 폴더"] * 14) + "\\Launcher"
-    try:
-        check_guide_inputs(source, "1.2.5", "a"*40, values)
-    except short.CompanyCommandLength as error:
-        assert error.fields == ("공용 PC 폴더",)
-    else:
-        raise AssertionError("A company path over the command limit was accepted.")
+    assert json.loads(saved.read_text(encoding="utf-8")) == legacy
+    legacy["공용 PC 폴더"] = "D:\\" + "\\".join(["회사 자료 폴더"] * 14) + "\\Launcher"
+    check_guide_inputs(source, "1.2.5", "a"*40, legacy)
+    incomplete = dict(legacy)
+    missing = next(iter(values))
+    del incomplete[missing]
+    saved.write_text(json.dumps(incomplete), encoding="utf-8")
+    with patch.object(local, "read_company_value", return_value=legacy[missing]) as prompt:
+        updated, changed = local.read_company_values(saved, "1.2.5")
+    prompt.assert_called_once_with(missing)
+    assert changed and updated == legacy
+    local.save_company_values(saved, updated)
+    assert json.loads(saved.read_text(encoding="utf-8")) == legacy
 
 
 def zip_source_snapshot(work):
