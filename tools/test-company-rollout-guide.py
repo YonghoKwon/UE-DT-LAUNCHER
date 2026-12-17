@@ -999,6 +999,7 @@ def check_next_release_version(base, commit):
         assert "`active`, `previous`, `pending`, `trial`, `recovery`" in recovery
         assert all(text in recovery for text in (
             "활성 슬롯 · 검증되지 않음", "`general.json`", "`developer.json`", "백업한 원본을 제자리에",
+            "`startup-verification-failed`", "`startup-timeout`", "`candidate-exited`", "`interrupted-trial`",
         ))
         assert "```" not in recovery
         assert "인증키 권한 오류" not in future and "chmod -v go-w ~/.local ~/.local/share" not in future
