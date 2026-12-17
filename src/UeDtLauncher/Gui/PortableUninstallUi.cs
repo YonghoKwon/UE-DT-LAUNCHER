@@ -332,6 +332,7 @@ internal static class PortableUninstallUi
             var removeSizeText = PortableUninstallSession.FormatBytes(summary.RemoveKnownBytes) +
                 (summary.RemoveHasUnknownSize ? " 이상" : "");
             var removeHeader = $"지울 항목 · 파일 {summary.RemoveFileCount}개 ({removeSizeText})" +
+                (summary.RemoveLockCount > 0 ? $" · 해제 뒤 정리할 잠금 {summary.RemoveLockCount}개" : "") +
                 (summary.RemoveEmptyDirCount > 0 ? $" · 비어 있으면 지울 폴더 {summary.RemoveEmptyDirCount}개" : "");
             removePanel.Children.Add(Text("지울 항목 상세", LauncherVisualTokens.FontBody, true));
             foreach (var category in summary.RemoveCategories)
@@ -440,7 +441,6 @@ internal static class PortableUninstallUi
 
             // Details expander (all absolute paths & reasons)
             var detailsBox = ReadOnlyPathBox(summary.DetailsText, scale, "uninstall-details-text", "제거 계획 전체 경로");
-            detailsBox.MaxHeight = 260;
             var copyDetails = Identify(ActionButton("전체 경로 복사", scale, fg, surface, border, async (_, _) =>
             {
                 await CopyTextAsync(window.Clipboard, feedback, summary.DetailsText, "전체 경로 목록을");

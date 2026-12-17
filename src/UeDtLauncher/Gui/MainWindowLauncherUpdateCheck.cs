@@ -53,7 +53,7 @@ public sealed partial class MainWindow
         var feedback = Txt("", 13, false);
         var copy = Identify(SecondaryButton("지원 ID 복사", async (_, _) =>
         {
-            if (support.Text is { } id)
+            if (support.IsEffectivelyVisible && support.Text is { } id)
                 await CopySupportTextAsync(dialog!.Clipboard, feedback, id, "지원 ID를");
         }, 40), "launcher-update-check-copy-support", "지원 ID 복사");
         var supportArea = new StackPanel { Spacing = 4, IsVisible = false,
@@ -62,10 +62,11 @@ public sealed partial class MainWindow
             "launcher-update-check-detail-id", "업데이트 확인 지원 ID");
         var details = Identify(new Expander { Header = "자세히 · 업데이트 확인 지원 ID", Content = checkDetails,
             IsVisible = false }, "launcher-update-check-details", "업데이트 확인 자세히");
-        void ShowCheckSupport(string? recoveryId = null)
+        void ShowCheckSupport(LauncherUpdateStartup.RecoveryStatus? recovery)
         {
-            supportArea.IsVisible = support.Text is not null && recoveryId is null;
-            details.IsVisible = support.Text is not null && recoveryId is not null && support.Text != recoveryId;
+            supportArea.IsVisible = support.Text is not null && recovery is { SupportId: null, Recheck: false, Unavailable: false };
+            details.IsVisible = support.Text is not null && !supportArea.IsVisible && support.Text != recovery?.SupportId;
+            if (!supportArea.IsVisible) feedback.Text = "";
             checkDetails.Text = support.Text;
         }
         var body = new StackPanel { Spacing = 12, Children =
@@ -206,7 +207,7 @@ public sealed partial class MainWindow
                 else
                 {
                     if (LauncherRecoveryPanel(path, ShowCheckSupport) is { } recovery) body.Children.Add(recovery);
-                    else ShowCheckSupport();
+                    else ShowCheckSupport(new(""));
                     body.Children.Add(details);
                 }
             }

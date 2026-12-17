@@ -92,6 +92,8 @@ public sealed partial class MainWindow
         var scope = AppRemovalText($"{projectName} · {selection}");
         var essentials = new StackPanel { Spacing = 4, Children = { scope, summary, option,
             AppRemovalText("되돌릴 수 없습니다. 다시 쓰려면 내려받아야 합니다.") } };
+        if (plan.Targets.Any(target => target.App.Previous && target.Block is null))
+            essentials.Children.Add(AppRemovalText("이전 버전 보관 포함 · 삭제하면 바로 되돌릴 수 없습니다."));
         if (blocked.Length > 0)
         {
             var reasons = blocked.Select(target => RemovalDialogText.BlockReason(target.Block!)).Distinct();
@@ -136,40 +138,11 @@ public sealed partial class MainWindow
             }
             paths.Children.Add(DialogCard(details));
         }
-        var items = plan.Targets.SelectMany(target => target.Items).ToArray();
-        void Update()
-        {
-            if (plan.Targets.All(target => target.Block is not null))
-            {
-                summary.Text = "비워질 용량 없음 · 모든 파일이 남습니다.";
-                return;
-            }
-            var includeData = option.IsChecked == true;
-            var remove = items.Where(item => item.Selected(includeData)).ToArray();
-            var kept = items.Where(item => !item.Selected(includeData)).ToArray();
-            static string Counts(IEnumerable<PortableUninstall.AppRemovalItem> items) =>
-                $"앱이 만들었거나 직접 넣은 파일 {items.Count(item => item.Optional && !item.Changed && item.File is not null)}개 · " +
-                $"내용이 바뀐 설치 파일 {items.Count(item => item.Changed)}개";
-            var removeBytes = remove.Sum(item => item.Bytes ?? 0);
-            var removeSize = removeBytes < 1024 ? DiskSpace.FormatBytes(removeBytes) : InstalledAppText.FormatSize(removeBytes);
-            summary.Text = $"비워질 용량 {removeSize} · " +
-                $"남는 항목 {kept.Length}개 / {DiskSpace.FormatBytes(kept.Sum(item => item.Bytes ?? 0))}" +
-                (kept.Any(IsUserFile) ? $"\n남김 · {Counts(kept)}" : "") +
-                (remove.Any(IsUserFile) ? $"\n삭제 · {Counts(remove)}" : "") +
-                (kept.Any(item => item.Changed) ? "\n내용이 바뀐 파일은 다시 설치할 때 경로가 겹칠 수 있습니다." : "") +
-                (remove.Concat(kept).Any(item => item.Bytes is null) ? "\n크기를 확인하지 못한 항목이 있습니다." : "");
-            foreach (var (target, notice) in preservation)
-                notice.IsVisible = target.Items.Any(item => !item.Record && !item.Selected(includeData));
-        }
-        static bool IsUserFile(PortableUninstall.AppRemovalItem item) =>
-            item.Changed || (item.Optional && item.File is not null);
-        option.IsCheckedChanged += (_, _) => Update();
-        Update();
+        var partial = plan.SelectedPath is null && removable > 0 && blocked.Length > 0;
+        var approveLabel = partial ? $"{removable}개 버전 삭제" : plan.SelectedPath is null ? "모두 삭제" : "삭제";
         Window? dialog = null;
         bool? chosen = null;
         var cancel = Identify(SecondaryButton("취소", (_, _) => dialog!.Close(), 40), "app-removal-cancel", "취소");
-        var partial = plan.SelectedPath is null && removable > 0 && blocked.Length > 0;
-        var approveLabel = partial ? $"{removable}개 버전 삭제" : plan.SelectedPath is null ? "모두 삭제" : "삭제";
         var approve = Identify(PrimaryButton(approveLabel, (_, _) =>
         {
             chosen = option.IsChecked == true;
@@ -177,6 +150,57 @@ public sealed partial class MainWindow
         }, 40), "app-removal-confirm", partial ? approveLabel : title);
         approve.IsEnabled = removable > 0;
         option.IsEnabled = approve.IsEnabled;
+        void Update()
+        {
+            if (removable == 0)
+            {
+                summary.Text = "비워질 용량 없음 · 모든 파일이 남습니다.";
+                return;
+            }
+            var includeData = option.IsChecked == true;
+            var remove = new List<PortableUninstall.AppRemovalItem>();
+            var kept = new List<PortableUninstall.AppRemovalItem>();
+            var partialCount = 0;
+            foreach (var target in plan.Targets.Where(target => target.Block is null))
+            {
+                // Execution retains the approved records if a selected file was unavailable at approval.
+                var keepsRecords = target.Items.Any(item => !item.Record && item.File is null && item.Selected(includeData));
+                if (keepsRecords) partialCount++;
+                foreach (var item in target.Items)
+                {
+                    if (item.File is not null && item.Selected(includeData) && (!item.Record || !keepsRecords))
+                        remove.Add(item);
+                    else
+                        kept.Add(item);
+                }
+            }
+            var completeCount = removable - partialCount;
+            if (plan.SelectedPath is null)
+                scope.Text = partialCount == 0 ? $"{projectName} · {selection}" :
+                    $"{projectName} · 버전 완전 삭제 {completeCount}개 / 부분 정리 {partialCount}개";
+            var action = partialCount == 0 ? approveLabel : plan.SelectedPath is not null ? "부분 정리" :
+                completeCount == 0 ? $"{partialCount}개 버전 부분 정리" : $"{removable}개 버전 정리";
+            ((TextBlock)approve.Content!).Text = action;
+            Avalonia.Automation.AutomationProperties.SetName(approve, partial || partialCount > 0 ? action : title);
+            static string Counts(IEnumerable<PortableUninstall.AppRemovalItem> items) =>
+                $"앱이 만들었거나 직접 넣은 파일 {items.Count(item => item.Optional && !item.Changed && (item.File is not null || item.Unavailable))}개 · " +
+                $"내용이 바뀐 설치 파일 {items.Count(item => item.Changed)}개";
+            var removeBytes = remove.Sum(item => item.Bytes ?? 0);
+            var removeSize = removeBytes < 1024 ? DiskSpace.FormatBytes(removeBytes) : InstalledAppText.FormatSize(removeBytes);
+            summary.Text = $"비워질 용량 {removeSize} · " +
+                $"남는 항목 {kept.Count}개 / {DiskSpace.FormatBytes(kept.Sum(item => item.Bytes ?? 0))}" +
+                (kept.Any(IsUserFile) ? $"\n남김 · {Counts(kept)}" : "") +
+                (remove.Any(IsUserFile) ? $"\n삭제 · {Counts(remove)}" : "") +
+                (partialCount > 0 ? "\n사용 중인 파일과 해당 설치 기록은 남깁니다." : "") +
+                (kept.Any(item => item.Changed) ? "\n내용이 바뀐 파일은 다시 설치할 때 경로가 겹칠 수 있습니다." : "") +
+                (remove.Concat(kept).Any(item => item.Bytes is null) ? "\n크기를 확인하지 못한 항목이 있습니다." : "");
+            foreach (var (target, notice) in preservation)
+                notice.IsVisible = target.Items.Any(item => !item.Record && !item.Selected(includeData));
+        }
+        static bool IsUserFile(PortableUninstall.AppRemovalItem item) =>
+            item.Changed || (item.Optional && (item.File is not null || item.Unavailable));
+        option.IsCheckedChanged += (_, _) => Update();
+        Update();
         dialog = CreateAccessibleDialog(owner, title, body, feedback, cancel, scrollBody: false, approve);
         return (dialog, () => chosen);
     }

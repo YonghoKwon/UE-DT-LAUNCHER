@@ -8,7 +8,7 @@ internal static class RemovalDialogText
     {
         var lineBreak = diagnostic.IndexOf('\n');
         var reason = (lineBreak < 0 ? diagnostic : diagnostic[..lineBreak]).Trim();
-        var separator = reason.IndexOf(" · ", StringComparison.Ordinal);
+        var separator = reason.LastIndexOf(" · ", StringComparison.Ordinal);
         if (separator >= 0 && Path.IsPathFullyQualified(reason[..separator]))
             return reason[(separator + 3)..];
 

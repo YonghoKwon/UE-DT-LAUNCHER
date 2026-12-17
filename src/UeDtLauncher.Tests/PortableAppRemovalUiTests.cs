@@ -99,6 +99,8 @@ public sealed class PortableAppRemovalUiTests
             Resize(all, dpi, 800 * 96d / dpi, 600 * 96d / dpi);
             var approveAll = Find<Button>(all, "app-removal-confirm");
             Assert.Equal("모두 삭제", Assert.IsType<TextBlock>(approveAll.Content).Text);
+            Assert.Contains(all.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.Text == "이전 버전 보관 포함 · 삭제하면 바로 되돌릴 수 없습니다.");
             Capture(all, "confirm-all", dpi);
             Find<Expander>(all, "app-removal-details").IsExpanded = true;
             all.UpdateLayout();
@@ -139,7 +141,7 @@ public sealed class PortableAppRemovalUiTests
             Items = target.Items.Select(item => item.Selected(false)
                 ? item with { Bytes = item.Path == payload ? 764 : 0 } : item).ToArray()
         };
-        var blockedPath = Path.Combine(app, new string('x', 75), new string('y', 75), new string('z', 45));
+        var blockedPath = Path.Combine(app, "폴더 · 보관", new string('x', 75), new string('y', 75), new string('z', 45));
         var blocked = target with
         {
             App = target.App with { Path = blockedPath, Version = "0.8.0" },
@@ -187,7 +189,8 @@ public sealed class PortableAppRemovalUiTests
             var removal = fixture.Plan() with
             {
                 Entries = [new(fixture.Executable, "런처", 1024 * 1024, true), new(blockedPath, "사용자 파일", 2048, false)],
-                Blocks = [$"설치·업데이트 또는 등록 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요. {blockedPath}"]
+                Blocks = [$"설치·업데이트 또는 등록 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요. {blockedPath}",
+                    $"{blockedPath} · 설치·업데이트 또는 등록 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요."]
             };
             var uninstall = PortableUninstallUi.CreateConfirmationWindow(fixture.Configuration, fixture.Executable, null,
                 new(), null, null, () => { }, _ => { },
@@ -303,6 +306,70 @@ public sealed class PortableAppRemovalUiTests
                 Assert.InRange(position.Y + last.Bounds.Height, 1, scroll.Viewport.Height + 1);
                 CheckVisibility(dialog, cancelId, confirmId);
                 Capture(dialog, prefix + "-200pct-minimum-scrolled", 96, width, height);
+                var expander = Find<Expander>(dialog, uninstall ? "uninstall-details-expander" : "app-removal-details");
+                expander.IsExpanded = true;
+                dialog.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                dialog.UpdateLayout();
+                Control lastDetail = uninstall ? Find<Button>(dialog, "uninstall-copy-details") :
+                    expander.GetVisualDescendants().OfType<TextBlock>().Last(text => text.Text?.Contains("진행 중입니다") == true);
+                Assert.Contains(scroll, lastDetail.GetVisualAncestors());
+                Assert.True(Find<Button>(dialog, cancelId).Focus());
+                for (var tab = 0; tab < 32 && !scroll.IsFocused; tab++)
+                {
+                    dialog.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
+                    Dispatcher.UIThread.RunJobs();
+                }
+                Assert.True(scroll.IsFocused);
+                scroll.Offset = default;
+                dialog.KeyPressQwerty(PhysicalKey.End, RawInputModifiers.None);
+                Dispatcher.UIThread.RunJobs();
+                dialog.UpdateLayout();
+                Assert.True(scroll.Offset.Y > 0);
+                var bottom = lastDetail.TranslatePoint(new Point(0, lastDetail.Bounds.Height), dialog)!.Value.Y;
+                foreach (var clip in lastDetail.GetVisualAncestors().OfType<Control>()
+                    .Where(control => control.ClipToBounds || control is Expander or ScrollViewer))
+                {
+                    var origin = clip.TranslatePoint(default, dialog)!.Value.Y;
+                    Assert.InRange(bottom, origin + 1, origin + clip.Bounds.Height + 1);
+                }
+                CheckVisibility(dialog, cancelId, confirmId);
+                Capture(dialog, prefix + "-200pct-minimum-expanded-end", 96, width, height);
+            }
+            finally { dialog.Close(); }
+        }
+        finally { owner.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task AppRemovalPreviewKeepsUnavailableFilesAndTheirInstallRecords()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var payload = await fixture.AddApp();
+        var folder = Path.GetDirectoryName(payload)!;
+        var reader = new PortableUninstall(fixture.Configuration, fixture.Executable, new(true, false), fixture.Account);
+        var plan = reader.ReadAppRemoval("fixture", folder, default);
+        var target = Assert.Single(plan.Targets);
+        var record = Assert.Single(target.Items.Where(item => item.Record).Take(1)) with { Bytes = 200 };
+        var locked = new PortableUninstall.AppRemovalItem(Path.Combine(folder, "locked.ini"), null,
+            "사용 중", null, Optional: true, Unavailable: true);
+        var owner = new MainWindow(new(fixture.Configuration, LauncherConfigSource.Explicit, false),
+            new LauncherDashboardViewModel(LauncherEdition.General) { Config = fixture.Settings() }, new(), false);
+        owner.Show();
+        try
+        {
+            var (dialog, _) = owner.CreateAppRemovalConfirmation(owner, "디지털 트윈 시험 프로젝트",
+                plan with { SelectedPath = null, Targets = [target with { Items = [record, locked] }] });
+            dialog.Show(owner);
+            try
+            {
+                var size = Find<TextBlock>(dialog, "app-removal-size");
+                Assert.StartsWith("비워질 용량 200 B · 남는 항목 1개", size.Text);
+                Find<CheckBox>(dialog, "app-removal-data").IsChecked = true;
+                Assert.StartsWith("비워질 용량 0 B · 남는 항목 2개", size.Text);
+                Assert.Equal("1개 버전 부분 정리", AutomationProperties.GetName(Find<Button>(dialog, "app-removal-confirm")));
             }
             finally { dialog.Close(); }
         }

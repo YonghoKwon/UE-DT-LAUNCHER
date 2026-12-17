@@ -31,7 +31,7 @@ internal static class WindowsFirstLaunch
         {
             return "등록 완료 · 기본 런처 확인 실패\n서버 연결 또는 응답 실패\n" +
                 "할 일 · 사내망 연결을 확인한 뒤 [기본 런처 다시 확인]을 눌러 주세요.\n" +
-                $"관리자에게 전할 말 · 배포 서버 연결과 응답 상태를 확인해 주세요. (지원 ID {supportId})";
+                $"관리자에게 전할 말 · Linux 패키징 배포 서버 연결과 응답 상태를 확인해 주세요. (지원 ID {supportId})";
         }
 
         if (error is HttpRequestException { StatusCode: HttpStatusCode.Forbidden })

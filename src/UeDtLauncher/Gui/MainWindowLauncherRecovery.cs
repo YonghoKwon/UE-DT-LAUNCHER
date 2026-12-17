@@ -13,7 +13,7 @@ public sealed partial class MainWindow
         StartupCompletion.IsCompletedSuccessfully && !_running && !_cardOperation && _trayWork is null &&
         _runtimeWatches.Values.All(watch => watch.Observation.State == RuntimeState.Quiescent);
 
-    private Control? LauncherRecoveryPanel(string path, Action<string?>? showCheckSupport = null)
+    private Control? LauncherRecoveryPanel(string path, Action<RecoveryStatus?>? showCheckSupport = null)
     {
         if (!LauncherUpdateCheckAvailable) return null;
         const string rollBackText = "업데이트 전으로 되돌리기";
@@ -25,7 +25,7 @@ public sealed partial class MainWindow
         var feedback = Muted("", LauncherVisualTokens.FontCaption);
         var copy = Identify(SecondaryButton("지원 ID 복사", async (_, _) =>
         {
-            if (support.Text is { } id)
+            if (support.IsEffectivelyVisible && support.Text is { } id)
                 await CopySupportTextAsync(TopLevel.GetTopLevel(support)?.Clipboard, feedback, id, "지원 ID를");
         }, 40), "launcher-recovery-copy-support", "지원 ID 복사");
         var supportArea = new StackPanel { IsVisible = false, Spacing = 4,
@@ -58,13 +58,17 @@ public sealed partial class MainWindow
             }
             busy = true;
             rollback.IsEnabled = apply.IsEnabled = recheck.IsEnabled = false;
+            message.Text = "업데이트 복구 확인 중";
+            supportArea.IsVisible = false;
+            feedback.Text = "";
+            showCheckSupport?.Invoke(null);
             try
             {
                 status = SafePath.FileSystemComparer.Equals(ConfigPath, path)
                     ? await Task.Run(() => OperatingSystem.IsWindows()
                         ? (RecoverUpdateForTest ?? LauncherRecoveryAsync)(path, action, status, token)
                         : Task.FromResult(new RecoveryStatus("Windows 런처에서 복구할 수 있습니다.")), token)
-                    : new RecoveryStatus("등록 설정이 바뀌었습니다. 창을 다시 열어 주세요.");
+                    : new RecoveryStatus("등록 설정이 바뀌었습니다. 창을 다시 열어 주세요.", Unavailable: true);
                 if (status.Restart)
                 {
                     _exitingFromTray = true;
@@ -75,16 +79,16 @@ public sealed partial class MainWindow
                     return;
                 }
                 if (token.IsCancellationRequested) return;
-                message.Text = status.Message;
                 if (status.SupportId is { } recoveryId && recoveryId != loggedSupportId)
                 {
                     AppendLog($"[{recoveryId}] 런처 업데이트 복구");
                     loggedSupportId = recoveryId;
                 }
-                if (support.Text != status.SupportId) feedback.Text = "";
+                if (refreshPending) return;
+                message.Text = status.Message;
                 support.Text = status.SupportId;
                 supportArea.IsVisible = status.SupportId is not null;
-                showCheckSupport?.Invoke(status.SupportId);
+                showCheckSupport?.Invoke(status);
                 rollback.IsVisible = status.Failure is not null;
                 apply.IsVisible = status.Receipt is not null;
                 recheck.IsVisible = status.Recheck;
