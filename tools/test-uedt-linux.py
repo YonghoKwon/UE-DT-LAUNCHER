@@ -85,6 +85,46 @@ def test_confirm_discovered_update():
     print("PASS declining the discovered update leaves the existing registration untouched")
 
 
+def test_update_selects_from_saved_registrations():
+    if platform.system() != "Linux":
+        return
+    update = runpy.run_path(str(SCRIPT))["cmd_update"]
+    namespace = update.__globals__
+    saved = {"active": 0, "installations": [
+        {"launcher": "/north/UeDtLauncher", "config": "/north/launcher.config.json"},
+        {"launcher": "/south/UeDtLauncher", "config": "/south/launcher.config.json"},
+    ]}
+    events = []
+    with patch.dict(namespace, {
+        "load_saved_state": lambda: saved,
+        "save_state": lambda *_args, **_kwargs: events.append("save"),
+        "check_regular_file": lambda *_args, **_kwargs: None,
+        "credential_preflight": lambda config: events.append(str(config)),
+        "resolve_active_launcher": lambda launcher, *_args, **_kwargs: (launcher, False),
+        "read_build_info": lambda _launcher: {"version": "1.3.0+fixture"},
+        "supports_subcommand": lambda *_args: False,
+        "repair_legacy_update_directories": lambda launcher, config: events.append((launcher, config)),
+    }), patch("os.path.lexists", return_value=True), patch("os.umask"), \
+            patch("builtins.input", return_value="2") as choose, \
+            patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as invoked:
+        output = io.StringIO()
+        output.isatty = lambda: True
+        with contextlib.redirect_stdout(output):
+            assert update([]) == 0
+    for registered in saved["installations"]:
+        assert registered["launcher"] in output.getvalue() and registered["config"] in output.getvalue()
+    choose.assert_called_once()
+    selected = saved["installations"][1]
+    assert events == [selected["config"], (selected["launcher"], selected["config"])]
+    assert [call.args[0] for call in invoked.call_args_list] == [
+        [selected["launcher"], "run", "--no-launch", "--config", selected["config"]],
+        [selected["launcher"], "run", "--no-launch", "--config", selected["config"]],
+        [selected["launcher"], "doctor", "--online", "--config", selected["config"]],
+    ]
+    print("PASS interactive update chooses the second saved registration for this run")
+
+
 def test_syntax_and_py36_compat():
     assert SCRIPT.is_file(), f"Missing {SCRIPT}"
     raw = SCRIPT.read_bytes()
@@ -714,6 +754,7 @@ if __name__ == "__main__":
     options = parser.parse_args()
     test_device_banner()
     test_confirm_discovered_update()
+    test_update_selects_from_saved_registrations()
     test_syntax_and_py36_compat()
     test_help()
     if platform.system() == "Linux":

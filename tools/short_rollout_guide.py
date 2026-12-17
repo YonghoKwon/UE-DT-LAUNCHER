@@ -206,7 +206,7 @@ def device_banner(block):
 def add_device_banners(document):
     def label(block):
         indent = block[0][:len(block[0]) - len(block[0].lstrip(" "))]
-        instructions = copy_instructions(BLOCK_DEVICE.sub("", block[3], count=1))
+        instructions = copy_instructions(BLOCK_DEVICE.sub("", block[3], count=1), block[2])
         instructions = "\n".join(indent + line if line else "" for line in instructions.splitlines())
         return f"{indent}{device_banner(block)}\n\n{instructions}\n\n{block[0]}"
     return FENCE.sub(label, document)
@@ -385,7 +385,7 @@ def check_short_guide(text, approved_hashes, *, local=False, company_values=None
     if labeled:
         for block in FENCE.finditer(text):
             require(block[2] in {"bash", "powershell"}, "지원하지 않는 명령 블록")
-            instructions = copy_instructions(BLOCK_DEVICE.sub("", block[3], count=1))
+            instructions = copy_instructions(BLOCK_DEVICE.sub("", block[3], count=1), block[2])
             expected = f"{device_banner(block)}\n\n{instructions}\n\n"
             prefix = re.sub(r"(?m)^ {1,3}(?=\S)", "", text[:block.start()])
             require(prefix.endswith(expected), "명령 바로 위에 장비, 계정과 바꿀 값 또는 그대로 실행을 표시하세요.")

@@ -922,8 +922,11 @@ def check_windows_blocks(base, public, assets):
     assert altered.returncode == 1 and b"STARTED" not in altered.stdout
     operator_error(altered.stderr, "windows-start", 1)
     existing = shell(values, trust, install)
-    assert existing.returncode == 1 and (destination / "UeDtLauncher.exe").read_bytes() == b"synthetic exe", existing
-    operator_error(existing.stderr, "windows-setup", 1)
+    assert existing.returncode == 0 and (destination / "UeDtLauncher.exe").read_bytes() == b"synthetic exe", existing
+    (destination / "unknown.txt").write_bytes(b"unrelated")
+    unknown = shell(values, trust, install)
+    assert unknown.returncode == 1 and b"unknown.txt" in unknown.stderr, unknown
+    operator_error(unknown.stderr, "windows-setup", 1)
     for stage, block in (("prepare-folder", admin), ("windows-setup", install), ("windows-start", start)):
         result = shell(observe_start, "$global:LASTEXITCODE = 0", block)
         assert result.returncode == 1 and b"STARTED" not in result.stdout, result
@@ -2155,9 +2158,8 @@ def guide_124_tests(base):
 
 
 
-def guide_125_device_tests(base):
+def guide_125_device_tests(base, version="1.2.5"):
     short = guide.short_rollout_guide
-    version = "1.2.5"
     assets = base.resolve() / "guide-125-assets"
     assets.mkdir()
     fixture(assets, version, short_update=True)
@@ -2173,7 +2175,8 @@ def guide_125_device_tests(base):
     public = short.render(guide.REPO, version, "fixture", COMMIT, records, help_details=details)
     local = short.render(guide.REPO, version, "", COMMIT, records, values, details, local=True)
     converted = short.render_company(public, values)
-    for document, is_local in ((public, False), (local, True), (converted, False)):
+    powershell_blocks = {}
+    for kind, document, is_local in (("public", public, False), ("local", local, True), ("converted", converted, False)):
         guide.check_guide(document, records, details, local=is_local)
         chapter = document.split('<a id="chapter-4"></a>', 1)[1].split('<a id="chapter-5"></a>', 1)[0]
         assert "older-client" not in chapter and "older-launcher" not in chapter
@@ -2183,7 +2186,7 @@ def guide_125_device_tests(base):
         install = next(c for c in commands if "rollout-linux-install.py --new" in c)
         assert 'rollout-linux-install.py --new "$u")' in install
         assert "demo-fresh" not in document and "/dt/demo-new" not in document
-        assert document.count("✏️ 이 장비에 맞게 바꿀 값") == 3
+        assert document.count("✏️ 이 장비에 맞게 바꿀 값") == 5
         assert records["launcher-linux-x64.zip"][1] in install
         assert len(install.splitlines()) <= 8 and max(map(len, install.splitlines())) <= 100
         for broken in (
@@ -2198,6 +2201,24 @@ def guide_125_device_tests(base):
                 assert "장비" in str(error)
             else:
                 raise AssertionError("A command block without a matching device label passed.")
+        blocks = list(short.FENCE.finditer(document))
+        powershell_blocks[kind] = [command[3] for command in blocks if command[2] == "powershell"]
+        for command in blocks:
+            if command[2] == "bash" and os.name != "nt" and shutil.which("bash"):
+                subprocess.run(["bash", "-n", "-c", command[3]], check=True)
+        missing_config = re.sub(r"(?m)^\$config = .+\n", "", document, count=1)
+        sample_in_command = document.replace("pack $package", r"pack 'D:\Builds\Demo Windows.zip'", 1)
+        relative_sample = document.replace("pack $package", r"pack '.\Demo Windows.zip'", 1)
+        for broken, diagnostic in ((missing_config, "$config"), (sample_in_command, "절대 경로"),
+                                   (relative_sample, "절대 경로")):
+            assert broken != document
+            try:
+                guide.check_guide(broken, records, details, local=is_local)
+            except ValueError as error:
+                assert diagnostic in str(error), error
+            else:
+                raise AssertionError("An invalid PowerShell command passed the guide check.")
+        print(f"PASS {kind}: {len(blocks)} copy blocks checked, including {len(powershell_blocks[kind])} PowerShell")
     for program, roles in (
         ("~/bin/uedt-server enroll", (short.SERVER_DEVICE, short.LINUX_DEVICE)),
         ("uedt-linux update", (short.LINUX_DEVICE, short.SERVER_DEVICE)),
@@ -2236,6 +2257,23 @@ def guide_125_device_tests(base):
     assert f"🟦 {short.SERVER_DEVICE}** · demoops" in local
     assert f"🟧 {short.LINUX_DEVICE}** · 실제 등록 계정" in local
     if os.name == "nt":
+        block_file = base / "powershell-blocks.json"
+        block_file.write_text(json.dumps(powershell_blocks), encoding="utf-8")
+        parser = base / "parse-guide-blocks.ps1"
+        parser.write_text("""
+param([string]$Blocks)
+$ErrorActionPreference = 'Stop'
+$documents = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Blocks))
+foreach ($document in $documents.PSObject.Properties) {
+    foreach ($source in $document.Value) {
+        $tokens = $errors = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+        if ($errors.Count) { throw ("{0}: {1}" -f $document.Name, ($errors -join ' | ')) }
+    }
+}
+""", encoding="utf-8-sig")
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(parser), str(block_file)], check=True, timeout=30)
         before, _, after = short.marked(public, short.TABLE_START, short.TABLE_END)
         source = base / guide.guide_name(version)
         source.write_text(before + short.value_table(values) + after, encoding="utf-8")
@@ -2281,7 +2319,74 @@ $uedtPrep = [scriptblock]::Create([IO.File]::ReadAllText($Prepare))
                                   capture_output=True, timeout=30)
         assert rejected.returncode == 1 and not (base / "Demo Launcher").exists(), rejected
 
-    print("PASS: 1.2.5 public and local device labels, tamper rejection and shared guide with per-device inputs")
+    print(f"PASS: {version} public, local and converted guide blocks, tamper rejection and per-device inputs")
+
+
+def check_windows_placement_resume(base, prepare=None):
+    if os.name != "nt":
+        return
+    prepare = prepare or guide.REPO / "scripts/prepare-launcher-folder.ps1"
+    work = base.resolve() / "placement-resume"
+    work.mkdir()
+    archive = work / "approved.zip"
+    profile = work / "company-enrollment.json"
+    launch_files = {"UeDtLauncher.exe": b"approved EXE", "uninstall-launcher.cmd": b"approved uninstall"}
+    with zipfile.ZipFile(archive, "w") as packed:
+        for name, data in launch_files.items():
+            packed.writestr(name, data)
+    profile.write_bytes(b'{"fixture":true}')
+    version = f"1.3.0+{COMMIT}"
+    exe_sha = hashlib.sha256(launch_files["UeDtLauncher.exe"]).hexdigest()
+
+    def approved(folder):
+        receipt = {"schemaVersion": 1, "executable": str(folder / "UeDtLauncher.exe"),
+                   "build": version, "sha256": exe_sha}
+        return {**launch_files, profile.name: profile.read_bytes(),
+                "launcher-base-approval.json": json.dumps(receipt).encode("utf-8")}
+
+    def setup(folder):
+        return subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(prepare),
+             "-LauncherFolder", str(folder), "-InstallZip", str(archive), "-InstallZipSha256",
+             checksums.digest(archive), "-EnrollmentProfile", str(profile), "-ApprovedBuild", version],
+            env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True, timeout=30)
+
+    def snapshot(folder):
+        return {file.name: (file.read_bytes(), file.stat().st_mtime_ns) for file in folder.iterdir()}
+
+    for count in range(5):
+        folder = work / f"중단 후 재개 {count}"
+        folder.mkdir()
+        expected = approved(folder)
+        for name in list(expected)[:count]:
+            file = folder / name
+            file.write_bytes(expected[name])
+            os.utime(file, (1234567890, 1234567890))
+        before = snapshot(folder)
+        result = setup(folder)
+        assert result.returncode == 0 and b"OK stage=windows-setup" in result.stdout, result
+        after = snapshot(folder)
+        assert before == {name: after[name] for name in before}
+        assert after.keys() == expected.keys()
+        for name, data in expected.items():
+            actual = after[name][0]
+            if name == "launcher-base-approval.json":
+                assert json.loads(actual) == json.loads(data)
+            else:
+                assert actual == data
+
+    names = [*approved(work), "unknown.txt"]
+    for index, name in enumerate(names):
+        folder = work / f"재개 거부 {index}"
+        folder.mkdir()
+        data = approved(folder).get(name, b"unrelated")
+        (folder / name).write_bytes(b"X" + data[1:])
+        before = snapshot(folder)
+        result = setup(folder)
+        assert result.returncode == 1 and name.encode() in result.stderr, result
+        operator_error(result.stderr, "windows-setup", 1)
+        assert snapshot(folder) == before
+    print("PASS: Windows placement replay after each file, with changed and unknown files preserved")
 
 
 if __name__ == "__main__":
@@ -2291,3 +2396,4 @@ if __name__ == "__main__":
         short_guide_tests(Path(temporary))
         guide_124_tests(Path(temporary))
         guide_125_device_tests(Path(temporary))
+        check_windows_placement_resume(Path(temporary))

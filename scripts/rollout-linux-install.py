@@ -633,7 +633,7 @@ def prompt_new_install(upload):
     if name.lower() == "sample-client-01":
         raise InstallError("예시 PC 이름을 바꾸고 운영자가 배정한 이름을 입력하세요.")
     name = validate_pc_name(name, "운영자가 배정한 새 PC 이름을 입력하세요.")
-    entered = input("설치 상위 폴더 (기본값 {}): ".format(default_root)).strip()
+    entered = input("설치 상위 폴더 (Enter를 누르면 기본 경로 {}): ".format(default_root)).strip()
     root = Path(entered) if entered else default_root
     if (not root.is_absolute() or root == Path("/") or ".." in root.parts or
             any(not char.isprintable() for char in str(root)) or

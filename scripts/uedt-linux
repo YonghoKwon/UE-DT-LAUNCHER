@@ -558,6 +558,19 @@ def discover_candidates(allow_missing_config=False):
     return found
 
 
+def select_installation(candidates):
+    oprint("등록된 런처가 여러 개 있습니다. 사용할 번호를 선택하세요:")
+    for i, item in enumerate(candidates, 1):
+        oprint("  {}) {} ({})".format(i, item["launcher"], item["config"]))
+    try:
+        choice = input("번호 입력 (1-{}): ".format(len(candidates))).strip()
+    except (EOFError, KeyboardInterrupt):
+        raise CliError("취소했습니다.", 130)
+    if not re.fullmatch(r"[0-9]{1,9}", choice) or not (1 <= int(choice) <= len(candidates)):
+        raise CliError("잘못된 번호입니다.", 2)
+    return int(choice) - 1
+
+
 def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_config=False, save_if_single=True,
                    auto_fix_config_mode=False, confirm_discovered=False):
     """Resolve (launcher, config), with optional operator confirmation for discovered paths."""
@@ -591,6 +604,10 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
     # Check saved state first
     saved = load_saved_state()
     if saved and saved["installations"]:
+        if confirm_discovered and len(saved["installations"]) > 1:
+            candidates = saved["installations"]
+            chosen = candidates[select_installation(candidates)]
+            return checked_pair(chosen["launcher"], chosen["config"])
         idx = saved["active"]
         entry = saved["installations"][idx]
         lp = Path(entry["launcher"])
@@ -636,16 +653,7 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
             eprint("  {}) {} ({})".format(i, item["launcher"], item["config"]))
         raise CliError("여러 등록 중 하나를 선택해야 합니다.", 2)
 
-    oprint("등록된 런처가 여러 개 있습니다. 사용할 번호를 선택하세요:")
-    for i, item in enumerate(candidates, 1):
-        oprint("  {}) {} ({})".format(i, item["launcher"], item["config"]))
-    try:
-        choice = input("번호 입력 (1-{}): ".format(len(candidates))).strip()
-    except (EOFError, KeyboardInterrupt):
-        raise CliError("취소했습니다.", 130)
-    if not choice.isdigit() or not (1 <= int(choice) <= len(candidates)):
-        raise CliError("잘못된 번호입니다.", 2)
-    idx = int(choice) - 1
+    idx = select_installation(candidates)
     chosen = candidates[idx]
     checked_pair(chosen["launcher"], chosen["config"])
     save_state(candidates, idx)
@@ -1589,7 +1597,7 @@ COMMANDS = {
     ),
     ("update",): Command(
         cmd_update, "변경", "런처 갱신과 온라인 점검",
-        "배포된 새 런처를 적용할 때",
+        "무인 업데이트는 --launcher와 --config를 함께 지정",
         "이전 권한 정리 → 런처 갱신 두 단계 실행 → 활성 버전·연결 확인",
         (), ("update",), "OK active=… doctor=ok (활성 슬롯 확인 시 log=… 추가)",
     ),

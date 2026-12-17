@@ -201,7 +201,7 @@ PC를 등록하기 전에 [8장 첫 PC용 배포 준비](#first-server-apps)의 
 
 [장비 · 계정] Linux 런처 클라이언트 Bash · `실제 등록 계정`
 
-1장이 끝난 뒤 SSH에서 `hostname`과 `id -un`을 실행해 업데이트할 Linux 런처 클라이언트와 기존 등록 계정에 접속했는지 확인합니다. `uedt-linux status`로 기존 런처와 설정 경로를 확인합니다. **등록된 런처가 여러 개 있습니다**가 표시될 때만 `uedt-linux setup`에서 대상을 선택하고 업데이트 명령을 다시 실행합니다.
+1장이 끝난 뒤 SSH에서 `hostname`과 `id -un`을 실행해 업데이트할 Linux 런처 클라이언트와 기존 등록 계정에 접속했는지 확인합니다. `uedt-linux status`로 기존 런처와 설정 경로를 확인합니다. 경로가 다른 등록을 가리키거나 여러 등록이 표시되면 `uedt-linux setup`에서 대상을 고르고 `uedt-linux status`로 경로를 다시 확인합니다. 1.2.5 도구는 업데이트를 시작하기 전에 대상을 묻지 않을 수 있으므로 위 경로를 먼저 대조합니다.
 
 ```bash
 # [Linux 런처 클라이언트] 실제 등록 계정
@@ -210,7 +210,7 @@ uedt-linux update
 
 정상 화면 · `OK active={{VERSION}} doctor=ok log=...`
 
-최신 도구가 기본 런처와 등록 설정을 표시하면 이 장비의 경로를 확인하고 `y`를 입력합니다. **다른 런처 업데이트가 진행 중입니다**가 나오면 작업이 끝난 뒤 같은 명령을 실행합니다. 명령이 PATH에 없으면 `~/bin/uedt-linux update`를 씁니다.
+최신 도구에서 저장된 등록이 여러 개 표시되면 이번에 올릴 런처와 설정의 번호를 고릅니다. 등록이 하나이고 기본 런처와 등록 설정이 표시되면 이 장비의 경로를 확인하고 `y`를 입력합니다. **다른 런처 업데이트가 진행 중입니다**가 나오면 작업이 끝난 뒤 같은 명령을 실행합니다. 명령이 PATH에 없으면 `~/bin/uedt-linux update`를 씁니다.
 
 여기까지 하면 이 장은 끝입니다.
 
@@ -247,7 +247,7 @@ uedt-linux update
 
 [장비 · 계정] Linux 런처 클라이언트 · `실제 등록 계정`
 
-x86-64, glibc 2.28 이상, Python 3과 `readelf`가 필요합니다. 두 서버의 계정명이 같아도 접속 장비를 확인합니다.
+x86-64, glibc 2.28 이상, Python 3과 `readelf`가 필요합니다. 여러 Linux 런처 클라이언트의 계정명이 같아도 접속 장비를 확인합니다.
 새 서버의 첫 PC라면 [8장 첫 PC용 배포 준비](#first-server-apps)의 1~3번을 마쳤는지 확인합니다.
 기존 서버에서 새 앱을 처음 실행할 PC라면 [8장](#8-3d-앱-패키지-올리기와-등록) 6/7에서 해당 앱의 권장판을 지정한 뒤 진행합니다.
 
@@ -289,7 +289,7 @@ Linux 패키징 배포 서버의 **등록 프로필 저장**에 방금 표시된
 
 [장비 · 계정] Linux 런처 클라이언트 Bash · `실제 등록 계정`
 
-등록에 사용할 계정으로 접속하고 아래 블록을 실행합니다. 운영자에게 배정받은 PC 이름을 입력하고 상위 폴더를 확인합니다. 화면의 호스트, 계정, PC 이름과 설치 폴더가 맞으면 `y`를 입력합니다. 중단 뒤에는 같은 PC 이름과 경로를 입력해 이어갑니다. 설정 파일은 표시된 설치 폴더의 `launcher.config.json`입니다.
+등록에 사용할 계정으로 접속하고 아래 블록을 실행합니다. 운영자에게 배정받은 PC 이름을 입력하고 설치 상위 폴더를 확인합니다. 이때 Enter를 누르면 화면에 나온 로그인 계정의 기본 경로를 사용합니다. 화면의 호스트, 계정, PC 이름과 설치 폴더가 맞으면 `y`를 입력합니다. 중단 뒤에는 같은 PC 이름과 경로를 입력해 이어갑니다. 설정 파일은 표시된 설치 폴더의 `launcher.config.json`입니다.
 
 ```bash
 # [Linux 런처 클라이언트] 실제 등록 계정
@@ -373,7 +373,7 @@ app_dir='/data/demo-app'
 - 단순 폴더나 짧은 폴더는 `단순 폴더` 또는 `짧은 폴더` 줄이 현재 경로입니다. `단순 폴더 /data/demo-app`과 `짧은 폴더 /dt/uedt/demo-city-fix2/app/demo-city/linux-x64`는 현재 경로 예시입니다. `직전 설치 폴더 /data/demo-app.previous`는 이전판 보관 위치입니다.
 - 버전별 구조에서 `버전별 폴더`는 상위 폴더입니다. 정확한 배포를 지정해 `선택한 배포 경로`가 표시되면 그 경로를 확인합니다. 권장판을 쓰는 등록은 `트랙 demo-city/prod/stable/linux-x64`와 `버전별 폴더 /dt/uedt/demo-city-fix2/versioned-apps`처럼 트랙과 상위 폴더를 확인합니다. `~/bin/uedt-linux disk status`에서 내려받은 버전의 항목(예: `demo-city · prod/stable · 1.0.0`) 아래로 가서, 현재 상위 폴더에 속하는 경로(예: `/dt/uedt/demo-city-fix2/versioned-apps/demo-city/prod/stable/1.0.0/linux-x64`)를 기록합니다. 목록의 `이전 버전 보관` 항목은 이전판입니다.
 
-가동 중인 서버는 여기서 끝내고 PC 이름, 현재 설치 경로, 마지막 `OK` 줄과 로그 경로를 기록합니다.
+가동 중인 Linux 런처 클라이언트는 여기서 끝내고 PC 이름, 현재 설치 경로, 마지막 `OK` 줄과 로그 경로를 기록합니다.
 
 여기까지 하면 이 장은 끝입니다.
 
@@ -562,6 +562,7 @@ if ($true) {
 
 ```powershell
 # [Windows 런처 클라이언트] 관리자 계정
+$uedtPrep = Get-Variable -Name uedtPrep -ValueOnly -ErrorAction SilentlyContinue
 if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 대조하고 OK를 확인하세요.' } else {
   & $uedtPrep -PromptForDevice
 }
@@ -569,12 +570,13 @@ if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 
 
 정상 화면 · `✅ 업데이트 폴더 권한 확인 완료 · ...`
 
-관리자 창을 닫고 실제 사용자로 로그인합니다. 그 사용자의 일반 PowerShell에서 ZIP과 프로필이 있는 폴더로 이동해 위의 해시 대조 블록을 다시 실행합니다. `OK`를 확인한 같은 창에서 아래 절차를 진행하고 준비한 폴더를 입력합니다. 실행 계정은 현재 로그인에서 읽습니다. 성공 뒤 2/4로 돌아갑니다.
+관리자 창을 닫고 실제 사용자로 로그인합니다. 그 사용자의 일반 PowerShell에서 ZIP과 프로필이 있는 폴더로 이동해 위의 해시 대조 블록을 다시 실행합니다. `OK`를 확인한 같은 창에서 아래 절차를 진행하고 준비한 폴더를 입력합니다. 실행 계정은 현재 로그인에서 읽습니다. 배치가 중단됐다면 같은 ZIP과 프로필로 같은 폴더를 지정합니다. 남은 파일이 승인 자료와 다르거나 모르는 파일이 있으면 화면의 파일 이름을 확인하고 새 빈 폴더를 고릅니다. 성공 뒤 2/4로 돌아갑니다.
 
 ```powershell
 # [Windows 런처 클라이언트] 실행 계정
 $sha = '{{WINDOWS_SHA}}'
 $build = '{{VERSION}}+{{COMMIT}}'
+$uedtPrep = Get-Variable -Name uedtPrep -ValueOnly -ErrorAction SilentlyContinue
 if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 대조하고 OK를 확인하세요.' } else {
   & $uedtPrep -PromptForDevice -Start `
     -InstallZip "$PWD\launcher-win-x64.zip" -InstallZipSha256 $sha -ApprovedBuild $build `
@@ -612,7 +614,7 @@ if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 
 
 - 서버 파일 6개는 `~/uedt-upload` 한 곳에 바이너리로 올립니다. 가이드에 적힌 버전과 파일명이 같아야 합니다.
 - 서버와 Linux는 장에 적힌 계정을 사용합니다. 계정을 바꿀 때 서버는 `su - demo-server-user`, Linux 런처 클라이언트는 해당 장비의 등록 계정으로 전환합니다.
-- 서버나 Linux 런처 클라이언트에서 반영이 중단되면 같은 계정에서 같은 반영 명령을 다시 실행합니다. 4장에서 처음 등록한 Linux는 같은 스트리밍 서버에 등록 계정으로 돌아가 [4장의 해당 단계](#4-linux-런처-클라이언트-처음-설치)를 다시 확인합니다. Windows에서는 [5장](#5-windows-런처-클라이언트-업데이트)의 업데이트 확인을 사용합니다. 확인이 끝날 때까지 기존 파일을 옮기지 마세요.
+- 서버나 Linux 런처 클라이언트에서 반영이 중단되면 같은 계정에서 같은 반영 명령을 다시 실행합니다. 4장에서 처음 등록한 Linux는 같은 Linux 런처 클라이언트에 등록 계정으로 돌아가 [4장의 해당 단계](#4-linux-런처-클라이언트-처음-설치)를 다시 확인합니다. Windows에서는 [5장](#5-windows-런처-클라이언트-업데이트)의 업데이트 확인을 사용합니다. 확인이 끝날 때까지 기존 파일을 옮기지 마세요.
 - 서버 키 백업은 암호화 상태로 서버 밖 승인 저장소에 보관합니다.
 - 제거와 서버·앱 권장판 복구는 [10장](#10-제거와-복구)을 사용합니다. 일반 반영이 끝나면 해당 장의 끝 표시에서 멈춥니다.
 - 회사용 가이드와 저장된 회사 값은 사내 승인 경로에만 둡니다.
@@ -649,10 +651,15 @@ if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 
 [장비 · 계정] Windows 런처 클라이언트 · 런처를 쓰던 계정
 
 실패 단계, 종료 코드, 화면의 지원 ID와 로그 경로를 기록합니다. 오류 묶음은 `===== 오류`부터 `===== 끝 =====`까지 복사합니다. 공유 전에 로그에 키·암호·토큰이 없는지 확인하고 승인된 채널을 사용합니다.
-Windows에서 **업데이트 확인**의 버전·활성 슬롯·온라인 상태·지원 ID를 전달합니다. 지원 담당자가 정밀 확인을 요청하면 승인 활성 EXE와 설정의 절대 경로, 승인 버전과 전체 커밋을 각각 `$active`, `$config`, `$version`, `$commit`에 넣고 실행합니다.
+Windows에서 **업데이트 확인**의 버전·활성 슬롯·온라인 상태·지원 ID를 전달합니다. 지원 담당자가 정밀 확인을 요청하면 아래 값을 대조한 뒤 실행합니다.
 
 ```powershell
 # [Windows 런처 클라이언트] 로그인한 Windows 계정
+$active = 'D:\Example\UeDtLauncher.exe'
+$config = 'D:\Example\launcher.config.json'
+$version = '{{VERSION}}'
+$commit = '{{COMMIT}}'
+# 여기부터는 그대로
 & $active update-check --expect $version --commit $commit --config $config
 ```
 
@@ -786,11 +793,13 @@ uedt-server app status
 
 [장비 · 계정] Windows 개발 PC PowerShell 5.1 · UE 패키지를 만든 계정
 
-승인된 EXE 폴더에서 작은따옴표 안 경로를 실제 UE ZIP 또는 폴더로 바꿔 실행합니다. 이름에 `%이름%`이 들어가면 탐색기에서 끌어다 놓거나 이 PowerShell 명령을 사용합니다. 요약의 원본 경로를 확인하고 2/7로 이어갑니다.
+승인된 EXE 폴더에서 아래 경로를 바꿔 실행합니다. 이름에 `%이름%`이 들어가면 탐색기에서 끌어다 놓거나 이 PowerShell 명령을 사용합니다. 요약의 원본 경로를 확인하고 2/7로 이어갑니다.
 
 ```powershell
 # [개발 PC] UE 패키지를 만든 계정
-.\UeDtLauncher.exe pack 'D:\Builds\Demo Windows.zip' | Out-Host
+$package = 'D:\Builds\Demo Windows.zip'
+# 여기부터는 그대로
+.\UeDtLauncher.exe pack $package | Out-Host
 ```
 
 정상 화면 · **FTP로 올릴 파일 2개**와 SHA-256의 앞뒤 8자리
@@ -799,7 +808,7 @@ uedt-server app status
 
 [장비 · 계정] Linux 검증 PC Bash · `실제 등록 계정`
 
-4장에서 새로 등록한 PC는 그 스트리밍 서버에 등록 계정으로 돌아가 [4장의 확인·실행](#88-내려받고-설치-위치-확인)을 사용합니다. 아래 블록은 기존 등록용입니다. 이 장비의 등록 계정으로 로그인합니다. 등록이 여러 개면 `uedt-linux setup`에서 같은 프로젝트·트랙의 등록을 고릅니다. `exact` 등록에서는 게시 버전을 확인한 뒤 실행하고, 권장판을 쓰는 등록에서는 6/7 직후 실행합니다. 개발용 앱은 해당 트랙으로 등록한 개발자 PC와 `exact` 등록에서 먼저 확인합니다.
+4장에서 새로 등록한 PC는 그 Linux 런처 클라이언트에 등록 계정으로 돌아가 [4장의 확인·실행](#88-내려받고-설치-위치-확인)을 사용합니다. 아래 블록은 기존 등록용입니다. 이 장비의 등록 계정으로 로그인합니다. 등록이 여러 개면 `uedt-linux setup`에서 같은 프로젝트·트랙의 등록을 고릅니다. `exact` 등록에서는 게시 버전을 확인한 뒤 실행하고, 권장판을 쓰는 등록에서는 6/7 직후 실행합니다. 개발용 앱은 해당 트랙으로 등록한 개발자 PC와 `exact` 등록에서 먼저 확인합니다.
 
 ```bash
 # [Linux 런처 클라이언트] 실제 등록 계정
@@ -891,7 +900,7 @@ uedt-server app grants --track "$track"
 
 [장비 · 계정] 기존 Linux 런처 클라이언트 Bash · `실제 등록 계정`
 
-4장에서 신규 등록한 Linux에서 아래 명령을 확인할 때는 그 스트리밍 서버에 `실제 등록 계정`로 들어갑니다.
+4장에서 신규 등록한 Linux에서 아래 명령을 확인할 때는 그 Linux 런처 클라이언트에 등록 계정으로 들어갑니다.
 
 | 명령 | 언제 쓰고 무엇이 바뀌나요 | 예시 또는 실행 위치 | 정상 마지막 줄 |
 |---|---|---|---|
