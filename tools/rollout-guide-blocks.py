@@ -35,7 +35,7 @@ def linux_new_install_step(archive_sha):
     return r"""(u=~/uedt-upload; trap 'exit 1' HUP INT TERM
 umask 077; [[ $EUID != 0 ]]&&t=$(mktemp -d ~/.uedt-install.XXXXXXXX)&&trap 'rm -rf -- "$t"' EXIT &&
 z=$u/launcher-linux-x64.zip&&[[ -f $z ]]&&cp -P -- "$z" "$t/z"&&cd "$t"&&[[ -f z && ! -L z ]] &&
-echo '{sha}  z'|sha256sum -c --strict &&
+echo '{sha}  z'|sha256sum -c --strict --quiet &&
 python3 -IBm zipfile -e z . && python3 -IB rollout-linux-install.py --new "$u")""".replace("{sha}", archive_sha)
 
 

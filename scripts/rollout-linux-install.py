@@ -186,7 +186,7 @@ def validate_pc_name(name, required_message):
     if not name:
         raise InstallError(required_message)
     if name.lower() in PLACEHOLDER_NAMES:
-        raise InstallError("자리표시값({})은 사용할 수 없습니다. 운영자가 배정한 실제 PC 이름을 pc_name에 입력한 뒤 다시 실행하세요.".format(name))
+        raise InstallError("자리표시값({})을 운영자가 배정한 실제 PC 이름으로 바꾸고 다시 실행하세요.".format(name))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}", name) or name.endswith("."):
         raise InstallError("운영자가 배정한 영문·숫자로 시작하는 PC 이름을 확인하세요.")
     return name
