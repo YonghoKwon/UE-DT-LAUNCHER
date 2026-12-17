@@ -31,6 +31,14 @@ BUILD_HOME = STORE / "CompanyBuild"
 SITE_VALUES = STORE / "CompanyRollout/site-values.json"
 POWERSHELL = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
 DEFAULT_VERSION = (REPO / "packaging/company-local-version.txt").read_text(encoding="ascii").strip()
+PUBLISH_PROGRESS = {
+    "server": "Linux 패키징 배포 서버 파일",
+    "cli": "Linux 명령줄 도구",
+    "linux": "Linux 런처 클라이언트 일반 에디션 파일",
+    "linux-developer": "Linux 런처 클라이언트 개발자 에디션 파일",
+    "windows": "Windows 런처 클라이언트 일반 에디션 파일",
+    "windows-developer": "Windows 런처 클라이언트 개발자 에디션 파일",
+}
 
 
 def outside_repo(path):
@@ -250,14 +258,15 @@ def build_payloads(work, tools, version, sdk_version):
     assets = work / "assets"
     assets.mkdir()
     for target in TARGETS:
-        print(f"{target.name} 게시", flush=True)
+        message = f"개발 PC에서 {PUBLISH_PROGRESS[target.name]} 만드는 중"
+        print(message, flush=True)
         restore_target(dotnet, target, source, env, config, offline)
         run_build_step([dotnet, "publish", target.project_path(), "--no-restore", "--disable-build-servers",
                         "--runtime", target.rid,
                         *target.properties(), f"-p:LauncherVersion={version}", "-p:LauncherOfficialBuild=false",
                         f"-p:LauncherCompanyPortableBuild={str(target.single_file).lower()}",
                         f"-p:SourceRevisionId={commit}", "-p:LauncherReleasePrivacy=true", "-o", publish / target.name],
-                       source, env, f"{target.name} 게시")
+                       source, env, message)
     reader_output = work / "metadata-reader"
     reader = reader_output / "CompanyReleaseMetadata.dll"
     restore_step(dotnet, ["restore", READER_PROJECT, "--disable-build-servers",
@@ -332,6 +341,8 @@ def main():
     args = parser.parse_args()
     if os.name != "nt":
         raise ValueError("Windows x64 PowerShell에서 실행하세요.")
+    if args.version is not None:
+        validate_local_version(args.version)
     if args.nuget_config:
         try:
             args.nuget_config = args.nuget_config.resolve(strict=True)
@@ -363,12 +374,16 @@ def main():
     return 0
 
 
+def validate_local_version(version):
+    if not VERSION.fullmatch(version) or tuple(map(int, version.split("."))) < (1, 2, 5):
+        raise ValueError("회사 로컬 빌드는 1.2.5 이상 숫자 버전을 지정하세요.")
+
+
 def build_release(args, work, tools, sdk_version):
     version = args.version
     if version is None:
         version = input(f"빌드 버전 [{DEFAULT_VERSION}] ").strip() or DEFAULT_VERSION
-    if version is not None and (not VERSION.fullmatch(version) or tuple(map(int, version.split("."))) < (1, 2, 4)):
-        raise ValueError("회사 로컬 빌드는 1.2.4 이상 숫자 버전을 지정하세요.")
+        validate_local_version(version)
     default_output = BUILD_HOME / f"release-{version}-{datetime.now():%Y%m%d-%H%M%S}"
     output_arg = args.output
     if output_arg is None:

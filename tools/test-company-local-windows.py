@@ -87,11 +87,10 @@ $repo = $env:UEDT_PROBE_REPO
 $root = $env:UEDT_PROBE_ROOT
 $tokens = $null
 $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile(
-    (Join-Path $repo 'scripts/build-company-local.ps1'), [ref]$tokens, [ref]$errors)
+$entry = if ($env:UEDT_PROBE_SCRIPT) { $env:UEDT_PROBE_SCRIPT } else { Join-Path $repo 'scripts/build-company-local.ps1' }
+$ast = [Management.Automation.Language.Parser]::ParseFile($entry, [ref]$tokens, [ref]$errors)
 if ($errors) { throw ($errors -join '\n') }
-foreach ($name in 'Invoke-ToolProbe', 'Find-CompanyTool', 'Get-CompanyToolCandidates') {
-    $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     . ([scriptblock]::Create($node.Extent.Text))
 }
 $fixture = Join-Path $root 'probe.exe'
@@ -99,12 +98,37 @@ Add-Type -OutputAssembly $fixture -OutputType ConsoleApplication -TypeDefinition
 using System;
 using System.IO;
 using System.Reflection;
+using System.Diagnostics;
+using System.Threading;
 public static class Probe {
     public static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "hold-pipe") {
+            Thread.Sleep(13500);
+            return 0;
+        }
         if (args.Length == 0 || Environment.GetEnvironmentVariable("PYTHON_MANAGER_AUTOMATIC_INSTALL") != "false")
             return 9;
-        string folder = Path.GetFileName(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
+        string executable = Assembly.GetExecutingAssembly().Location;
+        string folder = Path.GetFileName(Path.GetDirectoryName(executable));
+        if (File.Exists(Path.Combine(Path.GetDirectoryName(executable), "fail"))) return 1;
+        if (Path.GetFileName(executable) == "dotnet.exe") {
+            Console.WriteLine(" RID: win-x64\n  8.0.428 [fixture]");
+            return 0;
+        }
         switch (folder) {
+            case "held-pipe":
+                using (Process child = Process.Start(new ProcessStartInfo(executable, "hold-pipe") {
+                    UseShellExecute = false, CreateNoWindow = true
+                })) { }
+                break;
+            case "PythonBackup":
+                File.WriteAllText(Path.Combine(Path.GetDirectoryName(executable), "executed"), "executed");
+                break;
+            case "missing-stdlib":
+                if (Array.Exists(args, arg => arg.Contains("ssl"))) return 1;
+                break;
+            case "fails":
+                return 1;
             case "stub":
                 Console.Error.WriteLine("Python was not found; run without arguments to install from the Microsoft Store.");
                 return 1;
@@ -115,13 +139,15 @@ public static class Probe {
                 Console.WriteLine("3.14.7 win32");
                 return 0;
             default:
-                Console.WriteLine("3.15.3 win-amd64");
-                return 0;
+                break;
         }
+        Console.WriteLine("3.15.3 win-amd64");
+        return 0;
     }
 }
 '@
-$paths = foreach ($relative in 'Microsoft/WindowsApps/stub', 'old', 'x86', 'Microsoft/WindowsApps/saved alias') {
+$paths = foreach ($relative in 'Microsoft/WindowsApps/stub', 'old', 'x86', 'Microsoft/WindowsApps/saved alias',
+             'held-pipe', 'PythonBackup', 'Python315', 'fails', 'missing-stdlib') {
     $directory = Join-Path $root $relative
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     $destination = Join-Path $directory 'python.exe'
@@ -138,6 +164,99 @@ $good = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -S
 if ($good.Path -ne $paths[3] -or $good.Excluded.Count) { throw 'Stored PATH did not select the working x64 alias.' }
 $only = Find-CompanyTool Python @($paths[3])
 if ($only.Path -ne $paths[3]) { throw 'A working WindowsApps alias was rejected.' }
+
+$scenario = $env:UEDT_PROBE_SCENARIO
+if (!$scenario -or $scenario -eq 'pipe') {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $bounded = Find-CompanyTool Python @($paths[4], $paths[3])
+    if ($bounded.Path -ne $paths[3] -or $watch.Elapsed.TotalSeconds -gt 20) {
+        throw "Probe did not advance after its child held the pipes ($($watch.Elapsed.TotalSeconds)s)."
+    }
+    Write-Output "PASS inherited output handles were bounded ($($watch.Elapsed.TotalSeconds)s)."
+}
+if (!$scenario -or $scenario -eq 'candidates') {
+    $env:PATH = ''
+    if (Get-Command Get-PythonInstallFolders -ErrorAction SilentlyContinue) {
+        $folders = @(Get-PythonInstallFolders @($root))
+        $candidates = @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Registered @($paths[7]) `
+            -Aliases @((Split-Path -Parent $paths[3])) -StandardFolders $folders)
+    } else {
+        $folders = @(Get-ChildItem -LiteralPath $root -Directory -Filter 'Python*' | Select-Object -ExpandProperty FullName)
+        $candidates = @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Folders $folders -Executables @($paths[7]))
+    }
+    $choice = Find-CompanyTool Python $candidates
+    if ($choice.Path -ne $paths[3] -or $candidates[0] -ne $paths[7] -or $paths[5] -in $candidates -or
+        (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $paths[5]) 'executed'))) {
+        throw 'The Backup executable was probed or the registered/alias priority was wrong.'
+    }
+    foreach ($incomplete in 'C:foo', '\foo', 'relative') {
+        if (Test-AbsoluteToolPath $incomplete) { throw "Accepted incomplete path $incomplete." }
+    }
+    Write-Output 'PASS registry precedes aliases and standard directories. Backup was never executed.'
+}
+if (!$scenario -or $scenario -eq 'recovery') {
+    $broken = Find-CompanyTool Python @($paths[7], $paths[8], $paths[3])
+    if ($broken.Path -ne $paths[3]) { throw 'Python with missing standard library was accepted.' }
+}
+if (!$scenario -or $scenario -eq 'install') {
+    $sdkVersion = '8.0.428'
+    $store = Join-Path $root 'fixture-profile'
+    $buildHome = Join-Path $store 'CompanyBuild'
+    $toolsRoot = Join-Path $buildHome 'tools'
+    $pySlot = Join-Path $toolsRoot 'python-test'
+    $sdkSlot = Join-Path $toolsRoot 'sdk-test'
+    New-Item -ItemType Directory -Path $pySlot,$sdkSlot -Force | Out-Null
+    Copy-Item -LiteralPath $fixture -Destination (Join-Path $sdkSlot 'dotnet.exe')
+    New-Item -ItemType File -Path (Join-Path $sdkSlot 'fail') | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $pyInput = Join-Path $root 'py-input'
+    $sdkInput = Join-Path $root 'sdk-input'
+    New-Item -ItemType Directory -Path (Join-Path $pyInput 'tools'), $sdkInput -Force | Out-Null
+    Copy-Item -LiteralPath $fixture -Destination (Join-Path $pyInput 'tools/python.exe')
+    Copy-Item -LiteralPath $fixture -Destination (Join-Path $sdkInput 'dotnet.exe')
+    $script:archives = @{}
+    $script:downloads = @()
+    function New-TestPackage($label, $executable, $inputDirectory) {
+        $archive = Join-Path $root "$label.zip"
+        [IO.Compression.ZipFile]::CreateFromDirectory($inputDirectory, $archive)
+        $script:archives[$label] = $archive
+        return @{ label = $label; executable = $executable; url = $label; algorithm = 'SHA256'
+                  bytes = (Get-Item -LiteralPath $archive).Length; hash = (Get-FileHash -LiteralPath $archive).Hash }
+    }
+    function Invoke-WebRequest {
+        param($Uri, [switch]$UseBasicParsing, $OutFile, $TimeoutSec)
+        $script:downloads += $Uri
+        if ($Uri -eq 'SDK' -and @($script:downloads | Where-Object { $_ -eq 'SDK' }).Count -eq 1) {
+            throw 'Fixture blocked SDK download'
+        }
+        Copy-Item -LiteralPath $script:archives[$Uri] -Destination $OutFile
+    }
+    $pyPackage = New-TestPackage Python 'tools/python.exe' $pyInput
+    $sdkPackage = New-TestPackage SDK 'dotnet.exe' $sdkInput
+    $pyDestination = if (Get-Command New-BuildToolDestination -ErrorAction SilentlyContinue) {
+        New-BuildToolDestination $pySlot
+    } else { $pySlot }
+    $null = Install-BuildTool $pyPackage $pyDestination
+    $sdkDestination = New-BuildToolDestination $sdkSlot
+    try {
+        $null = Install-BuildTool $sdkPackage $sdkDestination
+        throw 'The fixture SDK download should fail on its first attempt.'
+    } catch {
+        if ($script:downloads[-1] -ne 'SDK' -or (Test-Path -LiteralPath $sdkDestination)) { throw }
+    }
+    $reused = Find-CompanyTool Python @(Get-CachedToolPaths $pySlot $pyPackage.executable)
+    if ($reused.Path -ne (Join-Path $pyDestination $pyPackage.executable)) { throw 'Prepared Python was not reused.' }
+    $sdkDestination = New-BuildToolDestination $sdkSlot
+    $null = Install-BuildTool $sdkPackage $sdkDestination
+    $repaired = Find-CompanyTool SDK @(Get-CachedToolPaths $sdkSlot $sdkPackage.executable)
+    if ($repaired.Path -ne (Join-Path $sdkDestination $sdkPackage.executable) -or
+        ($script:downloads -join ' ') -ne 'Python SDK SDK' -or
+        !(Test-Path -LiteralPath $pySlot -PathType Container) -or
+        !(Test-Path -LiteralPath (Join-Path $sdkSlot 'fail'))) {
+        throw 'Tool repair did not preserve the two old slots or redownloaded the working Python.'
+    }
+    Write-Output 'PASS empty Python slot, failing SDK slot, partial preparation and retry.'
+}
 $storeStub = Join-Path $env:LOCALAPPDATA 'Microsoft/WindowsApps/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe/python.exe'
 if (Test-Path -LiteralPath $storeStub -PathType Leaf) {
     $result = Find-CompanyTool Python @($storeStub)
@@ -200,6 +319,9 @@ def main():
     if os.name != "nt":
         raise SystemExit("This proof runs on Windows.")
     work_directory_permissions()
+    unsupported = subprocess.run([sys.executable, REPO / "tools/build-company-local.py", "--version", "1.2.4"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
+    assert unsupported.returncode == 1 and "1.2.5 이상" in unsupported.stderr, unsupported
     if sys.argv[1:] == ["--acl-only"]:
         return
     system = Path(os.environ["SystemRoot"])

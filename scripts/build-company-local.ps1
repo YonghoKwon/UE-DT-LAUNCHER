@@ -55,20 +55,31 @@ function Invoke-ToolProbe {
     $start.EnvironmentVariables['DOTNET_CLI_TELEMETRY_OPTOUT'] = '1'
     $start.EnvironmentVariables['DOTNET_GENERATE_ASPNET_CERTIFICATE'] = 'false'
     $process = $null
+    $limit = 12000
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
         $process = [Diagnostics.Process]::Start($start)
         $process.StandardInput.Close()
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit(12000)) {
-            $process.Kill()
+        if (!$process.WaitForExit([Math]::Max(0, $limit - [int]$timer.ElapsedMilliseconds))) {
+            try { $process.Kill() } catch [InvalidOperationException] { }
+            return [pscustomobject]@{ Code = -1; Output = ''; Error = '' }
+        }
+        $readers = [Threading.Tasks.Task[]]@($stdout, $stderr)
+        if (![Threading.Tasks.Task]::WaitAll($readers, [Math]::Max(0, $limit - [int]$timer.ElapsedMilliseconds)) -or
+            $timer.ElapsedMilliseconds -ge $limit) {
             return [pscustomobject]@{ Code = -1; Output = ''; Error = '' }
         }
         return [pscustomobject]@{ Code = $process.ExitCode; Output = $stdout.Result.Trim(); Error = $stderr.Result.Trim() }
-    } catch [ComponentModel.Win32Exception] {
+    } catch [ComponentModel.Win32Exception], [InvalidOperationException], [AggregateException], [IO.IOException] {
         return [pscustomobject]@{ Code = -1; Output = ''; Error = '' }
     } finally {
-        if ($process) { $process.Dispose() }
+        if ($process) {
+            $process.StandardOutput.Dispose()
+            $process.StandardError.Dispose()
+            $process.Dispose()
+        }
     }
 }
 
@@ -80,7 +91,8 @@ function Find-CompanyTool {
         switch ($Kind) {
             'Python' {
                 if ([IO.Path]::GetFileName($path) -ieq 'py.exe') { $launcher = @('-3') }
-                $probe = Invoke-ToolProbe $path (($launcher + @('-I -c "import sys,sysconfig; print(sys.version.split()[0],sysconfig.get_platform())"')) -join ' ')
+                $pythonProbe = '-I -c "import argparse,ctypes,hashlib,json,ssl,subprocess,tarfile,urllib.request,zipfile,zlib,sys,sysconfig; print(sys.version.split()[0],sysconfig.get_platform())"'
+                $probe = Invoke-ToolProbe $path (($launcher + @($pythonProbe)) -join ' ')
                 if ($probe.Code -eq 0 -and $probe.Output -match '^(\d+)\.(\d+)\.\S+ (win\S+)$') {
                     if ($Matches[1] -eq 3 -and [int]$Matches[2] -ge 10 -and $Matches[3] -eq 'win-amd64') {
                         return @{ Path = $path; Launcher = $launcher; Excluded = @() }
@@ -112,11 +124,37 @@ function Find-CompanyTool {
     return @{ Path = ''; Launcher = @(); Excluded = @($excluded | Select-Object -First 3) }
 }
 
+function Test-AbsoluteToolPath {
+    param([string]$Path)
+    return $Path -match '^(?:[A-Z]:[\\/]|\\\\[^.?\\/][^\\/]*[\\/][^\\/]+(?:[\\/]|$))'
+}
+
+function Get-ToolPathsInFolders {
+    param([string[]]$Names, [string[]]$Folders)
+    foreach ($folder in $Folders) {
+        if (Test-AbsoluteToolPath $folder) {
+            foreach ($name in $Names) { [IO.Path]::Combine($folder, $name) }
+        }
+    }
+}
+
+function Get-PythonInstallFolders {
+    param([string[]]$Parents)
+    foreach ($parent in $Parents) {
+        if (!(Test-AbsoluteToolPath $parent)) { continue }
+        Get-ChildItem -LiteralPath $parent -Directory -Filter 'Python*' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^Python ?3(?:\.\d+|\d{1,2})(?:-32|-64|-arm64)?$' } |
+            Select-Object -ExpandProperty FullName
+    }
+}
+
 function Get-CompanyToolCandidates {
     param(
         [string[]]$Names,
-        [string[]]$Folders,
-        [string[]]$Executables,
+        [string[]]$Registered,
+        [string[]]$Aliases,
+        [string[]]$Cached,
+        [string[]]$StandardFolders,
         [string[]]$SavedPaths = @([Environment]::GetEnvironmentVariable('Path', 'User'),
                                 [Environment]::GetEnvironmentVariable('Path', 'Machine'))
     )
@@ -126,14 +164,78 @@ function Get-CompanyToolCandidates {
         }
     }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $paths = foreach ($folder in @($foldersFromPath) + $Folders) {
-        if ($folder -and [IO.Path]::IsPathRooted($folder)) {
-            foreach ($name in $Names) { [IO.Path]::Combine($folder, $name) }
+    $paths = @(
+        Get-ToolPathsInFolders $Names $foldersFromPath
+        $Registered
+        Get-ToolPathsInFolders $Names $Aliases
+        $Cached
+        Get-ToolPathsInFolders $Names $StandardFolders
+    )
+    foreach ($path in $paths) {
+        if (!(Test-AbsoluteToolPath $path)) { continue }
+        try {
+            $absolute = [IO.Path]::GetFullPath($path)
+        } catch [ArgumentException], [NotSupportedException], [IO.PathTooLongException] {
+            continue
+        }
+        if ($seen.Add($absolute) -and
+            (Test-Path -LiteralPath $absolute -PathType Leaf -ErrorAction SilentlyContinue)) { $absolute }
+    }
+}
+
+function New-BuildToolDestination {
+    param([string]$Preferred)
+    if (Get-Item -LiteralPath $Preferred -Force -ErrorAction SilentlyContinue) {
+        return "$Preferred-repair-$([Guid]::NewGuid().ToString('N'))"
+    }
+    return $Preferred
+}
+
+function Get-CachedToolFolders {
+    param([string]$Preferred)
+    $directory = Split-Path -Parent $Preferred
+    $name = Split-Path -Leaf $Preferred
+    $known = '^' + [regex]::Escape($name) + '(?:-repair-[a-f0-9]{32})?$'
+    Get-ChildItem -LiteralPath $directory -Directory -Filter "$name*" -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match $known } | Sort-Object LastWriteTime -Descending
+}
+
+function Get-CachedToolPaths {
+    param([string]$Preferred, [string]$Executable)
+    $toolsRoot = Split-Path -Parent $Preferred
+    $companyBuild = Split-Path -Parent $toolsRoot
+    foreach ($path in @($toolsRoot, $companyBuild, (Split-Path -Parent $companyBuild))) {
+        $entry = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if ($entry -and ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    }
+    foreach ($folder in Get-CachedToolFolders $Preferred) {
+        if (!($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Join-Path $folder.FullName $Executable
         }
     }
-    foreach ($path in @($paths) + $Executables) {
-        if ($path -and [IO.Path]::IsPathRooted($path) -and $seen.Add($path) -and
-            (Test-Path -LiteralPath $path -PathType Leaf -ErrorAction SilentlyContinue)) { $path }
+}
+
+function Show-PreviousToolFolders {
+    param([string]$Preferred)
+    foreach ($folder in Get-CachedToolFolders $Preferred) {
+        if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Write-Host "  기존 폴더 · $($folder.FullName) · 크기 미확인"
+            continue
+        }
+        $folders = [Collections.Generic.Stack[string]]::new()
+        $folders.Push($folder.FullName)
+        $size = 0L
+        try {
+            while ($folders.Count) {
+                foreach ($entry in Get-ChildItem -LiteralPath ($folders.Pop()) -Force) {
+                    if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                    if ($entry.PSIsContainer) { $folders.Push($entry.FullName) } else { $size += $entry.Length }
+                }
+            }
+            Write-Host "  기존 폴더 · $($folder.FullName) · $size 바이트"
+        } catch {
+            Write-Host "  기존 폴더 · $($folder.FullName) · 크기 미확인"
+        }
     }
 }
 
@@ -143,7 +245,7 @@ function Show-Excluded {
 }
 
 function Install-BuildTool {
-    param($Package, [string]$Destination)
+    param($Package, [string]$Destination, [string]$Kind = $Package.label)
     # Keep the download and extraction private, and expose only the complete directory.
     $toolsDirectory = Split-Path -Parent $Destination
     $target = [IO.Path]::GetFullPath($toolsDirectory)
@@ -187,10 +289,15 @@ function Install-BuildTool {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $unpacked = Join-Path $temporary 'unpacked'
         [IO.Compression.ZipFile]::ExtractToDirectory($download, $unpacked)
-        if (!(Test-Path -LiteralPath (Join-Path $unpacked $Package.executable) -PathType Leaf)) {
+        $executable = Join-Path $unpacked $Package.executable
+        if (!(Test-Path -LiteralPath $executable -PathType Leaf)) {
             throw "$($Package.label) 압축 파일에 실행 파일이 없습니다."
         }
+        $selected = Find-CompanyTool $Kind @($executable)
+        if (!$selected.Path) { throw "$($Package.label) 실행을 확인하지 못했습니다." }
         [IO.Directory]::Move($unpacked, $Destination)
+        $selected.Path = Join-Path $Destination $Package.executable
+        return $selected
     } finally {
         [IO.Directory]::Delete($temporary, $true)
     }
@@ -206,19 +313,17 @@ $pythonHome = Join-Path $buildHome "tools/python-$($packages.python.version)-win
 $sdkHome = Join-Path $buildHome "tools/dotnet-sdk-$sdkVersion-win-x64"
 $sdkArchive = Join-Path $kits "dotnet-sdk-$sdkVersion-win-x64.zip"
 $apps = Join-Path $env:LOCALAPPDATA 'Microsoft/WindowsApps'
-$pythonFolders = @($apps, $env:SystemRoot)
-$pythonFolders += @(Get-ChildItem -LiteralPath $apps -Directory -Filter 'PythonSoftwareFoundation.Python*' -ErrorAction SilentlyContinue |
+$pythonAliases = @($apps)
+$pythonAliases += @(Get-ChildItem -LiteralPath $apps -Directory -Filter 'PythonSoftwareFoundation.Python*' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^PythonSoftwareFoundation\.Python(?:Manager|\.3\.\d+)_(?:3847v3x7pw1km|qbz5n2kfra8p0)$' } |
     Select-Object -ExpandProperty FullName)
-foreach ($parent in @((Join-Path $env:LOCALAPPDATA 'Programs/Python'), $env:ProgramFiles, $env:ProgramW6432, "$env:SystemDrive\")) {
-    if ($parent) {
-        $pythonFolders += @(Get-ChildItem -LiteralPath $parent -Directory -Filter 'Python*' -ErrorAction SilentlyContinue |
-            Select-Object -ExpandProperty FullName)
-    }
-}
-$python = Find-CompanyTool Python @(Get-CompanyToolCandidates @('python.exe', 'python3.exe', 'py.exe') $pythonFolders `
-    (@(Get-PythonRegistryPaths) + @(Join-Path $pythonHome $packages.python.executable)))
-$sdkFolders = @($env:DOTNET_ROOT, $apps, (Join-Path $env:LOCALAPPDATA 'Microsoft/dotnet'))
-$gitFolders = @($apps, (Join-Path $env:LOCALAPPDATA 'Programs/Git/cmd'),
+$pythonParents = @((Join-Path $env:LOCALAPPDATA 'Programs/Python'), $env:ProgramFiles, $env:ProgramW6432, "$env:SystemDrive\")
+$pythonFolders = @($env:SystemRoot) + @(Get-PythonInstallFolders $pythonParents)
+$python = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names 'python.exe','python3.exe','py.exe' `
+    -Registered @(Get-PythonRegistryPaths) -Aliases $pythonAliases `
+    -Cached @(Get-CachedToolPaths $pythonHome $packages.python.executable) -StandardFolders $pythonFolders)
+$sdkFolders = @((Join-Path $env:LOCALAPPDATA 'Microsoft/dotnet'))
+$gitFolders = @((Join-Path $env:LOCALAPPDATA 'Programs/Git/cmd'),
                 (Join-Path $env:LOCALAPPDATA 'PortableGit/cmd'), (Join-Path $env:USERPROFILE 'PortableGit/cmd'))
 foreach ($parent in @($env:ProgramW6432, $env:ProgramFiles)) {
     if ($parent) {
@@ -227,17 +332,23 @@ foreach ($parent in @($env:ProgramW6432, $env:ProgramFiles)) {
     }
 }
 $sdkRegistration = Get-ItemProperty 'HKLM:\SOFTWARE\dotnet\Setup\InstalledVersions\x64' -Name InstallLocation -ErrorAction SilentlyContinue
-if ($sdkRegistration) { $sdkFolders += $sdkRegistration.InstallLocation }
+$sdkRegistered = @(Get-ToolPathsInFolders @('dotnet.exe') @($env:DOTNET_ROOT, $sdkRegistration.InstallLocation))
 $gitRegistration = Get-ItemProperty 'HKLM:\SOFTWARE\GitForWindows','HKCU:\SOFTWARE\GitForWindows' -Name InstallPath -ErrorAction SilentlyContinue
-foreach ($entry in $gitRegistration) { $gitFolders += Join-Path $entry.InstallPath 'cmd' }
-$sdk = Find-CompanyTool SDK @(Get-CompanyToolCandidates @('dotnet.exe') $sdkFolders @(Join-Path $sdkHome $packages.sdk.executable))
+$gitRegistered = foreach ($entry in $gitRegistration) {
+    if (Test-AbsoluteToolPath $entry.InstallPath) { Join-Path $entry.InstallPath 'cmd/git.exe' }
+}
+$sdk = Find-CompanyTool SDK @(Get-CompanyToolCandidates -Names 'dotnet.exe' -Registered $sdkRegistered `
+    -Aliases @($apps) -Cached @(Get-CachedToolPaths $sdkHome $packages.sdk.executable) -StandardFolders $sdkFolders)
 
 $gitCheckout = $false
 for ($dir = [IO.DirectoryInfo]::new($repo); $dir; $dir = $dir.Parent) {
     if (Test-Path -LiteralPath (Join-Path $dir.FullName '.git')) { $gitCheckout = $true; break }
 }
 $git = @{ Path = ''; Launcher = @(); Excluded = @() }
-if ($gitCheckout) { $git = Find-CompanyTool Git @(Get-CompanyToolCandidates @('git.exe') $gitFolders) }
+if ($gitCheckout) {
+    $git = Find-CompanyTool Git @(Get-CompanyToolCandidates -Names 'git.exe' -Registered $gitRegistered `
+        -Aliases @($apps) -StandardFolders $gitFolders)
+}
 
 $missingPackages = @()
 if (!$python.Path) { $missingPackages += @{ Package = $packages.python; Home = $pythonHome; Kind = 'Python' } }
@@ -248,17 +359,17 @@ if ($Interactive -and !$OfflineOnly -and !$CheckOnly -and $missingPackages.Count
     (!$gitCheckout -or $git.Path)) {
     foreach ($item in $missingPackages) {
         $package = $item.Package
+        $item.Destination = New-BuildToolDestination $item.Home
         Write-Host "자동 준비 · $($package.label) $($package.version) x64 · $($package.bytes) 바이트"
         Write-Host "  원본 · $($package.url)"
-        Write-Host "  저장 · $($item.Home)"
+        Write-Host "  저장 · $($item.Destination)"
+        Show-PreviousToolFolders $item.Home
     }
     Write-Host '이 도구를 내려받아 준비할까요? [y/N]'
     if ([Console]::ReadLine() -match '^(?i:y|yes)$') {
         try {
             foreach ($item in $missingPackages) {
-                Install-BuildTool $item.Package $item.Home
-                $selected = Find-CompanyTool $item.Kind @(Join-Path $item.Home $item.Package.executable)
-                if (!$selected.Path) { throw "$($item.Package.label) 실행을 확인하세요 · $($item.Home)" }
+                $selected = Install-BuildTool $item.Package $item.Destination $item.Kind
                 if ($item.Kind -eq 'Python') { $python = $selected } else { $sdk = $selected }
             }
         } catch {
