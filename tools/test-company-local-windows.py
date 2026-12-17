@@ -362,9 +362,9 @@ def main():
     if os.name != "nt":
         raise SystemExit("This proof runs on Windows.")
     work_directory_permissions()
-    unsupported = subprocess.run([sys.executable, REPO / "tools/build-company-local.py", "--version", "1.2.3"],
+    unsupported = subprocess.run([sys.executable, REPO / "tools/build-company-local.py", "--version", "1.2.4"],
                                  stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
-    assert unsupported.returncode == 1 and "1.2.4 이상" in unsupported.stderr, unsupported
+    assert unsupported.returncode == 1 and "1.2.5 이상" in unsupported.stderr, unsupported
     if sys.argv[1:] == ["--acl-only"]:
         return
     system = Path(os.environ["SystemRoot"])

@@ -385,8 +385,8 @@ def main():
 
 
 def validate_local_version(version):
-    if not VERSION.fullmatch(version) or tuple(map(int, version.split("."))) < (1, 2, 4):
-        raise ValueError("회사 로컬 빌드는 1.2.4 이상 숫자 버전을 지정하세요.")
+    if not VERSION.fullmatch(version) or tuple(map(int, version.split("."))) < (1, 2, 5):
+        raise ValueError("회사 로컬 빌드는 1.2.5 이상 숫자 버전을 지정하세요.")
 
 
 def build_release(args, work, tools, sdk_version):

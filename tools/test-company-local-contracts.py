@@ -42,7 +42,6 @@ def paths_and_company_values(work):
     source = guide.REPO
     check_guide_inputs(source, "1.2.5", "a"*40, values)
     for version, count in (("1.2.4", 10), ("1.2.5", 4)):
-        local.validate_local_version(version)
         required = {name: definition[1] for name, definition in short.company_value_fields(version).items()}
         assert len(required) == count
         with patch.object(local, "read_company_value", side_effect=required.__getitem__) as prompt:
