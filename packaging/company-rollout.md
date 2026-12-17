@@ -51,7 +51,7 @@ powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GU
 | `ue-dt-launcher-{{VERSION}}-windows-x64.zip` |
 | `ue-dt-launcher-{{VERSION}}-windows-x64.release.json` |
 
-🟦 Linux 패키지 배포 서버 · 🟧 Linux 런처 클라이언트 · ⬜ Windows 런처 클라이언트 · ⬛ 개발 PC
+🟦 Linux 패키징 배포 서버 · 🟧 Linux 런처 클라이언트 · ⬜ Windows 런처 클라이언트 · ⬛ 개발 PC
 
 ## 목차
 
@@ -62,15 +62,15 @@ powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GU
 {{CONTENTS}}
 <!-- contents:end -->
 
-## 1. Linux 패키지 배포 서버 업데이트
+## 1. Linux 패키징 배포 서버 업데이트
 
-> **🟦 Linux 패키지 배포 서버** · 기존 서버와 런처 권장판 갱신
+> **🟦 Linux 패키징 배포 서버** · 기존 서버와 런처 권장판 갱신
 
-[장비 · 계정] Linux 패키지 배포 서버 · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 · `demo-server-user`
 
 ### 1/2 파일 올리기
 
-[장비 · 계정] FTP에서 Linux 패키지 배포 서버 · `demo-server-user`
+[장비 · 계정] FTP에서 Linux 패키징 배포 서버 · `demo-server-user`
 
 앞 표의 파일 6개를 `~/uedt-upload`에 올립니다.
 
@@ -78,12 +78,12 @@ powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GU
 
 ### 2/2 서버와 런처 권장판 반영
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
-SSH의 접속 대상이 **Linux 패키지 배포 서버**인지 `hostname`으로 확인합니다. `su - demo-server-user`로 바꾼 뒤 `id -un`에서 계정을 확인합니다. 현재판과 새 버전, 정리 계획을 확인한 뒤 `y`를 입력합니다. 키 백업 암호는 묻는 화면에서 입력합니다.
+SSH의 접속 대상이 **Linux 패키징 배포 서버**인지 `hostname`으로 확인합니다. `su - demo-server-user`로 바꾼 뒤 `id -un`에서 계정을 확인합니다. 현재판과 새 버전, 정리 계획을 확인한 뒤 `y`를 입력합니다. 키 백업 암호는 묻는 화면에서 입력합니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 uedt-server update --code {{CODE}}
 ```
 
@@ -101,11 +101,11 @@ uedt-server update --code {{CODE}}
 
 [9장 짧은 명령 모음](#9-짧은-명령-모음)
 
-## 2. Linux 패키지 배포 서버 처음 설치
+## 2. Linux 패키징 배포 서버 처음 설치
 
-> **🟩 처음 설치 · 🟦 Linux 패키지 배포 서버** · 신규 서버 구성과 연결 점검
+> **🟩 처음 설치 · 🟦 Linux 패키징 배포 서버** · 신규 서버 구성과 연결 점검
 
-[장비 · 계정] Linux 패키지 배포 서버 · `demo-server-user` 및 nginx 관리자
+[장비 · 계정] Linux 패키징 배포 서버 · `demo-server-user` 및 nginx 관리자
 
 Rocky/RHEL 8.4 x86-64(glibc 2.28), Python 3, GNU tar와 점검 도구(`awk`, `bash`, `curl`, `df`, `findmnt`, `getconf`, `install`, `loginctl`, `openssl`, `pgrep`, `realpath`, `ss`, `systemctl`)를 준비합니다. 운영 계정에 쓰기·실행 권한이 있고 여유 공간이 충분한 로컬 XFS의 `/dt`를 준비하고 사용자 systemd와 linger를 켭니다.
 
@@ -117,12 +117,12 @@ Rocky/RHEL 8.4 x86-64(glibc 2.28), Python 3, GNU tar와 점검 도구(`awk`, `ba
 
 ### 1/5 번들 준비
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 바꿉니다. 앞의 파일을 올린 뒤 실행하세요.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 {{SERVER_INIT}}
 ```
 
@@ -130,14 +130,14 @@ Rocky/RHEL 8.4 x86-64(glibc 2.28), Python 3, GNU tar와 점검 도구(`awk`, `ba
 
 ### 2/5 설정하고 설치
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어간 같은 운영 계정에서 계속합니다. 앞에서 표시한 `company-dt-setup.conf`를 엽니다. `operatorUser`는 `demo-server-user`,
 `publicUrl`은 `http://updates.example.test:80`, `signingKeyId`는 `demo-signing-id`처럼 새로 만들 서명키의 이름을 넣습니다. `init apply`의 설치 단계가 서명키와 공개키를 만듭니다. 새 서버의 `/dt/keys`에 `signing.pem`이나 `release-public.pem`을 미리 배치하면 `Unmanaged destination`으로 설치가 중단됩니다.
 새 서버는 `nginxMode`에 `cutover`, `legacyProbe`에는 `/catalogs/general/catalog.json`처럼 `/`로 시작하는 파일 경로를 넣습니다. 정적 배포를 병행하는 `coexist`는 설치 전에 기존 `/dt/ue-dt-updates`가 있고 점검 경로가 HTTP 200을 반환하는지 확인합니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 b="$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84"; d="$HOME/bin/uedt-server"
 mkdir -p -m 700 "$HOME/bin" &&
 [[ ! -L $HOME/bin && -O $HOME/bin ]] &&
@@ -152,7 +152,7 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 ### 3/5 nginx 적용
 
-[장비 · 계정] Linux 패키지 배포 서버 · nginx 관리자
+[장비 · 계정] Linux 패키징 배포 서버 · nginx 관리자
 
 설치 로그가 가리키는 `admin-request.txt`를 nginx 관리자에게 전달합니다. 관리자는 인계서대로 적용하고 `nginx -t` 성공 뒤 다시 읽힙니다.
 
@@ -160,12 +160,12 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 ### 4/5 연결 확인
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 돌아옵니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 ~/bin/uedt-server init verify --version {{VERSION}}
 ```
 
@@ -175,7 +175,7 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 ### 5/5 첫 PC용 권장판 준비
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 PC를 등록하기 전에 [8장 첫 PC용 배포 준비](#first-server-apps)의 1~3번을 마칩니다.
 
@@ -266,12 +266,12 @@ mkdir -p -m 0700 -- "$HOME/uedt-upload"
 
 ### 2/8 등록 프로필 발급
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어갑니다. 콘솔의 **21 PC 이름 확인**에서 배정할 PC 이름을 조회합니다. 사용 중이거나 폐기된 이름이면 새 이름을 배정한 뒤 클라이언트 담당자에게 전달합니다. **19 등록 프로필 저장**, 프로젝트 ID, **1 일반** 순으로 선택합니다. 운영 계정 홈에 PC 이름을 넣은 새 파일로 저장하고, 콘솔에 나온 전체 경로를 기록한 뒤 `0`으로 나옵니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 ~/bin/uedt-server enroll
 ```
 
@@ -281,7 +281,7 @@ mkdir -p -m 0700 -- "$HOME/uedt-upload"
 
 [장비 · 계정] Linux 런처 클라이언트에 FTP 반입 · `실제 등록 계정`
 
-Linux 패키지 배포 서버의 **등록 프로필 저장**에 방금 표시된 파일을 고릅니다. Linux 런처 클라이언트의 **`~/uedt-upload/company-enrollment.json`** 이름으로 올립니다. {{LINUX_INSTALL_ZIP_SOURCE}}도 같은 폴더에 올리고, 두 파일의 이름과 소유자를 확인합니다.
+Linux 패키징 배포 서버의 **등록 프로필 저장**에 방금 표시된 파일을 고릅니다. Linux 런처 클라이언트의 **`~/uedt-upload/company-enrollment.json`** 이름으로 올립니다. {{LINUX_INSTALL_ZIP_SOURCE}}도 같은 폴더에 올리고, 두 파일의 이름과 소유자를 확인합니다.
 
 정상 화면 · Linux 런처 클라이언트의 `~/uedt-upload`에 두 파일이 보입니다.
 
@@ -300,24 +300,24 @@ Linux 패키지 배포 서버의 **등록 프로필 저장**에 방금 표시된
 
 ### 5/8 공개 요청 파일 전달
 
-[장비 · 계정] Linux 패키지 배포 서버에 FTP 반입 · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버에 FTP 반입 · `demo-server-user`
 
-Linux 런처 클라이언트의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면이 가리킨 **`.enroll.json`만** Linux 패키지 배포 서버 운영 계정의 **`~/uedt-enroll/`**에 올립니다. 대상 폴더가 없으면 운영 계정 홈에서 만듭니다. `enrollment-session.json`은 Linux의 요청 폴더에 둡니다.
+Linux 런처 클라이언트의 **`~/uedt-enroll/<새-PC-이름>/`**에서 화면이 가리킨 **`.enroll.json`만** Linux 패키징 배포 서버 운영 계정의 **`~/uedt-enroll/`**에 올립니다. 대상 폴더가 없으면 운영 계정 홈에서 만듭니다. `enrollment-session.json`은 Linux의 요청 폴더에 둡니다.
 
-정상 화면 · Linux 패키지 배포 서버의 `~/uedt-enroll/`에 요청 파일 한 개가 보입니다.
+정상 화면 · Linux 패키징 배포 서버의 `~/uedt-enroll/`에 요청 파일 한 개가 보입니다.
 
-### 6/8 Linux 패키지 배포 서버에서 승인
+### 6/8 Linux 패키징 배포 서버에서 승인
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어갑니다. **21 PC 이름 확인**에서 이름이 이미 배정됐는지 확인합니다. PC 이름은 Linux와 Windows를 통틀어 고유하게 배정합니다. 같은 이름이 있으면 기존 등록을 보존하고 담당자에게 새 이름을 전달합니다. **14 신규 PC 등록**에서 `~/uedt-enroll/`에 올린 요청을 선택합니다. PC 이름과 키 지문을 대조하고 확인된 IP/CIDR과 3D 앱 트랙을 지정합니다. **1 다운로드·실행**을 고르고 요약을 확인한 뒤 `y`를 입력합니다. **신규 PC 등록 완료**를 보고 `0`으로 나옵니다. 승인 사실을 Linux 담당자에게 알립니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 ~/bin/uedt-server enroll
 ```
 
-정상 화면 · `신규 PC 등록 완료` 뒤에 `✅ enroll 완료`. 승인 결과는 Linux 패키지 배포 서버에 저장되고 다음 단계에서 온라인으로 확인합니다.
+정상 화면 · `신규 PC 등록 완료` 뒤에 `✅ enroll 완료`. 승인 결과는 Linux 패키징 배포 서버에 저장되고 다음 단계에서 온라인으로 확인합니다.
 
 ### 7/8 Linux 등록 마치기
 
@@ -511,13 +511,13 @@ app_dir='/data/demo-app'
 
 ### 3/4 서버에서 승인
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 바꿉니다. 받은 요청을 서버의 `~/uedt-enroll`에 올립니다. 폴더가 없으면 FTP에서 운영 계정의 홈에 `uedt-enroll`을 만듭니다.
 **14 신규 PC 등록**에서 PC 이름·키 지문을 대조합니다. 운영자가 PC 화면의 주소와 서버 관측 주소를 대조한 뒤 IP/CIDR과 3D 앱 트랙을 입력합니다. 단일 IPv4 `192.0.2.24`를 승인할 때는 `192.0.2.24/32`를 씁니다. NAT나 여러 어댑터로 주소가 다르면 서버가 허용할 주소를 담당자에게 확인합니다. 이어서 **1 다운로드·실행**을 선택합니다. 요약을 확인한 뒤 `y`를 입력하고 **신규 PC 등록 완료**를 본 뒤 `0`으로 나옵니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 ~/bin/uedt-server enroll
 ```
 
@@ -608,7 +608,7 @@ if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 
 
 ### [선택] 실행 전에 확인
 
-[장비 · 계정] Linux 패키지 배포 서버 · `demo-server-user` / Linux 런처 클라이언트 · `실제 등록 계정` / Windows 런처 클라이언트 · 실제 사용자
+[장비 · 계정] Linux 패키징 배포 서버 · `demo-server-user` / Linux 런처 클라이언트 · `실제 등록 계정` / Windows 런처 클라이언트 · 실제 사용자
 
 - 서버 파일 6개는 `~/uedt-upload` 한 곳에 바이너리로 올립니다. 가이드에 적힌 버전과 파일명이 같아야 합니다.
 - 서버와 Linux는 장에 적힌 계정을 사용합니다. 계정을 바꿀 때 서버는 `su - demo-server-user`, Linux 런처 클라이언트는 해당 장비의 등록 계정으로 전환합니다.
@@ -666,9 +666,9 @@ Windows **내 프로그램**에서 프로젝트별 총 용량과 설치 위치�
 
 ## 8. 3D 앱 패키지 올리기와 등록
 
-> **⬛ 개발자 패키지 · 🟦 Linux 패키지 배포 서버** · 반입물 준비·승인·권장판 지정
+> **⬛ 개발자 패키지 · 🟦 Linux 패키징 배포 서버** · 반입물 준비·승인·권장판 지정
 
-[장비 · 계정] Linux 패키지 배포 서버 · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 · `demo-server-user`
 
 <a id="first-server-apps"></a>
 
@@ -707,20 +707,20 @@ UE ZIP이나 폴더 옆에 생긴 결과 폴더를 엽니다. `demo-city-2.4.0-w
 
 ### 3/7 FTP로 전송
 
-[장비 · 계정] FTP에서 Linux 패키지 배포 서버 · `demo-server-user`
+[장비 · 계정] FTP에서 Linux 패키징 배포 서버 · `demo-server-user`
 
-Linux 패키지 배포 서버 Bash에서 `su - demo-server-user`로 들어가 `ls -ld -- /dt/store/ftp-inbox`로 반입 폴더를 확인합니다. FTP에서 같은 폴더를 열고 바로 아래에 두 파일을 바이너리 모드로 올립니다. FTP에서 보이는 경로는 로그인 시작 위치에 따라 다를 수 있습니다. 전송이 끝나면 두 파일의 이름과 크기를 확인합니다.
+Linux 패키징 배포 서버 Bash에서 `su - demo-server-user`로 들어가 `ls -ld -- /dt/store/ftp-inbox`로 반입 폴더를 확인합니다. FTP에서 같은 폴더를 열고 바로 아래에 두 파일을 바이너리 모드로 올립니다. FTP에서 보이는 경로는 로그인 시작 위치에 따라 다를 수 있습니다. 전송이 끝나면 두 파일의 이름과 크기를 확인합니다.
 
 정상 화면 · 두 파일의 FTP 전송 완료
 
 ### 4/7 서버에서 게시
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어갑니다. 전송한 패키지 번호를 고르고 프로젝트·트랙·플랫폼·버전과 SHA-256의 앞뒤 8자리를 대조한 뒤 `y`를 입력합니다. 서버는 ZIP 전체 해시를 대조하고 게시 결과를 확인한 뒤 일치하는 FTP 원본을 정리합니다. 보존된 원본이 있으면 로그를 확인합니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 uedt-server app add
 ```
 
@@ -744,14 +744,14 @@ Windows Developer에서는 **특정 버전**에서 게시 버전을 고른 뒤 *
 
 ### 6/7 권장판 지정
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어갑니다. 플랫폼은 Linux `l` 또는 Windows `w`, 트랙과 버전은 화면의 번호로 선택합니다. 대상 릴리스 ID를 **변경할 권장판**과 대조한 뒤 `y`를 입력합니다.
 
 일반 PC에서 먼저 확인하는 경우 화면의 **현재 권장판**을 기록합니다. **현재 권장판 · 없음**이면 이번이 첫 권장판입니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 uedt-server app promote --select
 ```
 
@@ -761,12 +761,12 @@ uedt-server app promote --select
 
 ### 7/7 권장판 확인
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어갑니다. 트랙별 **권장** 및 **최근 게시**에 나온 릴리스 ID를 확인합니다. `dev/beta`와 `prod/stable`은 각각 권장판을 가집니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 uedt-server app status
 ```
 
@@ -810,12 +810,12 @@ uedt-linux run
 
 ### [선택] 등록된 PC에 트랙 권한 추가
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어갑니다. 예시의 트랙을 승인된 값으로 바꾸고 기존 PC를 선택합니다. 대상과 권한을 확인한 뒤 `y`를 입력합니다. PC에서 목록을 다시 열어 표시를 확인합니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 track='demo-city:prod:stable'
 # 여기부터는 그대로
 uedt-server app grants --track "$track"
@@ -835,17 +835,17 @@ uedt-server app grants --track "$track"
 
 > **🟫 짧은 명령** · 장비별 운영 명령과 도움말
 
-[장비 · 계정] Linux 패키지 배포 서버 · `demo-server-user` / Linux 런처 클라이언트 · `실제 등록 계정` / Windows 런처 클라이언트 · 실제 사용자
+[장비 · 계정] Linux 패키징 배포 서버 · `demo-server-user` / Linux 런처 클라이언트 · `실제 등록 계정` / Windows 런처 클라이언트 · 실제 사용자
 
 | 장비 | 계정 | 명령 또는 화면 |
 |---|---|---|
-| Linux 패키지 배포 서버 | `demo-server-user` | `uedt-server` |
+| Linux 패키징 배포 서버 | `demo-server-user` | `uedt-server` |
 | Linux 런처 클라이언트 | `실제 등록 계정` | `uedt-linux` |
 | Windows 런처 클라이언트 | 실제 사용자 | 설정과 업데이트 확인 화면 |
 
 ### [선택] 도움말과 명령 경로
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user` / Linux 런처 클라이언트 Bash · `실제 등록 계정`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user` / Linux 런처 클라이언트 Bash · `실제 등록 계정`
 
 서버는 `su - demo-server-user`, Linux 런처 클라이언트는 해당 장비의 등록 계정으로 전환합니다.
 `command not found`가 나오면 `~/bin/uedt-server help` 또는 `~/bin/uedt-linux help`로 호출합니다.
@@ -856,7 +856,7 @@ uedt-server app grants --track "$track"
 
 ### [선택] 자주 하는 일로 찾기
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user` / Linux 런처 클라이언트 Bash · `실제 등록 계정`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user` / Linux 런처 클라이언트 Bash · `실제 등록 계정`
 
 | 하고 싶은 일 | 볼 곳 |
 |---|---|
@@ -864,21 +864,21 @@ uedt-server app grants --track "$track"
 | 3D 앱 설치 위치와 용량 확인 | 아래 Linux의 `disk status` |
 | 오래된 로그 정리 | 아래 장비의 `log clean` |
 | 새 PC 승인 | [4장](#4-linux-런처-클라이언트-처음-설치) 또는 [6장](#6-windows-런처-클라이언트-처음-설치)의 서버 승인 |
-| 중간에 끊긴 업데이트 이어가기 | [1장](#1-linux-패키지-배포-서버-업데이트) 또는 [3장](#3-linux-런처-클라이언트-업데이트)의 같은 반영 줄 |
+| 중간에 끊긴 업데이트 이어가기 | [1장](#1-linux-패키징-배포-서버-업데이트) 또는 [3장](#3-linux-런처-클라이언트-업데이트)의 같은 반영 줄 |
 
 정상 화면 · 아래 해당 명령 행의 결과
 
-### [선택] Linux 패키지 배포 서버 명령
+### [선택] Linux 패키징 배포 서버 명령
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 | 명령 | 언제 쓰고 무엇이 바뀌나요 | 예시 또는 실행 위치 | 정상 마지막 줄 |
 |---|---|---|---|
-| `update` | 새 서버 묶음을 적용합니다. 서버와 권장판을 변경하고 성공 뒤 관리 폴더를 정리합니다. | [1장](#1-linux-패키지-배포-서버-업데이트) | `✅ update 완료 · 로그 ...` |
+| `update` | 새 서버 묶음을 적용합니다. 서버와 권장판을 변경하고 성공 뒤 관리 폴더를 정리합니다. | [1장](#1-linux-패키징-배포-서버-업데이트) | `✅ update 완료 · 로그 ...` |
 | `check` | 반영 전 준비와 입력 파일을 확인합니다. 조회만 합니다. | `uedt-server check --code {{CODE}}` | `✅ check 완료 · 로그 ...` |
 | `verify` | 방금 반영한 서버와 권장판을 확인합니다. 조회만 합니다. | `uedt-server verify --version {{VERSION}}` | `✅ verify 완료 · 로그 ...` |
 | `status` | 버전·서비스·권장판·등록 PC·용량을 봅니다. 조회만 합니다. | `uedt-server status` | `✅ status 완료 · 로그 ...` |
-| `init` | 새 서버를 설치합니다. 적용 단계가 서버를 변경합니다. | [2장](#2-linux-패키지-배포-서버-처음-설치) | 준비 `✅ init 완료 · 로그 ...`, 설치 `✅ init apply 완료 · 로그 ...`, 확인 `✅ init verify 완료 · 로그 ...` |
+| `init` | 새 서버를 설치합니다. 적용 단계가 서버를 변경합니다. | [2장](#2-linux-패키징-배포-서버-처음-설치) | 준비 `✅ init 완료 · 로그 ...`, 설치 `✅ init apply 완료 · 로그 ...`, 확인 `✅ init verify 완료 · 로그 ...` |
 | `enroll` | 프로필 발급, PC 승인, 등록 조회 메뉴를 엽니다. | [Linux 등록](#4-linux-런처-클라이언트-처음-설치) · [Windows 등록](#6-windows-런처-클라이언트-처음-설치) | `✅ enroll 완료` |
 | `app` | 새 3D 앱을 접수·승인·권장판으로 지정합니다. 조회 외에는 게시 상태를 변경합니다. | `uedt-server app status`로 조회. 반영은 [8장](#8-3d-앱-패키지-올리기와-등록) | `✅ app <동작> 완료 · 로그 ...` (기본 `status`) |
 | `log clean` | 오래된 점검 로그를 목록으로 보여 줍니다. `y`를 누르면 해당 로그를 삭제합니다. | 필요한 경우 `--keep 30`으로 남길 개수를 바꿉니다. | `✅ log clean 완료 · ...개 삭제 (...) · 최근 ...개 보존` 또는 `정리할 오래된 로그가 없습니다`. 취소하면 `로그 정리를 취소했습니다.` |
@@ -915,7 +915,7 @@ uedt-server app grants --track "$track"
 
 ### [선택] 이전 배포 명령 호환
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user` / Windows 개발 PC · UE 패키지를 만든 계정
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user` / Windows 개발 PC · UE 패키지를 만든 계정
 
 | 호환 명령 | 이전 자동화에서 사용 |
 |---|---|
@@ -927,7 +927,7 @@ uedt-server app grants --track "$track"
 
 ### [선택] 명령별 옵션
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user` / Linux 런처 클라이언트 Bash · `실제 등록 계정`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user` / Linux 런처 클라이언트 Bash · `실제 등록 계정`
 
 <!-- detailed-help:begin -->
 {{DETAILED_HELP}}
@@ -941,7 +941,7 @@ uedt-server app grants --track "$track"
 
 > **⚠️ 제거·복구** · 대상과 승인 여부를 먼저 확인
 
-[장비 · 계정] 각 PC의 등록 계정 또는 Linux 패키지 배포 서버 · `demo-server-user`
+[장비 · 계정] 각 PC의 등록 계정 또는 Linux 패키징 배포 서버 · `demo-server-user`
 
 ### [제거] Linux
 
@@ -989,14 +989,14 @@ uedt-server app grants --track "$track"
 
 > **하면 안 되는 때** · 운영 책임자가 서버 복구를 승인하지 않았으면 실행하지 마세요.
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 바꿉니다. 현재 서버와 되돌릴 버전을 대조합니다. 화면에서 Windows·Linux 권장판의 변경·유지 계획 또는 서버만 복구한다는 안내를 확인한 뒤 표시된 `복구 <버전>`을 입력합니다. 이미 새 런처를 받은 PC는 설치된 버전을 계속 사용합니다.
 
 3D 앱 권장판도 복구할 때는 아래 **3D 앱 권장판**을 먼저 실행합니다. 반영된 서버의 짧은 명령을 사용합니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 uedt-server rollback
 ```
 
@@ -1008,12 +1008,12 @@ uedt-server rollback
 
 > **하면 안 되는 때** · 운영 책임자가 앱 복구를 승인하지 않았으면 실행하지 마세요.
 
-[장비 · 계정] Linux 패키지 배포 서버 Bash · `demo-server-user`
+[장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user`
 
 `su - demo-server-user`로 들어갑니다. 플랫폼은 Linux `l` 또는 Windows `w`를 입력합니다. 8장 등록 기록과 현재·대상 권장판을 대조해 번호를 고르고 `y`로 승인합니다.
 
 ```bash
-# [Linux 패키지 배포 서버] demo-server-user
+# [Linux 패키징 배포 서버] demo-server-user
 uedt-server app rollback --select
 ```
 

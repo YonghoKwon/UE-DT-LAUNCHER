@@ -39,8 +39,6 @@ public sealed partial class OperationsConsole
             output.WriteLine("안내형 콘솔은 터미널 입력만 지원합니다. 조회는 list / inspect / usage / token-list / client-key list 명령을 사용하세요. 변경 없음.");
             return;
         }
-        if (OperatingSystem.IsLinux())
-            output.WriteLine($"[Linux 패키지 배포 서버] {HumanText.Safe(Environment.MachineName)} · {HumanText.Safe(Environment.UserName)}");
         while (!token.IsCancellationRequested && !prompt.InputEnded)
         {
             var states = StorageMaintenance.Inspect<string[]>(settings, snapshot =>

@@ -41,7 +41,7 @@ ROUTES = {
 def test_device_banner():
     if platform.system() != "Linux":
         return
-    for script, role in ((SCRIPT, "Linux 런처 클라이언트"), (SERVER_SCRIPT, "Linux 패키지 배포 서버")):
+    for script, role in ((SCRIPT, "Linux 런처 클라이언트"), (SERVER_SCRIPT, "Linux 패키징 배포 서버")):
         main = runpy.run_path(str(script))["main"]
         for tty, redirected in ((True, None), (True, "stdin"), (True, "stdout"), (True, "stderr"), (False, None)):
             streams = {name: io.StringIO() for name in ("stdin", "stdout", "stderr")}

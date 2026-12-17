@@ -17,7 +17,7 @@ TABLE_END = "\n<!-- company-values:end -->"
 CONTENTS_START = "<!-- contents:begin -->\n"
 CONTENTS_END = "\n<!-- contents:end -->"
 BLOCK_DEVICE = re.compile(r" *# \[([^\]\n]+)\] ([^\n]+)\n")
-SERVER_DEVICE = "Linux 패키지 배포 서버"
+SERVER_DEVICE = "Linux 패키징 배포 서버"
 LINUX_DEVICE = "Linux 런처 클라이언트"
 WINDOWS_DEVICE = "Windows 런처 클라이언트"
 DEVICE_ICONS = {SERVER_DEVICE: "🟦", LINUX_DEVICE: "🟧", WINDOWS_DEVICE: "⬜", "개발 PC": "⬛"}
@@ -41,6 +41,7 @@ LEGACY_NEW_LINUX_VALUES = {
     "Linux 새 설치 상위 폴더": ("새 PC 이름 폴더를 만들 절대 경로 (비우면 기존 런처의 상위)", "/home/demo-new-linux-user/uedt-launchers", "linuxPath"),
 }
 VALUES = {name: LEGACY_VALUES[name] for name in ("서버 계정", "서버 주소", "서버 포트", "서명 키 이름")}
+VALUES["서버 계정"] = (f"{SERVER_DEVICE}의 일반 운영 계정", "demo-server-user", "account")
 NEW_LINUX_VALUES = {}
 ALL_VALUES = {**LEGACY_VALUES, **LEGACY_NEW_LINUX_VALUES}
 # Use the same character classes in Windows PowerShell and Python. Quotes, escapes,

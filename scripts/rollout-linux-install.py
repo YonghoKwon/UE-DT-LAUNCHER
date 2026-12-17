@@ -829,7 +829,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None, *
             message("공개 요청 SHA-256: " + hashlib.sha256(read_private(requests[0])).hexdigest())
             if request_only:
                 message("공개 등록 요청 · {}".format(requests[0]))
-                message("이 파일만 Linux 패키지 배포 서버의 ~/uedt-enroll 로 보내세요.")
+                message("이 파일만 Linux 패키징 배포 서버의 ~/uedt-enroll 로 보내세요.")
                 message("등록 세션 · {} · 이 장비에 두세요.".format(session))
                 message("설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요.")
                 return 0
