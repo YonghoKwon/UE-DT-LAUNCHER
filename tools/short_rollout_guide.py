@@ -21,7 +21,7 @@ PUBLIC_INSTALL_ROOT = "~/uedt-launchers"
 TOC_LINK = "[⬆ 목차로](#toc)"
 TABLE_HEADER = "| 이름 | 설명 | 기본값 또는 예시 | 회사 값 |\n|---|---|---|---|"
 PRIVATE_NOTICE = "> **회사 내부용, 외부에 올리지 마세요**"
-VALUES = {
+LEGACY_VALUES = {
     "서버 계정": ("패키징 서버의 일반 운영 계정", "demo-server-user", "account"),
     "Linux 계정": ("런처를 쓰는 Linux 사용자", "demo-linux-user", "account"),
     "Linux 런처 폴더": ("Linux 런처가 있는 전체 경로", "/home/demo-linux-user/uedt-launcher", "linuxPath"),
@@ -33,11 +33,13 @@ VALUES = {
     "공용 PC 계정": ("공용 PC에서 런처를 쓸 컴퓨터 또는 도메인과 계정", r"DEMO\DemoUser", "windowsAccount"),
     "공용 PC 폴더": ("공용 PC 배치 폴더의 전체 경로", r"D:\Demo Launcher", "windowsPath"),
 }
-NEW_LINUX_VALUES = {
+LEGACY_NEW_LINUX_VALUES = {
     "Linux 새 PC 계정": ("신규 설치에 쓸 Linux 계정 (비우면 Linux 계정)", "demo-new-linux-user", "account"),
     "Linux 새 설치 상위 폴더": ("새 PC 이름 폴더를 만들 절대 경로 (비우면 기존 런처의 상위)", "/home/demo-new-linux-user/uedt-launchers", "linuxPath"),
 }
-ALL_VALUES = {**VALUES, **NEW_LINUX_VALUES}
+VALUES = {name: LEGACY_VALUES[name] for name in ("?? ??", "?? ??", "?? ??", "?? ? ??")}
+NEW_LINUX_VALUES = {}
+ALL_VALUES = {**LEGACY_VALUES, **LEGACY_NEW_LINUX_VALUES}
 # Use the same character classes in Windows PowerShell and Python. Quotes, escapes,
 # whitespace other than an interior space, and shell/Markdown syntax are excluded.
 SEGMENT = r"[A-Za-z0-9가-힣_().-]+(?: [A-Za-z0-9가-힣_().-]+)*"
@@ -118,19 +120,19 @@ def marked(text, start, end):
     return before, body, after
 
 
-def value_table(values=None, *, new_linux=False):
+def value_table(values=None, *, fields=VALUES):
     values = values or {}
     rows = [TABLE_HEADER]
     rows.extend(f"| {name} | {description} | {example} | {values.get(name) or ''} |"
-                for name, (description, example, _) in (ALL_VALUES if new_linux else VALUES).items())
+                for name, (description, example, _) in fields.items())
     return TABLE_START + "\n".join(rows) + TABLE_END
 
 
-def validate_values(values):
+def validate_values(values, *, fields=VALUES):
     require(isinstance(values, dict) and values.keys() <= ALL_VALUES.keys(), "회사 값 · 알 수 없는 칸")
-    for name, (_, _, rule) in ALL_VALUES.items():
+    for name, (_, _, rule) in fields.items():
         value = values.get(name)
-        if name in NEW_LINUX_VALUES and value in (None, ""):
+        if name in LEGACY_NEW_LINUX_VALUES and value in (None, ""):
             continue
         valid = isinstance(value, str) and len(value) <= 253 and re.fullmatch(RULES[rule], value)
         if valid and rule == "port":
@@ -160,27 +162,19 @@ def read_saved_values(path, unique_object):
 
 
 def render_company(public, values):
-    validate_values(values)
+    historic = not uses_device_labels(public)
+    fields = LEGACY_VALUES if historic else VALUES
+    values = validate_values(values, fields=fields)
     before, _, after = marked(public, TABLE_START, TABLE_END)
-    replacements = {example: values[name] for name, (_, example, kind) in VALUES.items()
+    replacements = {example: values[name] for name, (_, example, kind) in fields.items()
                     if kind not in {"host", "port"}}
     replacements["http://updates.example.test:80"] = f"http://{values['서버 주소']}:{values['서버 포트']}"
-    new_linux = uses_device_labels(public)
-    if new_linux:
-        root = values.get("Linux 새 설치 상위 폴더") or str(PurePosixPath(values["Linux 런처 폴더"]).parent)
-        if root == "/":
-            # The installer requires a private deployment parent below the filesystem root.
-            root = str(PurePosixPath(values["Linux 런처 폴더"]))
-        replacements.update({PUBLIC_INSTALL_ROOT: root,
-                             "~demo-new-linux-user/uedt-launchers": f"'{root}'",
-                             '"$HOME/uedt-launchers"': f"'{root}'",
-                             "demo-new-linux-user": values.get("Linux 새 PC 계정") or values["Linux 계정"]})
     pattern = re.compile("|".join(re.escape(value) for value in sorted(replacements, key=len, reverse=True)))
-    company = pattern.sub(lambda match: replacements[match[0]], before + value_table(values, new_linux=new_linux) + after)
+    company = pattern.sub(lambda match: replacements[match[0]], before + value_table(values, fields=fields) + after)
     # Keep the example column identical so the generated document is self-explanatory.
     before, _, after = marked(company, TABLE_START, TABLE_END)
     first, rest = before.split("\n", 1)
-    return first + "\n\n" + PRIVATE_NOTICE + "\n" + rest.lstrip("\n") + value_table(values, new_linux=new_linux) + after
+    return first + "\n\n" + PRIVATE_NOTICE + "\n" + rest.lstrip("\n") + value_table(values, fields=fields) + after
 
 
 linux_new_install_step = import_module("rollout-guide-blocks").linux_new_install_step
@@ -605,7 +599,7 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         "LINUX_REPAIR": linux, "CODE": records["ue-dt-server-rhel84.tar.gz"][1][:16],
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records["launcher-win-x64.zip"][1],
         "WINDOWS_PREPARE_SHA": records["prepare-launcher-folder.ps1"][1],
-        "VALUE_TABLE": value_table(), "CONTENTS": "",
+        "VALUE_TABLE": value_table(fields=LEGACY_VALUES), "CONTENTS": "",
         "HELP_ALIASES": help_alias_note(help_details, version), "DETAILED_HELP": detailed_help(help_details),
         "ASSETS": "\n".join(f"| {name} | {size} | {sha} |" for name, (size, sha) in sorted(records.items())),
     }
@@ -626,7 +620,7 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
             template, "<!-- credential-recovery-1.2.4:begin -->\n", "<!-- credential-recovery-1.2.4:end -->\n")
         template = before + credential_recovery + after
     if not historic:
-        fields["VALUE_TABLE"] = value_table(new_linux=True)
+        fields["VALUE_TABLE"] = value_table()
         if version == "1.2.5":
             major, minor, patch = map(int, version.split("."))
             start_version = (f"{major}.{minor}.{patch - 1}에서 {version} 버전으로 올립니다. "
