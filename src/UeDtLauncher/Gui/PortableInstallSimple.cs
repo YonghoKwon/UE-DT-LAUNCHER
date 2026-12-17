@@ -44,7 +44,7 @@ internal sealed partial class PortableInstallLocation
         EnsureUnchanged();
         var config = ReadConfiguration();
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl))
-            throw new InvalidOperationException("단순 폴더는 배포 서버에 등록한 Windows·Linux portable 런처에서 사용합니다.");
+            throw new InvalidOperationException($"단순 폴더는 {LauncherDeviceNames.DistributionServer}에 등록한 portable 런처에서 사용합니다.");
         using var http = SecureHttpClientFactory.Create(config);
         await CatalogResolver.ResolveAsync(config, http, log: null, token, forLocationEdit: true);
         if (!config.CatalogAuthenticated || config.SelectedRelease is not { } selected ||

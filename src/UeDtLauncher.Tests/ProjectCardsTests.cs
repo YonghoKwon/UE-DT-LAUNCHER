@@ -351,7 +351,7 @@ public sealed class ProjectCardsTests
         await fixture.Refresh();
 
         Assert.Equal(count < 2 ? 0 : count, fixture.Cards().Length);
-        Assert.Equal(count == 0, fixture.Texts().Contains("이 PC에서 받을 수 있는 프로그램이 없습니다"));
+        Assert.Equal(count == 0, fixture.Texts().Contains("받을 수 있는 프로그램이 없습니다"));
         Assert.Equal(count == 1, fixture.Controls().Any(control => Id(control) == "project-install-status"));
         Assert.Equal(fixture.Allowed, fixture.Backend.Checks);
         Assert.Equal(0, fixture.Backend.Executions);
@@ -838,7 +838,7 @@ public sealed class ProjectCardsTests
         Assert.Equal("1.0.0로 변경", AutomationProperties.GetName(accept));
         var text = dialog.GetLogicalDescendants().OfType<TextBlock>().Select(block => block.Text ?? "").ToArray();
         Assert.Contains("프로그램 A의 권장 버전이 1.0.0으로 바뀌었습니다.", text);
-        Assert.Contains("이 PC에 이전에 설치한 버전은 2.0.0입니다.", text);
+        Assert.Contains("이 장비에 이전에 설치한 버전은 2.0.0입니다.", text);
         Assert.Contains(text, value => value.Contains(message));
         Assert.DoesNotContain(text.Concat(fixture.Texts()), value => new[] { "공개일", "패키지 크기", "업데이트 크기",
             "미승격", "회수 원인", "관리자가 되돌", "설치 목록", "사용량", "서버 주소", "서비스 버전", "마지막으로 쓴", "사용자 데이터" }.Any(value.Contains));

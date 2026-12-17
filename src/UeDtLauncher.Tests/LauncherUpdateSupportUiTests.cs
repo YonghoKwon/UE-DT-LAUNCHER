@@ -1,0 +1,78 @@
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using System.Reflection;
+using UeDtLauncher.Gui;
+using Xunit;
+
+namespace UeDtLauncher.Tests;
+
+[Collection(ProcessAndStorageCollection.Name)]
+public sealed class LauncherUpdateSupportUiTests
+{
+    [AvaloniaTheory]
+    [InlineData(3, "skipped", true)]
+    [InlineData(4, "skipped", true)]
+    [InlineData(5, "skipped", true)]
+    [InlineData(6, "failed", true)]
+    [InlineData(7, "skipped", true)]
+    [InlineData(0, "ok", true)]
+    [InlineData(6, "failed", false)]
+    public async Task UpdateCheckShowsAndCopiesOneSupportId(int exitCode, string doctor, bool hasRecoveryId)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new PortableUninstallTests.Fixture();
+        var config = Path.Combine(root.Path, "launcher.config.json");
+        var checkId = Guid.NewGuid().ToString("N");
+        var recoveryId = hasRecoveryId ? Guid.NewGuid().ToString("N") : null;
+        var window = new MainWindow(new(config, LauncherConfigSource.Explicit, true), null, new(), false,
+            preferencesPath: Path.Combine(root.Path, "ui.json"))
+        {
+            VerifyUpdateForTest = (_, _) => Task.FromResult(new Program.UpdateCheckResult(exitCode,
+                Doctor: doctor, SupportId: checkId)),
+            RecoverUpdateForTest = (_, _, _, _) => Task.FromResult(new LauncherUpdateStartup.RecoveryStatus(
+                "복구 확인 결과", SupportId: recoveryId))
+        };
+        try
+        {
+            window.Show();
+            window.ShowLauncherUpdateCheck();
+            var dialog = Assert.Single(window.OwnedWindows);
+            var timeout = DateTime.UtcNow.AddSeconds(5);
+            while (!dialog.GetVisualDescendants().OfType<TextBlock>().Any(x => x.Text == "복구 확인 결과") &&
+                   DateTime.UtcNow < timeout)
+                await Task.Delay(20);
+            Assert.Contains(dialog.GetVisualDescendants().OfType<TextBlock>(), x => x.Text == "복구 확인 결과");
+
+            var fields = dialog.GetVisualDescendants().OfType<TextBox>().Where(box => box.IsEffectivelyVisible &&
+                AutomationProperties.GetAutomationId(box) is "launcher-update-check-support" or "launcher-recovery-support");
+            var primaryId = recoveryId ?? checkId;
+            Assert.Equal(primaryId, Assert.Single(fields).Text);
+            var copy = Assert.Single(dialog.GetVisualDescendants().OfType<Button>(), button =>
+                button.IsEffectivelyVisible && AutomationProperties.GetName(button) == "지원 ID 복사");
+            copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(primaryId, await dialog.Clipboard!.TryGetTextAsync());
+            var log = Assert.IsType<LauncherOperationPresentation>(typeof(MainWindow)
+                .GetField("_presentation", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)).LogText;
+            Assert.Contains(checkId, log);
+
+            if (recoveryId is not null)
+            {
+                Assert.Contains(recoveryId, log);
+                var details = Assert.Single(dialog.GetVisualDescendants().OfType<Expander>());
+                Assert.False(details.IsExpanded);
+                details.IsExpanded = true;
+                dialog.UpdateLayout();
+                Assert.Contains(details.GetVisualDescendants().OfType<TextBox>(), box => box.Text == checkId);
+            }
+        }
+        finally
+        {
+            foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close();
+            window.Close();
+        }
+    }
+}

@@ -24,10 +24,10 @@ public class LauncherRecoveryFlowTests
         {
             await InvokeAsync(window,"RefreshSelectionStatusAsync",false);Dispatcher.UIThread.RunJobs();
             Assert.Equal("unavailable",model.SelectedProject.ProjectId);Assert.Null(model.ProjectStatus);
-            var emptyTitle = developer ? "사용 가능한 프로젝트가 없습니다" : "이 PC에서 받을 수 있는 프로그램이 없습니다";
+            var emptyTitle = developer ? "사용 가능한 프로젝트가 없습니다" : "받을 수 있는 프로그램이 없습니다";
             Assert.Contains(window.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>(),t=>t.Text==emptyTitle);
             Assert.Equal(0,backend.Checks);Assert.Equal(0,backend.Executions);
-            Assert.Contains("이 PC에 허용된 배포가 없습니다",Presentation(window).Title);
+            Assert.Contains("이 장비에 허용된 배포가 없습니다",Presentation(window).Title);
             allowed=true;
             window.GetVisualDescendants().OfType<Avalonia.Controls.Button>().Single(b=>Avalonia.Automation.AutomationProperties.GetAutomationId(b)=="empty-refresh")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));

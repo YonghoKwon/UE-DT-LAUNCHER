@@ -2,7 +2,9 @@ using System.Reflection;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -47,7 +49,7 @@ public sealed class PortableAppRemovalUiTests
         owner.Show();
         try
         {
-            Resize(owner, dpi);
+            Resize(owner, dpi, 800 * 96d / dpi, 600 * 96d / dpi);
             var detail = await WaitForButtonAsync(owner, "project-storage-delete-0");
             Assert.IsAssignableFrom<Control>(detail.Parent).BringIntoView();
             Dispatcher.UIThread.RunJobs();
@@ -66,7 +68,7 @@ public sealed class PortableAppRemovalUiTests
 
             var (confirmation, choice) = owner.CreateAppRemovalConfirmation(owner, "디지털 트윈 시험 프로젝트", plan);
             confirmation.Show(owner);
-            Resize(confirmation, dpi);
+            Resize(confirmation, dpi, 800 * 96d / dpi, 600 * 96d / dpi);
             var cancel = Find<Button>(confirmation, "app-removal-cancel");
             var confirm = Find<Button>(confirmation, "app-removal-confirm");
             var data = Find<CheckBox>(confirmation, "app-removal-data");
@@ -94,7 +96,9 @@ public sealed class PortableAppRemovalUiTests
             var (all, _) = owner.CreateAppRemovalConfirmation(owner, "디지털 트윈 시험 프로젝트", plan with
             { SelectedPath = null, Targets = [target, backup] });
             all.Show(owner);
-            Resize(all, dpi);
+            Resize(all, dpi, 800 * 96d / dpi, 600 * 96d / dpi);
+            Find<Expander>(all, "app-removal-details").IsExpanded = true;
+            all.UpdateLayout();
             Assert.Contains(all.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == backup.App.Path);
             Assert.Contains(all.GetVisualDescendants().OfType<TextBlock>(), text => text.Text?.Contains("바로 되돌릴 수 없습니다") == true);
             AssertTextFits(all);
@@ -104,7 +108,7 @@ public sealed class PortableAppRemovalUiTests
             var retained = target.Items.Single(item => item.Path == changed);
             var result = owner.CreateAppRemovalResult(owner, new(1024, [retained], [location], Incomplete: true));
             result.Show(owner);
-            Resize(result, dpi);
+            Resize(result, dpi, 800 * 96d / dpi, 600 * 96d / dpi);
             Assert.Contains("일부 남음", result.Title);
             Assert.Contains(result.GetVisualDescendants().OfType<TextBlock>(), text => text.Text?.Contains("내용이 바뀐 설치 파일 1개") == true);
             AssertTextFits(result);
@@ -114,20 +118,155 @@ public sealed class PortableAppRemovalUiTests
         finally { owner.Close(); }
     }
 
-    private static void Resize(Window window, int dpi)
+    [AvaloniaTheory]
+    [InlineData(96, 640, 540)]
+    [InlineData(144, 640, 360)]
+    public async Task RemovalSummariesStayVisibleWithBlockedVersionsAndLongPaths(int dpi, int width, int height)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var payload = await fixture.AddApp();
+        var app = Path.GetDirectoryName(payload)!;
+        await File.WriteAllTextAsync(Path.Combine(app, "user-settings.ini"), "fixture");
+        var reader = new PortableUninstall(fixture.Configuration, fixture.Executable, new(true, false), fixture.Account);
+        var plan = reader.ReadAppRemoval("fixture", app, default);
+        var target = Assert.Single(plan.Targets);
+        var blockedPath = Path.Combine(app, new string('x', 75), new string('y', 75), new string('z', 45));
+        var blocked = target with
+        {
+            App = target.App with { Path = blockedPath, Version = "0.8.0" },
+            Items = [],
+            Block = $"설치 폴더를 사용하는 작업이 진행 중입니다.\n{blockedPath}\n작업이 끝난 뒤 다시 시도하세요."
+        };
+        var targets = new[] { target, blocked }.Concat(Enumerable.Range(1, 5).Select(index => blocked with
+        {
+            App = blocked.App with { Path = blockedPath + index, Version = $"0.7.{index}", Previous = true }
+        })).ToArray();
+        var owner = new MainWindow(new(fixture.Configuration, LauncherConfigSource.Explicit, false),
+            new LauncherDashboardViewModel(LauncherEdition.General) { Config = fixture.Settings() }, new(), false);
+        owner.Show();
+        try
+        {
+            var (dialog, choice) = owner.CreateAppRemovalConfirmation(owner, "디지털 트윈 시험 프로젝트",
+                plan with { SelectedPath = null, Targets = targets });
+            dialog.Show(owner);
+            try
+            {
+                Resize(dialog, dpi, width, height);
+                Assert.False(Find<CheckBox>(dialog, "app-removal-data").IsChecked);
+                Assert.Contains("남김 · 앱이 만들었거나 직접 넣은 파일 1개", Find<TextBlock>(dialog, "app-removal-size").Text);
+                AssertKeyNavigation(dialog, "app-removal-cancel", "app-removal-confirm");
+                CheckSummary(dialog, "app-removal-details", "app-removal-size", "app-removal-blocks", "app-removal-data",
+                    "app-removal-cancel", "app-removal-confirm");
+                Capture(dialog, "delete-all-blocked", dpi, width, height);
+                Find<Expander>(dialog, "app-removal-details").IsExpanded = true;
+                dialog.UpdateLayout();
+                AssertScrollableDetails(dialog, "app-removal-details", blockedPath);
+                CheckVisibility(dialog, "app-removal-size", "app-removal-blocks", "app-removal-confirm");
+                Capture(dialog, "delete-all-expanded", dpi, width, height);
+            }
+            finally { dialog.Close(); }
+            Assert.Null(choice());
+
+            var inventory = InstalledAppInventory.Read(fixture.Configuration, default);
+            var appVersions = targets.Select(item => item.App).ToArray();
+            var removal = fixture.Plan() with
+            {
+                Entries = [new(fixture.Executable, "런처", 1024 * 1024, true), new(blockedPath, "사용자 파일", 2048, false)],
+                Blocks = [blockedPath + " · 파일을 사용하는 프로그램을 닫고 다시 확인하세요."]
+            };
+            var uninstall = PortableUninstallUi.CreateConfirmationWindow(fixture.Configuration, fixture.Executable, null,
+                new(), null, null, () => { }, _ => { },
+                readerOverride: (_, _) => new(removal, inventory with { Folders = appVersions }, null),
+                executorOverride: (_, _) => throw new InvalidOperationException("Blocked fixture must never execute"));
+            uninstall.Show(owner);
+            try
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!uninstall.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                    AutomationProperties.GetAutomationId(text) == "uninstall-remove-summary") && DateTime.UtcNow < deadline)
+                    await Task.Delay(20);
+                Resize(uninstall, dpi, width, height);
+                Assert.False(Find<Button>(uninstall, "uninstall-confirm").IsEnabled);
+                Assert.False(Find<CheckBox>(uninstall, "uninstall-remove-apps").IsChecked);
+                Assert.False(Find<CheckBox>(uninstall, "uninstall-remove-support-logs").IsChecked);
+                AssertKeyNavigation(uninstall, "uninstall-cancel", "uninstall-recheck");
+                CheckSummary(uninstall, "uninstall-details-expander", "uninstall-remove-summary", "uninstall-keep-summary",
+                    "uninstall-blocks", "uninstall-remove-apps", "uninstall-remove-support-logs",
+                    "uninstall-cancel", "uninstall-recheck", "uninstall-confirm");
+                Capture(uninstall, "launcher-uninstall-blocked", dpi, width, height);
+                Find<Expander>(uninstall, "uninstall-details-expander").IsExpanded = true;
+                uninstall.UpdateLayout();
+                AssertScrollableDetails(uninstall, "uninstall-details-expander", blockedPath);
+                CheckVisibility(uninstall, "uninstall-remove-summary", "uninstall-keep-summary", "uninstall-confirm");
+                Capture(uninstall, "launcher-uninstall-expanded", dpi, width, height);
+            }
+            finally { uninstall.Close(); }
+            Assert.True(File.Exists(payload));
+        }
+        finally { owner.Close(); }
+    }
+
+    private static void AssertKeyNavigation(Window dialog, string cancelId, string nextId)
+    {
+        Assert.True(Find<Button>(dialog, cancelId).IsFocused);
+        dialog.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(Find<Button>(dialog, nextId).IsFocused);
+    }
+
+    private static void CheckSummary(Window dialog, string expanderId, params string[] essentials)
+    {
+        var expander = Find<Expander>(dialog, expanderId);
+        Assert.False(expander.IsExpanded);
+        CheckVisibility(dialog, [.. essentials, expanderId]);
+        AssertTextFits(dialog);
+    }
+
+    private static void AssertScrollableDetails(Window dialog, string expanderId, string path)
+    {
+        var list = Find<Expander>(dialog, expanderId).GetVisualDescendants().OfType<ScrollViewer>().First();
+        Assert.True(list.Viewport.Height > 0);
+        Assert.True(list.Extent.Height > list.Viewport.Height);
+        Assert.Contains(list.GetVisualDescendants(), control => control switch
+        {
+            TextBox box => box.Text?.Contains(path, StringComparison.Ordinal) == true,
+            TextBlock text => text.Text == path,
+            _ => false
+        });
+    }
+
+    private static void CheckVisibility(Window dialog, params string[] ids)
+    {
+        foreach (var id in ids)
+        {
+            var control = Find<Control>(dialog, id);
+            Assert.True(control.IsEffectivelyVisible, id);
+            Assert.False(string.IsNullOrWhiteSpace(AutomationProperties.GetName(control)), id);
+            AssertWidth(dialog, control);
+            var point = control.TranslatePoint(default, dialog)!.Value;
+            Assert.True(point.Y >= 0 && control.Bounds.Height > 0 &&
+                point.Y + control.Bounds.Height <= dialog.ClientSize.Height + 1, id);
+            foreach (var scroll in control.GetVisualAncestors().OfType<ScrollViewer>())
+                Assert.True(scroll.Extent.Height <= scroll.Viewport.Height + 1, id);
+        }
+    }
+
+    private static void Resize(Window window, int dpi, double width, double height)
     {
         var scale = dpi / 96d;
         typeof(TopLevel).GetMethod("HandleScalingChanged", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(window, [scale]);
         window.SizeToContent = SizeToContent.Manual;
-        window.MinWidth = Math.Min(window.MinWidth, 800 / scale);
-        window.MinHeight = Math.Min(window.MinHeight, 600 / scale);
-        window.Width = 800 / scale;
-        window.Height = 600 / scale;
+        window.MinWidth = Math.Min(window.MinWidth, width);
+        window.MinHeight = Math.Min(window.MinHeight, height);
+        window.Width = width;
+        window.Height = height;
         Dispatcher.UIThread.RunJobs();
         window.UpdateLayout();
-        Assert.Equal(800 / scale, window.ClientSize.Width, 1);
-        Assert.Equal(600 / scale, window.ClientSize.Height, 1);
+        Assert.Equal(width, window.ClientSize.Width, 1);
+        Assert.Equal(height, window.ClientSize.Height, 1);
     }
 
     private static T Find<T>(Window window, string id) where T : Control => window.GetVisualDescendants().OfType<T>()
@@ -160,15 +299,17 @@ public sealed class PortableAppRemovalUiTests
                 $"Text does not fit: {text.Text}");
     }
 
-    private static void Capture(Window window, string name, int dpi)
+    private static void Capture(Window window, string name, int dpi, int? width = null, int? height = null)
     {
         if (Environment.GetEnvironmentVariable("UE_DT_APP_REMOVAL_EVIDENCE_DIR") is not { } directory) return;
-        using var bitmap = new RenderTargetBitmap(new PixelSize(800, 600), new Vector(dpi, dpi));
+        var pixelWidth = width is { } w ? w * dpi / 96 : 800;
+        var pixelHeight = height is { } h ? h * dpi / 96 : 600;
+        using var bitmap = new RenderTargetBitmap(new PixelSize(pixelWidth, pixelHeight), new Vector(dpi, dpi));
         var adorners = window.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.AdornerLayer>()
             .Where(layer => layer.IsVisible).ToArray();
         foreach (var layer in adorners) layer.IsVisible = false;
         try { bitmap.Render(window); }
         finally { foreach (var layer in adorners) layer.IsVisible = true; }
-        bitmap.Save(Path.Combine(directory, $"{name}-800x600-{dpi}dpi.png"));
+        bitmap.Save(Path.Combine(directory, $"{name}-{pixelWidth}x{pixelHeight}-{dpi}dpi.png"));
     }
 }

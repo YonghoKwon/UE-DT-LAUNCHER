@@ -161,10 +161,10 @@ public sealed partial class MainWindow : Window
             _selectedRuntimeConfig = null; _viewModel.ProjectStatus = null; _resumeOperation = null;
             _selectedProject = new ProjectUiConfig { ProjectId = "unavailable", DisplayName = "사용 가능한 프로젝트가 없습니다" };
             _viewModel.GeneralState = GeneralLauncherState.RecoverableError;
-            _presentation.Title = "이 PC에 허용된 배포가 없습니다"; _presentation.Percent = null;
+            _presentation.Title = "이 장비에 허용된 배포가 없습니다"; _presentation.Percent = null;
             _installState = "허용된 배포 없음";
             _installDetail = "배포가 필요한 경우 관리자에게 문의해 주세요.";
-            if (IsDeveloper) _presentation.Complete("이 PC에 허용된 배포가 없습니다. 관리자에게 문의해 주세요.", showCompletion: false);
+            if (IsDeveloper) _presentation.Complete("이 장비에 허용된 배포가 없습니다. 관리자에게 문의해 주세요.", showCompletion: false);
         }
         if (!IsDeveloper && UsesDistributionServer)
             UpdateProjectCardCatalog(previous, previousSelection);

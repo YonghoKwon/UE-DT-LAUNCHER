@@ -393,7 +393,7 @@ public sealed class Prod08CUserExperienceTests
             var clipboard = Assert.IsAssignableFrom<IClipboard>(dialog.Clipboard);
             var copied = Assert.IsType<string>(await clipboard.TryGetTextAsync());
             Assert.Equal(4, copied.Split('\n').Length);
-            foreach (var label in new[] { "런처 버전", "PC 이름", "지원 ID", "시각" })
+            foreach (var label in new[] { "런처 버전", "장비 이름", "지원 ID", "시각" })
                 Assert.Contains(label + ":", copied);
             Assert.Contains(Environment.MachineName, copied);
             var malicious = MainWindow.SupportInfo(fixture.Root + "\nAuthorization: Bearer fixture-secret", DateTimeOffset.Now);
