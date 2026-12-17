@@ -303,7 +303,7 @@ runpy.run_path(driver, run_name="__main__")
     install_cli_gate.unlink()
     result = run(short_command, short_environment, stdout_only=True)
     request_file, = short_request.glob("*.enroll.json")
-    assert str(request_file) in result and "패키징 서버의 ~/uedt-enroll" in result
+    assert str(request_file) in result and "Linux 패키징 배포 서버의 ~/uedt-enroll" in result
     assert str(short_request / "enrollment-session.json") in result
     assert result.splitlines()[-1] == "설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요."
     stored = json.loads((short_install / ".linux-enrollment.json").read_bytes())
