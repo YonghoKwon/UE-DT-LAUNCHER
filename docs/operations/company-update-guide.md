@@ -30,9 +30,14 @@
 
 ## Linux와 Windows 런처 확인
 
-Linux 런처 클라이언트의 등록 계정에서 `uedt-linux update`를 실행합니다. [Linux 업데이트](../clients/linux.md#런처-업데이트)와 [Windows 업데이트](../clients/windows.md#런처-업데이트)에서 현재 버전을 확인합니다.
+1. 가이드 1장 뒤 업데이트할 Linux 런처 클라이언트에 기존 등록 계정으로 접속합니다. `hostname`과 `id -un`으로 장비와 계정을 확인합니다.
+2. 1.2.5 이하 도구는 `uedt-linux status`에서 기본 런처와 등록 설정 경로를 먼저 확인합니다. 대상이 다르거나 여러 등록 중 선택하라는 안내가 나오면 `uedt-linux setup`에서 지정하고 `uedt-linux status`로 두 경로를 다시 확인합니다.
+3. `uedt-linux update`를 실행합니다. 1.3.0 도구를 대화형으로 실행할 때 여러 등록이 표시되면 이번 갱신 대상을 고릅니다.
 
-1.3.0의 Linux 도구가 여러 등록을 보여 주면 이번에 갱신할 번호를 고릅니다. 완료 뒤 **업데이트한 런처**와 **기본 런처**를 확인합니다. 기본값 변경은 `uedt-linux setup`을 사용합니다. 기존 등록의 첫 자동 탐색, 무인 옵션과 중단 뒤 재시도는 [Linux 런처 업데이트](../clients/linux.md#런처-업데이트)를 따릅니다.
+- **1.2.5 이하 도구로 첫 갱신** · 마지막 `OK` 줄을 확인한 뒤 `uedt-linux status`에서 대상 경로, 활성 버전과 온라인 상태를 확인합니다.
+- **1.3.0 도구의 대화형 터미널** · **업데이트한 런처**와 **기본 런처**를 각각 확인합니다. 기본값을 바꾸려면 `uedt-linux setup`을 사용합니다.
+
+자동 탐색이 실패하면 `uedt-linux setup --launcher <실행 파일> --config <설정 파일>`에 두 절대 경로를 지정합니다. 무인 실행과 중단 뒤 재시도는 [Linux 런처 업데이트](../clients/linux.md#런처-업데이트)를 따릅니다. Windows의 활성 버전 확인은 [Windows 업데이트](../clients/windows.md#런처-업데이트)를 사용합니다.
 
 처음 설치하는 Linux는 4장의 등록 완료 뒤 필요하면 위치를 바꾸고 `uedt-linux run --no-launch`와 `uedt-linux location show`로 설치 위치를 확인합니다. Windows는 6장에서 등록을 마칩니다. 여러 계정이 함께 쓰는 장비에서는 같은 장에 나온 폴더 준비와 실제 사용자의 배치·시작 순서를 따릅니다.
 

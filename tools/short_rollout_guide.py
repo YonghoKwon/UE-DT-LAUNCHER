@@ -626,7 +626,7 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
         "ASSETS": "\n".join(f"| {name} | {size} | {sha} |" for name, (size, sha) in sorted(records.items())),
     }
     historic = version in {"1.2.3", "1.2.4"}
-    template_name = f"company-rollout-{version}.md" if historic else "company-rollout.md"
+    template_name = f"company-rollout-{version}.md" if historic or version == "1.2.5" else "company-rollout.md"
     template = (folder / template_name).read_text(encoding="utf-8")
     if local:
         require(values is not None and version != "1.2.3", "회사 로컬 빌드 가이드의 버전과 회사 값")
@@ -648,6 +648,14 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
             major, minor, patch = map(int, version.split("."))
             start_version = (f"{major}.{minor}.{patch - 1}에서 {version} 버전으로 올립니다. "
                              f"이미 {version} 이상이면 업데이트 장을 건너뜁니다.")
+        elif version == "1.3.0":
+            start_version = (
+                "1.2.3, 1.2.4, 1.2.5에서 1.3.0으로 바로 올립니다. 중간 버전을 거치지 않아도 됩니다. "
+                "이미 1.3.0 이상이면 업데이트 장을 건너뜁니다.\n\n"
+                "- 같은 가이드를 여러 장비에서 쓰고 각 장비의 값은 설치할 때 입력합니다.\n"
+                "- Linux 런처 클라이언트에서 여러 등록 중 이번에 갱신할 대상을 고를 수 있습니다.\n"
+                "- Windows 런처 클라이언트의 업데이트 실패 화면에서 전달용 지원 ID 하나를 확인할 수 있습니다."
+            )
         fields["START_VERSION"] = start_version + "\n\n" + (
             "파일과 가이드는 같은 승인 묶음에서 받습니다. 회사 로컬 빌드와 공개 Release 파일은 각자의 가이드를 사용합니다.\n\n"
             f"도구는 대화형 터미널에서 첫 줄에 [{SERVER_DEVICE}] 또는 [{LINUX_DEVICE}], 호스트 이름과 계정을 표시합니다. "
