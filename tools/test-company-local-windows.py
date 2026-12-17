@@ -21,6 +21,25 @@ configure_console()
 REPO = Path(__file__).resolve().parents[1]
 
 
+def python_import_fixtures(root):
+    runtime = Path(os.environ.get("UEDT_PROBE_REAL_PYTHON", sys.base_prefix))
+    fixtures = root / "stdlib"
+    zipfile_module = "zipfile" if (runtime / "Lib/zipfile").is_dir() else "zipfile.py"
+    for module, missing in (("healthy", ""), ("uuid", "uuid.py"), ("zipfile", zipfile_module),
+                            ("ctypes", "ctypes")):
+        copy = fixtures / module / "tools/python-fixture/tools"
+        copy.mkdir(parents=True)
+        for file in runtime.iterdir():
+            if file.is_file() and (file.name == "python.exe" or file.suffix.lower() == ".dll"):
+                shutil.copyfile(file, copy / file.name)
+        for directory in ("Lib", "DLLs"):
+            shutil.copytree(runtime / directory, copy / directory,
+                            ignore=shutil.ignore_patterns("__pycache__", "site-packages", missing))
+        if missing:
+            assert (runtime / "Lib" / missing).exists() and not (copy / "Lib" / missing).exists()
+            shutil.copytree(copy, fixtures / module / "installed")
+
+
 def short_path(directory):
     get_short_path = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
     get_short_path.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
@@ -125,9 +144,6 @@ public static class Probe {
             case "PythonBackup":
                 File.WriteAllText(Path.Combine(Path.GetDirectoryName(executable), "executed"), "executed");
                 break;
-            case "missing-stdlib":
-                if (Array.Exists(args, arg => arg.Contains("ssl"))) return 1;
-                break;
             case "fails":
                 return 1;
             case "stub":
@@ -148,7 +164,7 @@ public static class Probe {
 }
 '@
 $paths = foreach ($relative in 'Microsoft/WindowsApps/stub', 'old', 'x86', 'Microsoft/WindowsApps/saved alias',
-             'held-pipe', 'PythonBackup', 'Python315', 'fails', 'missing-stdlib') {
+             'held-pipe', 'PythonBackup', 'Python315', 'fails') {
     $directory = Join-Path $root $relative
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     $destination = Join-Path $directory 'python.exe'
@@ -167,6 +183,34 @@ $only = Find-CompanyTool Python @($paths[3])
 if ($only.Path -ne $paths[3]) { throw 'A working WindowsApps alias was rejected.' }
 
 $scenario = $env:UEDT_PROBE_SCENARIO
+if (!$scenario -or $scenario -eq 'imports') {
+    $originalPath = $env:PATH
+    $originalAppData = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $root 'probe-profile'
+    $healthy = Join-Path $root 'stdlib/healthy/tools/python-fixture/tools/python.exe'
+    $failures = @()
+    foreach ($module in 'uuid','zipfile','ctypes') {
+        $slot = Join-Path $root "stdlib/$module/tools/python-fixture"
+        $cached = @(Get-CachedToolPaths $slot 'tools/python.exe')
+        $env:PATH = ''
+        $selected = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Cached ($cached + $healthy))
+        $missing = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Cached $cached)
+        $env:PATH = Join-Path $root "stdlib/$module/installed"
+        $installed = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @() -Cached @($healthy))
+        $noInstalled = Find-CompanyTool Python @(Get-CompanyToolCandidates -Names python.exe -SavedPaths @())
+        if ($selected.Path -ne $healthy -or $missing.Path -or $installed.Path -ne $healthy -or $noInstalled.Path) {
+            $failures += "$module candidate selected (cached or installed)"
+        } elseif ((New-BuildToolDestination $slot) -eq $slot -or !(Test-Path -LiteralPath $cached[0])) {
+            $failures += "$module could not be prepared at a separate location"
+        } else {
+            Write-Output "PASS missing $module in cache and PATH, with and without a healthy fallback."
+        }
+    }
+    if (Test-Path -LiteralPath $env:LOCALAPPDATA) { throw 'Import probe created a profile.' }
+    $env:LOCALAPPDATA = $originalAppData
+    $env:PATH = $originalPath
+    if ($failures) { throw ($failures -join ', ') }
+}
 if (!$scenario -or $scenario -eq 'pipe') {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $bounded = Find-CompanyTool Python @($paths[4], $paths[3])
@@ -194,10 +238,6 @@ if (!$scenario -or $scenario -eq 'candidates') {
         if (Test-AbsoluteToolPath $incomplete) { throw "Accepted incomplete path $incomplete." }
     }
     Write-Output 'PASS registry precedes aliases and standard directories. Backup was never executed.'
-}
-if (!$scenario -or $scenario -eq 'recovery') {
-    $broken = Find-CompanyTool Python @($paths[7], $paths[8], $paths[3])
-    if ($broken.Path -ne $paths[3]) { throw 'Python with missing standard library was accepted.' }
 }
 if (!$scenario -or $scenario -eq 'install') {
     $sdkVersion = '8.0.428'
@@ -268,6 +308,8 @@ Write-Output 'PASS Python alias, saved PATH, multiple versions, x86, and spaced 
 """
     file = root / "discover.ps1"
     file.write_text(script, encoding="utf-8-sig")
+    if os.environ.get("UEDT_PROBE_SCENARIO") in (None, "imports"):
+        python_import_fixtures(root)
     subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], check=True,
                    env={**os.environ, "UEDT_PROBE_REPO": str(REPO), "UEDT_PROBE_ROOT": str(root)})
 

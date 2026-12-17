@@ -95,7 +95,8 @@ function Find-CompanyTool {
         switch ($Kind) {
             'Python' {
                 if ([IO.Path]::GetFileName($path) -ieq 'py.exe') { $launcher = @('-3') }
-                $pythonProbe = '-I -c "import argparse,ctypes,hashlib,json,ssl,subprocess,tarfile,urllib.request,zipfile,zlib,sys,sysconfig; print(sys.version.split()[0],sysconfig.get_platform())"'
+                $entry = Join-Path $repo 'tools/build-company-local.py'
+                $pythonProbe = '-B -E -s -X utf8 "{0}" --probe-python' -f $entry
                 $probe = Invoke-ToolProbe $path (($launcher + @($pythonProbe)) -join ' ')
                 if ($probe.Code -eq 0 -and $probe.Output -match '^(\d+)\.(\d+)\.\S+ (win\S+)$') {
                     if ($Matches[1] -eq 3 -and [int]$Matches[2] -ge 10 -and $Matches[3] -eq 'win-amd64') {
@@ -105,7 +106,7 @@ function Find-CompanyTool {
                 } elseif ($path -match '\\Microsoft\\WindowsApps\\' -and
                           ($probe.Error + $probe.Output -match 'Microsoft Store|App execution aliases')) {
                     $reason = 'Microsoft Store 설치용 별칭'
-                } else { $reason = 'Python 실행 확인 실패' }
+                } else { $reason = 'Python 실행 또는 빌드 모듈 확인 실패' }
             }
             'SDK' {
                 $probe = Invoke-ToolProbe $path '--info'
@@ -412,7 +413,7 @@ if (!$python.Path) {
     exit 1
 }
 
-$arguments = $python.Launcher + @('-B', '-X', 'utf8', (Join-Path $repo 'tools/build-company-local.py'))
+$arguments = $python.Launcher + @('-B', '-E', '-s', '-X', 'utf8', (Join-Path $repo 'tools/build-company-local.py'))
 if ($CheckOnly) { $arguments += '--check-only' }
 if ($Interactive) { $arguments += '--open-output' }
 if ($OfflineOnly) { $arguments += '--offline-only' }

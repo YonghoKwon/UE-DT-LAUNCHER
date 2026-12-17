@@ -1,6 +1,7 @@
 """Build an unsigned company rollout on Windows with local source and site values."""
 import argparse
 from contextlib import contextmanager
+from ctypes import c_void_p, sizeof
 from datetime import datetime
 import json
 from importlib import import_module
@@ -10,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from uuid import uuid4
 
@@ -24,6 +26,7 @@ from company_local_prerequisites import (
 import company_local_payload as payload
 from company_local_payload import guide
 
+release_paths = import_module("release-paths")
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
 STORE = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "UE-DT-Launcher"
@@ -134,7 +137,7 @@ def selected_git():
 def run_prerequisites(args, work, sdk_version, offline):
     rows = {}
     rows["PowerShell"] = (POWERSHELL.is_file(), "Windows PowerShell 5.1", "Windows PowerShell 5.1을 확인하세요.")
-    python_ok = sys.version_info >= (3, 10) and sys.maxsize > 2**32
+    python_ok = sys.version_info >= (3, 10) and sizeof(c_void_p) == 8
     python_path = os.environ.get("UEDT_COMPANY_PYTHON") or sys.executable
     rows["Python"] = (python_ok, f"{sys.version.split()[0]} x64 · {python_path}",
                       "Python 3.10 이상 x64를 준비하세요.")
@@ -294,7 +297,7 @@ def build_payloads(work, tools, version, sdk_version):
 
 def save_release(work, output, assets, version, commit, values, *, source=REPO):
     outside_repo(output)
-    import_module("release-paths").verify_assets(assets, (work, assets.parent, REPO, Path.home()))
+    release_paths.verify_assets(assets, (work, assets.parent, REPO, Path.home()))
     document, records = payload.render_guide(assets, version, commit, values, source=source)
     release = work / "release"
     guide.prepare_private_staging(release)
@@ -328,6 +331,11 @@ def save_release(work, output, assets, version, commit, values, *, source=REPO):
 
 
 def main():
+    # Run the same imports as a build, then stop before any prompts, restore or staging.
+    if sys.argv[1:] == ["--probe-python"]:
+        print(sys.version.split()[0], sysconfig.get_platform())
+        return 0
+
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true")
