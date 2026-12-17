@@ -16,7 +16,7 @@
 **Linux 런처 클라이언트 · 실제 실행 계정**에서 아래 순서로 진행합니다.
 
 1. 승인된 회사 자산과 등록 프로필을 같은 담당자에게 받습니다. 전달받은 해시로 외부 ZIP을 `sha256sum`으로 확인합니다.
-2. [회사 반영 가이드](../operations/company-update-guide.md)의 Linux 최초 설치를 실행합니다. 설치기는 ZIP 안의 tar.gz와 승인 해시를 확인합니다. 설치 폴더에 새 PC 이름의 하위 경로를 준비하고 공개 등록 요청 파일과 `~/bin/uedt-linux`를 생성합니다.
+2. [회사 반영 가이드](../operations/company-update-guide.md)의 4장을 실제 등록 계정에서 실행합니다. 운영자에게 **21 PC 이름 확인**으로 조회한 미사용 이름을 받으세요. 설치 중 이 장비의 PC 이름과 설치 상위 폴더를 입력합니다. 폴더 입력에서 Enter를 누르면 `~/uedt-launchers`를 씁니다. 호스트·계정·폴더를 대조하고 `y`를 입력합니다. 설치기는 승인 ZIP을 검증하고 PC 이름의 하위 폴더, 공개 등록 요청과 `~/bin/uedt-linux`를 준비합니다. 중단됐다면 같은 계정에서 같은 ZIP·이름·폴더로 실행합니다.
 3. 표시된 `.enroll.json`만 Linux 패키징 배포 서버 운영자에게 전달합니다. 개인키와 세션 파일은 이 PC에 둡니다.
 4. 운영자의 승인 통보를 받고 설치 안내에서 지정한 계정과 설정으로 등록을 완료합니다. 설치기가 짧은 명령을 준비했다면 다음 두 줄을 씁니다.
 
@@ -134,7 +134,19 @@ uedt-linux adopt "$destination" --layout simple --confirm-stopped
 
 ## 런처 업데이트
 
-회사 가이드의 적용 차례에 맞춰 등록 계정에서 `uedt-linux update`를 실행합니다.
+회사 가이드 1장이 끝나면 이 장비의 등록 계정에서 `uedt-linux update`를 실행합니다. 이전 도구에서 갱신할 대상을 묻지 않으면 먼저 `uedt-linux status`로 경로를 확인하고 필요하면 `uedt-linux setup`으로 대상을 지정합니다.
+
+1. 1.3.0 도구가 등록을 하나 표시하면 기본 런처와 등록 설정 경로를 대조하고 `y`를 입력합니다. 여러 개가 표시되면 이번에 갱신할 번호를 고릅니다.
+2. 성공 뒤 **업데이트한 런처**와 **기본 런처**를 각각 확인합니다. 이미 저장된 기본값은 유지됩니다. 이후 기본 대상을 바꾸려면 `uedt-linux setup`을 사용합니다. 작업을 중단했거나 다른 업데이트가 진행 중이었다면, 기존 작업이 끝난 뒤 같은 계정에서 명령을 다시 실행하고 대상을 대조합니다.
+
+기본 등록을 저장한 적이 없는 장비도 기존 런처와 등록 설정을 자동 탐색해 선택할 수 있습니다. 이 방법으로 처음 갱신하면 성공 뒤 선택한 등록이 기본값으로 저장될 수 있습니다. 저장이 보류됐다는 경고가 나오면 `uedt-linux status`로 확인하고 필요하면 `uedt-linux setup`으로 저장합니다. 기존 등록을 자동으로 찾지 못하면 두 경로를 직접 지정합니다. 서버에서 승인받은 등록이 아직 없으면 [설치와 실행](#설치와-실행)부터 진행합니다.
+
+무인 실행에서는 이 장비의 등록 계정으로 두 절대 경로를 지정합니다. 다음은 `demo-linux-user` 계정의 예시입니다.
+
+```bash
+uedt-linux update --launcher /home/demo-linux-user/uedt-launcher/UeDtLauncher \
+  --config /home/demo-linux-user/uedt-launcher/launcher.config.json
+```
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="../diagrams/launcher-update-phone-dark.png">
