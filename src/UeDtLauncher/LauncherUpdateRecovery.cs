@@ -288,13 +288,14 @@ internal static partial class LauncherUpdateStartup
         }
     }
 
-    private static async Task<LauncherConfig> ReadRecoveryConfigAsync(string configPath, CancellationToken token)
+    internal static async Task<LauncherConfig> ReadRecoveryConfigAsync(string configPath, CancellationToken token)
     {
         var config = await JsonFiles.ReadAsync<LauncherConfig>(configPath, token).ConfigureAwait(false);
         LauncherBuildInfo.RequireGuiRegistration(config);
         LauncherPaths.ResolveInPlace(config, configPath);
         LauncherConfigValidator.Validate(config);
-        if (!PortableLauncherUpdate.Eligible(config)) throw new InvalidDataException("Launcher recovery registration is ineligible.");
+        if (!PortableLauncherUpdate.Eligible(config) || config.TargetPlatform != LauncherBuildInfo.Platform)
+            throw new InvalidDataException("Launcher recovery registration is ineligible.");
         return config;
     }
 

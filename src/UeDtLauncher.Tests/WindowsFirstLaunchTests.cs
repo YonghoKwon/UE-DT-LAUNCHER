@@ -514,6 +514,24 @@ public sealed class WindowsFirstLaunchTests
     }
 
     [Fact]
+    public async Task RecoveryRegistrationMustTargetTheRunningPlatform()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableLauncherUpdateTests.Fixture();
+        fixture.Config.ClientProfile = LauncherBuildInfo.Profile;
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        await JsonFiles.WriteAsync(configPath, fixture.Config, overwrite: true);
+        var valid = await LauncherUpdateStartup.ReadRecoveryConfigAsync(configPath, CancellationToken.None);
+        Assert.Equal(LauncherBuildInfo.Platform, valid.TargetPlatform);
+
+        fixture.Config.TargetPlatform = "linux-x64";
+        await JsonFiles.WriteAsync(configPath, fixture.Config, overwrite: true);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            LauncherUpdateStartup.ReadRecoveryConfigAsync(configPath, CancellationToken.None));
+        Assert.Equal("Launcher recovery registration is ineligible.", error.Message);
+    }
+
+    [Fact]
     public async Task ApprovedBaseCanControlRecoveryAfterFirstStartupFailure()
     {
         if (!OperatingSystem.IsWindows() || LauncherBuildInfo.Edition != LauncherEdition.General) return;
