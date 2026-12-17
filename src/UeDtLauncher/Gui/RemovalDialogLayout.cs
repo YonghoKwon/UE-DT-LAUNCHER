@@ -12,7 +12,7 @@ namespace UeDtLauncher.Gui;
 internal static class RemovalDialogLayout
 {
     internal static ScrollViewer ScrollSummary(Grid layout, Control summary, Expander details, Control? footer = null,
-        bool fitWindow = false)
+        bool fitWindow = false, Func<bool>? deferFit = null)
     {
         var scroll = new ScrollViewer
         {
@@ -35,10 +35,18 @@ internal static class RemovalDialogLayout
                 automaticWindow = window;
                 window.Resized += (_, args) =>
                 {
-                    if (args.Reason == WindowResizeReason.User) automaticWindow = null;
+                    if (args.Reason == WindowResizeReason.User && window.WindowState == WindowState.Normal)
+                        automaticWindow = null;
+                };
+                window.PropertyChanged += (_, args) =>
+                {
+                    if (args.Property == Window.WindowStateProperty && window.WindowState == WindowState.Normal)
+                        layout.InvalidateMeasure();
                 };
             };
         }
+        bool CanFit(Window window) => automaticWindow == window && window.IsVisible &&
+            window.WindowState == WindowState.Normal && deferFit?.Invoke() != true;
         AutomationProperties.SetName(scroll, "삭제 요약과 자세히");
         scroll.KeyDown += (_, args) =>
         {
@@ -91,7 +99,7 @@ internal static class RemovalDialogLayout
                 : 0;
             scroll.MaxHeight = available - reserved;
 
-            if (automaticWindow is not { IsVisible: true } window || layout.Bounds.Height <= 0) return;
+            if (automaticWindow is not { } window || !CanFit(window) || layout.Bounds.Height <= 0) return;
             var detailsHeight = !details.IsVisible ? 0 : details.IsExpanded
                 ? headerHeight + ((Control)detailList.Content!).DesiredSize.Height
                 : details.DesiredSize.Height;
@@ -106,7 +114,7 @@ internal static class RemovalDialogLayout
             Dispatcher.UIThread.Post(() =>
             {
                 fitQueued = false;
-                if (automaticWindow == window && window.IsVisible) FitHeight(window, desiredHeight);
+                if (CanFit(window)) FitHeight(window, desiredHeight);
             }, DispatcherPriority.Background);
         }
 

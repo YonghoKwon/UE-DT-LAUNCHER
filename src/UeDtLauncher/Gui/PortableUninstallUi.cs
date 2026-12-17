@@ -225,6 +225,7 @@ internal static class PortableUninstallUi
         removeButton.IsEnabled = false;
 
         var syncingChecks = false;
+        var hasPresentedPlan = false;
         removeApps.IsCheckedChanged += async (_, _) =>
         {
             if (syncingChecks) return;
@@ -298,6 +299,7 @@ internal static class PortableUninstallUi
             }
 
             optionsCard.IsVisible = true;
+            hasPresentedPlan = true;
             var summary = PortableUninstallSession.Summarize(plan, session.CurrentApps);
 
             if (plan.AppNotice is { Length: > 0 } appNotice)
@@ -493,7 +495,8 @@ internal static class PortableUninstallUi
             Margin = new Thickness(12)
         };
         KeyboardNavigation.SetTabNavigation(root, KeyboardNavigationMode.Cycle);
-        root.Children.Add(RemovalDialogLayout.ScrollSummary(root, essentials, detailsExpander, footer, fitWindow: true));
+        root.Children.Add(RemovalDialogLayout.ScrollSummary(root, essentials, detailsExpander, footer, fitWindow: true,
+            deferFit: () => hasPresentedPlan && session.IsCalculating));
         Grid.SetRow(detailsExpander, 1);
         root.Children.Add(detailsExpander);
         Grid.SetRow(footer, 2);

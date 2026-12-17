@@ -143,6 +143,98 @@ public sealed class PortableAppRemovalUiTests
     public Task RemovalWindowsFitClosedDetailsAndRespectUserResize(int dpi, int width, int height) =>
         VerifyRemovalDialogs(dpi, width, height, checkPlacement: false, checkAutoFit: true);
 
+    [AvaloniaTheory]
+    [InlineData(150)]
+    [InlineData(400)]
+    public async Task UninstallKeepsExpandedHeightUntilRecalculationCompletes(int delay)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        var gates = new[] { new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var entries = Enumerable.Range(1, 15)
+            .Select(i => new UninstallEntry(Path.Combine(fixture.Path, $"file-{i}"), "fixture", 1024, true))
+            .ToArray();
+        var reads = 0;
+        var window = PortableUninstallUi.CreateConfirmationWindow(fixture.Configuration, fixture.Executable, null,
+            new(), null, null, () => { }, _ => { }, readerOverride: (options, token) =>
+            {
+                var read = Interlocked.Increment(ref reads);
+                if (read > 1) gates[read - 2].Task.WaitAsync(token).GetAwaiter().GetResult();
+                if (read == 3) throw new IOException("delayed reader error");
+                return new(new(fixture.Configuration, fixture.Executable, "fixture", options, entries, [], "fixture"),
+                    new([], [], true), null);
+            }, executorOverride: (_, _) => throw new InvalidOperationException("Preview only"));
+        window.MaxHeight = 464;
+        window.Show();
+        try
+        {
+            var confirm = Find<Button>(window, "uninstall-confirm");
+            var recheck = Find<Button>(window, "uninstall-recheck");
+            var close = Find<Button>(window, "uninstall-cancel");
+            var details = Find<Expander>(window, "uninstall-details-expander");
+            await WaitUntil(() => confirm.IsEnabled);
+            details.IsExpanded = true;
+            SettleLayout(window);
+            var baseline = (window.ClientSize.Height, FooterTop: confirm.TranslatePoint(default, window)!.Value.Y);
+            var resized = new List<double>();
+            window.Resized += (_, args) => resized.Add(args.ClientSize.Height);
+
+            Find<CheckBox>(window, "uninstall-remove-support-logs").IsChecked = true;
+            await CheckPending(2);
+            await WaitUntil(() => confirm.IsEnabled);
+            Assert.Equal(baseline, (window.ClientSize.Height, confirm.TranslatePoint(default, window)!.Value.Y));
+            Assert.True(details.IsExpanded);
+            Assert.Empty(resized);
+
+            recheck.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await CheckPending(3);
+            await WaitUntil(() => window.GetVisualDescendants().OfType<TextBlock>()
+                .Any(text => text.IsEffectivelyVisible && text.Text == "delayed reader error"));
+            Assert.False(confirm.IsEnabled);
+            Assert.Single(resized.Distinct());
+            Assert.True(window.ClientSize.Height < baseline.Height);
+            CheckVisibility(window, "uninstall-cancel", "uninstall-recheck", "uninstall-confirm");
+            var error = Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.Text == "delayed reader error");
+            Assert.True(error.TranslatePoint(new Point(0, error.Bounds.Height), window)!.Value.Y <=
+                close.TranslatePoint(default, window)!.Value.Y);
+
+            async Task CheckPending(int count)
+            {
+                await WaitUntil(() => Volatile.Read(ref reads) == count);
+                await Task.Delay(delay);
+                SettleLayout(window);
+                Assert.False(confirm.IsEnabled);
+                Assert.Equal(baseline, (window.ClientSize.Height, confirm.TranslatePoint(default, window)!.Value.Y));
+                CheckVisibility(window, "uninstall-cancel", "uninstall-recheck", "uninstall-confirm");
+                gates[count - 2].SetResult();
+            }
+        }
+        finally { window.Close(); }
+
+        async Task WaitUntil(Func<bool> predicate)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            do
+            {
+                SettleLayout(window);
+                if (predicate()) return;
+                await Task.Delay(20);
+            } while (DateTime.UtcNow < deadline);
+            Assert.True(predicate());
+        }
+    }
+
+    private static void SettleLayout(Window window)
+    {
+        for (var pass = 0; pass < 4; pass++)
+        {
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
     private static async Task VerifyRemovalDialogs(int dpi, int width, int height, bool checkPlacement, bool checkAutoFit = false)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -281,9 +373,46 @@ public sealed class PortableAppRemovalUiTests
         Assert.True(window.ClientSize.Width * scale <= pixelWidth);
         CheckVisibility(window, buttonId);
         Capture(window, expanderId + "-auto-expanded", dpi, (int)window.ClientSize.Width, (int)Math.Ceiling(expanded));
+        if (buttonId == "app-removal-confirm")
+        {
+            var option = Find<CheckBox>(window, "app-removal-data");
+            var summary = Find<TextBlock>(window, "app-removal-size");
+            var previous = summary.Text;
+            var transitions = new List<double>();
+            EventHandler<WindowResizedEventArgs> resizedHandler = (_, args) => transitions.Add(args.ClientSize.Height);
+            window.Resized += resizedHandler;
+            option.IsChecked = true;
+            Settle();
+            Assert.NotEqual(previous, summary.Text);
+            Assert.True(transitions.Distinct().Count() <= 1);
+            CheckVisibility(window, "app-removal-cancel", buttonId);
+            window.Resized -= resizedHandler;
+            option.IsChecked = false;
+            Settle();
+            Assert.Equal(previous, summary.Text);
+        }
         details.IsExpanded = false;
         Settle();
         Assert.Equal(collapsed, window.ClientSize.Height, 1);
+
+        foreach (var state in new[] { WindowState.Maximized, WindowState.Minimized })
+        {
+            window.WindowState = state;
+            Settle();
+            var requestedHeight = window.Height;
+            var position = window.Position;
+            details.IsExpanded = true;
+            Settle();
+            Assert.Equal(requestedHeight, window.Height, 1);
+            Assert.Equal(position, window.Position);
+            window.WindowState = WindowState.Normal;
+            Settle();
+            Assert.Equal(expanded, window.ClientSize.Height, 1);
+            CheckVisibility(window, buttonId);
+            details.IsExpanded = false;
+            Settle();
+            Assert.Equal(collapsed, window.ClientSize.Height, 1);
+        }
 
         var resized = Math.Min(collapsed + 36, limit);
         Resize(window, dpi, window.ClientSize.Width, resized);
@@ -294,14 +423,7 @@ public sealed class PortableAppRemovalUiTests
         details.IsExpanded = false;
         Settle();
 
-        void Settle()
-        {
-            for (var pass = 0; pass < 4; pass++)
-            {
-                window.UpdateLayout();
-                Dispatcher.UIThread.RunJobs();
-            }
-        }
+        void Settle() => SettleLayout(window);
     }
 
     private static async Task CheckDetailsPlacementAsync(Window dialog, string id, string fileName,
