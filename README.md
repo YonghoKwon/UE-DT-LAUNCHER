@@ -88,7 +88,7 @@
 
 ## 화면으로 보기
 
-아래 화면과 상단 대표 화면은 Windows portable 런처에서 합성 프로젝트와 경로를 사용한 예시입니다.
+아래 화면과 상단 대표 화면은 Windows portable 런처의 예시입니다. 프로젝트, 경로, 업데이트 실패와 지원 ID에는 가상 데이터를 사용했습니다.
 
 ### 프로젝트 설치 위치
 
@@ -99,7 +99,7 @@
 <details>
 <summary>삭제 확인 화면</summary>
 <p>삭제할 용량과 남길 파일을 확인합니다. 앱이 만든 파일과 직접 추가한 파일도 지우려면 해당 옵션을 선택합니다.</p>
-<p><img width="800" src="docs/images/windows-app-removal.png" alt="삭제 확인 창에 비워질 용량, 남는 항목, 앱 파일도 삭제하는 선택란, 대상 설치 위치와 취소·삭제 버튼이 표시됩니다."></p>
+<p><img width="800" src="docs/images/windows-app-removal.png" alt="모두 삭제 확인 창에 비워질 용량과 남는 항목, 이전 버전 보관 경고, 자세히와 모두 삭제 버튼이 표시됩니다."></p>
 </details>
 
 ### 런처 업데이트 복구
@@ -115,11 +115,11 @@
 
 [업데이트 실패 후 확인](docs/clients/windows-support.md#업데이트-실패-후-확인)
 
-<img width="800" src="docs/images/windows-update-recovery.png" alt="업데이트 확인의 런처 복구 안내와 복구 버튼">
+<img width="640" src="docs/images/windows-update-recovery.png" alt="업데이트 확인에서 복구 지원 ID 하나와 복사 버튼, 업데이트 전으로 되돌리기 버튼이 표시됩니다.">
 
 <details>
 <summary>다시 적용 화면</summary>
-<p><img width="800" src="docs/images/windows-update-reapply.png" alt="이전 버전에서 복구할 버전을 다시 적용하는 화면"></p>
+<p><img width="640" src="docs/images/windows-update-reapply.png" alt="이전 정상판에서 복구할 버전을 다시 적용하는 안내와 다시 적용 버튼이 표시됩니다."></p>
 </details>
 
 ### 짧은 설치 폴더

@@ -32,7 +32,7 @@ expected = {
     "operations": {"server.md", "release.md", "operational-acceptance.md",
                    "company-build.md", "company-update-guide.md", "client-registration-admin.md", "linux-commands.md"},
     "development": {"build-test-release.md", "company-release.md", "engineering-contracts.md", "windows-lab.md"},
-    "images": {"launcher-icon.png", "windows-app-removal.png", "windows-enrollment.png", "windows-my-apps.png",
+    "images": {"launcher-icon.png", "windows-app-removal.png", "windows-enrollment.png", "windows-launcher-removal.png", "windows-my-apps.png",
                "windows-project-storage.png", "windows-short-install.png",
                "windows-update-reapply.png", "windows-update-recovery.png"},
 }
