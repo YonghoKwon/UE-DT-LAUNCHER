@@ -193,23 +193,25 @@ public static partial class Program
 
     private static void OfferLinuxCliPath(bool showOnly)
     {
-        using var source = typeof(Program).Assembly.GetManifestResourceStream("UeDtLauncher.LinuxCli.ShortCommandPath")
-            ?? throw new InvalidOperationException("내장 PATH 설정 도구를 찾을 수 없습니다.");
-        using var reader = new StreamReader(source, Encoding.UTF8);
-        var start = new ProcessStartInfo("/usr/bin/python3") { UseShellExecute = false };
-        start.ArgumentList.Add("-I");
-        start.ArgumentList.Add("-B");
-        start.ArgumentList.Add("-c");
-        start.ArgumentList.Add(reader.ReadToEnd().Replace("\r\n", "\n"));
-        start.ArgumentList.Add("uedt-linux");
-        if (showOnly) start.ArgumentList.Add("--show-only");
         try
         {
-            using var process = Process.Start(start);
-            process?.WaitForExit();
-            if (process?.ExitCode == 0) return;
+            using var source = typeof(Program).Assembly.GetManifestResourceStream("UeDtLauncher.LinuxCli.ShortCommandPath");
+            if (source is not null)
+            {
+                using var reader = new StreamReader(source, Encoding.UTF8);
+                var start = new ProcessStartInfo("/usr/bin/python3") { UseShellExecute = false };
+                start.ArgumentList.Add("-I");
+                start.ArgumentList.Add("-B");
+                start.ArgumentList.Add("-c");
+                start.ArgumentList.Add(reader.ReadToEnd().Replace("\r\n", "\n"));
+                start.ArgumentList.Add("uedt-linux");
+                if (showOnly) start.ArgumentList.Add("--show-only");
+                using var process = Process.Start(start);
+                process?.WaitForExit();
+                if (process?.ExitCode == 0) return;
+            }
         }
-        catch (Win32Exception) { }
+        catch (Exception error) when (error is Win32Exception or IOException) { }
         Console.Out.WriteLine("안내 · 로그인 시작 파일에 export PATH=\"$HOME/bin:$PATH\"를 한 번 넣고 같은 계정으로 다시 로그인하세요.");
         Console.Out.WriteLine("열려 있는 셸에서는 ~/bin/uedt-linux로 같은 명령을 실행할 수 있습니다.");
     }

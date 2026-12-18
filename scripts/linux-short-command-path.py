@@ -88,8 +88,6 @@ def offer_path(command, show_only=False):
     uid = os.geteuid()
     if uid == 0:
         return
-    account = pwd.getpwuid(uid)
-    home = Path(account.pw_dir)
     tty = None
     if not show_only and sys.stdin.isatty():
         try:
@@ -113,6 +111,8 @@ def offer_path(command, show_only=False):
 
     directory = None
     try:
+        account = pwd.getpwuid(uid)
+        home = Path(account.pw_dir)
         if Path(account.pw_shell).name != "bash":
             say("이 계정의 로그인 셸을 확인하세요.")
             manual()
@@ -136,7 +136,7 @@ def offer_path(command, show_only=False):
             say("{}의 링크 또는 소유권을 확인하세요.".format(target))
             manual()
             return
-        if tty is None:
+        if tty is None or select.select([sys.stdin], [], [], 0)[0]:
             manual(target)
             return
         say("{}에 이 한 줄을 추가할까요? [y/N]".format(target))

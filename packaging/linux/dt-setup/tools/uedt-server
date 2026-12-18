@@ -534,7 +534,12 @@ def cmd_init(args):
                                    rc=res.returncode, log_path=log_path)
     path_helper = bundle / "linux-short-command-path.py"
     if phase == "apply" and path_helper.is_file():
-        subprocess.call([sys.executable, "-I", "-B", str(path_helper), "uedt-server"])
+        try:
+            path_status = subprocess.call([sys.executable, "-I", "-B", str(path_helper), "uedt-server"])
+        except (OSError, KeyboardInterrupt):
+            path_status = 1
+        if path_status:
+            print('안내 · 로그인 시작 파일에 export PATH="$HOME/bin:$PATH"를 한 번 넣고 같은 계정으로 다시 로그인하세요.')
     return finish_ok("init " + phase, log_path)
 
 

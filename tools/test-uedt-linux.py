@@ -84,7 +84,8 @@ def test_login_path_offer():
             tty = CapturedTerminal()
             stdin = io.StringIO((answer or "") + "\n")
             stdin.isatty = lambda: answer is not None
-            with patch("pwd.getpwuid", return_value=account), patch("select.select", return_value=([stdin], [], [])), \
+            with patch("pwd.getpwuid", return_value=account), patch(
+                    "select.select", side_effect=[([], [], []), ([stdin], [], [])]), \
                     patch.dict(offer.__globals__, {"open": lambda name, *a, **kw:
                                                   tty if name == "/dev/tty" else real_open(name, *a, **kw)}), \
                     patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(stdout), \
@@ -136,6 +137,80 @@ def test_login_path_offer():
         finally:
             os.umask(old_mask)
     print("PASS login PATH, consent, decline, unattended mode, idempotence and linked startup file")
+
+
+def test_login_path_only_accepts_input_after_prompt():
+    if platform.system() != "Linux" or os.geteuid() == 0:
+        return
+    import errno
+    import pty
+    import select
+    import signal
+    import time
+
+    offer = runpy.run_path(str(REPO / "scripts/linux-short-command-path.py"))["offer_path"]
+    for pending in ("echo NEXT", "y", None):
+        with tempfile.TemporaryDirectory(prefix="uedt-path-input-") as directory:
+            home = Path(directory)
+            profile = home / ".bash_profile"
+            profile.write_text(":\n", encoding="utf-8")
+            account = SimpleNamespace(pw_dir=directory, pw_name="path-fixture", pw_shell="/bin/bash")
+            gate, start = os.pipe()
+            pid, terminal = pty.fork()
+            if pid == 0:
+                try:
+                    os.close(start)
+                    os.read(gate, 1)
+                    os.close(gate)
+                    with patch("pwd.getpwuid", return_value=account):
+                        offer("uedt-linux")
+                    if pending is not None:
+                        print("NEXT=" + sys.stdin.readline().strip(), flush=True)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    os._exit(1)
+                os._exit(0)
+            os.close(gate)
+            try:
+                if pending is not None:
+                    os.write(terminal, (pending + "\nsentinel\n").encode("ascii"))
+                os.write(start, b"1")
+                output = b""
+                prompt = "추가할까요?".encode("utf-8")
+                answered = False
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if not select.select([terminal], [], [], 0.1)[0]:
+                        continue
+                    try:
+                        data = os.read(terminal, 4096)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        break
+                    if not data:
+                        break
+                    output += data
+                    if pending is None and not answered and prompt in output:
+                        os.write(terminal, b"y\n")
+                        answered = True
+                else:
+                    raise AssertionError("PATH prompt never completed")
+                if pending is None:
+                    assert answered and b'export PATH="$HOME/bin:$PATH"' in profile.read_bytes(), output
+                else:
+                    assert ("NEXT=" + pending).encode("ascii") in output and prompt not in output, output
+                    assert profile.read_text(encoding="utf-8") == ":\n"
+            finally:
+                os.close(start)
+                os.close(terminal)
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+    print("PASS queued commands and answers remain unread; fresh confirmation updates the profile")
 
 
 def test_confirm_discovered_update():
@@ -943,6 +1018,7 @@ if __name__ == "__main__":
     options = parser.parse_args()
     test_device_banner()
     test_login_path_offer()
+    test_login_path_only_accepts_input_after_prompt()
     test_confirm_discovered_update()
     test_update_selects_from_saved_registrations()
     test_successful_update_postprocessing()

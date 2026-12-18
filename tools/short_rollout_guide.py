@@ -656,6 +656,9 @@ def render(repo, version, tag, commit, records, values=None, help_details=None, 
                 "- Linux 런처 클라이언트에서 여러 등록 중 이번에 갱신할 대상을 고를 수 있습니다.\n"
                 "- Windows 런처 클라이언트의 업데이트 실패 화면에서 전달용 지원 ID 하나를 확인할 수 있습니다."
             )
+        elif version == "1.3.1":
+            start_version = ("1.2.3, 1.2.4, 1.2.5, 1.3.0에서 1.3.1로 바로 올립니다. 중간 버전을 거치지 않아도 됩니다. "
+                             "이미 1.3.1 이상이면 이번 업데이트 장을 건너뜁니다.")
         fields["START_VERSION"] = start_version + "\n\n" + (
             "파일과 가이드는 같은 승인 묶음에서 받습니다. 회사 로컬 빌드와 공개 Release 파일은 각자의 가이드를 사용합니다.\n\n"
             f"도구는 대화형 터미널에서 첫 줄에 [{SERVER_DEVICE}] 또는 [{LINUX_DEVICE}], 호스트 이름과 계정을 표시합니다. "

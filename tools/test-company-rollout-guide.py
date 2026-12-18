@@ -971,8 +971,7 @@ def check_rollout_changes():
     assert "| 1.2.2 반영 |" in skipped and "활성 서버가 `1.2.0`" in skipped
 
 
-def check_next_release_version(base, commit):
-    version = "1.3.0"
+def check_next_release_version(base, commit, version="1.3.0"):
     root = base / "next-release"
     public, private = root / "public", root / "private"
     private.mkdir(parents=True)
@@ -990,10 +989,13 @@ def check_next_release_version(base, commit):
     for path in (public / guide.guide_name(version), staging / name):
         future = path.read_text(encoding="utf-8")
         start = future.split("## 시작 버전과 바뀐 점\n", 1)[1].split("\n## ", 1)[0]
-        assert "1.2.3, 1.2.4, 1.2.5에서 1.3.0으로 바로 올립니다. 중간 버전을 거치지 않아도 됩니다." in start
-        assert "각 장비의 값은 설치할 때 입력" in start
-        assert "여러 등록 중 이번에 갱신할 대상" in start
-        assert "업데이트 실패 화면에서 전달용 지원 ID 하나" in start
+        if version == "1.3.0":
+            assert "1.2.3, 1.2.4, 1.2.5에서 1.3.0으로 바로 올립니다. 중간 버전을 거치지 않아도 됩니다." in start
+            assert "각 장비의 값은 설치할 때 입력" in start
+            assert "여러 등록 중 이번에 갱신할 대상" in start
+            assert "업데이트 실패 화면에서 전달용 지원 ID 하나" in start
+        else:
+            assert "1.2.3, 1.2.4, 1.2.5, 1.3.0에서 1.3.1로 바로 올립니다." in start
         assert "[7장 Windows 업데이트 복구](#step-7-3)" in future
         button = future.index("#### 복구 단추가 있을 때\n")
         manual = future.index("#### 이전 런처로 돌아왔고 복구 단추가 없을 때\n")
@@ -1017,6 +1019,14 @@ def check_next_release_version(base, commit):
         assert future.count('"$HOME/bin/uedt-linux" enroll-finish') == 1
         assert "다시 시작해서 업데이트" in future and "런처 업데이트 완료" in future
         assert future.count("`command not found`") == 1
+        for step in ("1-2", "2-4", "3-1", "4-2", "4-6", "6-3"):
+            section = future.split(f'<a id="step-{step}"></a>', 1)[1].split("```bash", 1)[0]
+            assert "명령을 찾을 수 없다고 나오면 [9장 명령 경로](#step-9-1)" in section, step
+        windows = future.split('<a id="step-5-1"></a>', 1)[1].split("\n### ", 2)[1]
+        first, later = windows.split("**1.3.1이 이미 실행 중인 PC의 다음 업데이트부터**", 1)
+        assert first.index("런처 업데이트 준비됨") < first.index("완전 종료") < first.index("같은 바로가기") < first.index("**업데이트 확인**")
+        assert "다시 시작해서 업데이트" not in first
+        assert "**다시 시작해서 업데이트**" in later
     shutil.copyfile(staging / name, private / name)
     write_json(root / "environment.json", {})
     checksums.write_manifest(public)
@@ -1529,6 +1539,9 @@ def main():
         checksums.write_manifest(assets)
         check_candidate(base, assets, private_guide)
         check_next_release_version(base, COMMIT)
+        newer = base / "next-version"
+        newer.mkdir()
+        check_next_release_version(newer, COMMIT, "1.3.1")
         run("--verify-only")
         paired_args = ("--verify-only", "--site-values", site, "--private-output", private, "--private-staging", staging)
         run(*paired_args)

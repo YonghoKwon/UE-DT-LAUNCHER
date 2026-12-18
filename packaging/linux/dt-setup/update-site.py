@@ -1915,8 +1915,14 @@ def main():
 
 def offer_server_command_path():
     path_helper = Path(__file__).resolve().with_name("linux-short-command-path.py")
-    if path_helper.is_file():
-        runpy.run_path(str(path_helper))["offer_path"]("uedt-server")
+    try:
+        if not path_helper.is_file():
+            return
+        if subprocess.call([sys.executable, "-I", "-B", str(path_helper), "uedt-server"]) == 0:
+            return
+    except (OSError, KeyboardInterrupt):
+        pass
+    print('안내 · 로그인 시작 파일에 export PATH="$HOME/bin:$PATH"를 한 번 넣고 같은 계정으로 다시 로그인하세요.')
 
 
 def run_site_values(args):
