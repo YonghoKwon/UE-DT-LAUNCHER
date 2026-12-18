@@ -10,6 +10,172 @@ namespace UeDtLauncher.Tests;
 
 public class SignedDownloadTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task CatalogRetriesOnlyWithinItsBusyAttemptLimit(int busyResponses)
+    {
+        var requests = 0;
+        var waits = new List<string>();
+        var clock = new ControlledTimerClock();
+        using var http = new HttpClient(new StubHandler((_, _) =>
+        {
+            var response = ++requests <= busyResponses
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new DistributionCatalog(), JsonFiles.Options))
+                };
+            return Task.FromResult(response);
+        }));
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var pending = CatalogResolver.DownloadCatalogAsync(
+            new LauncherConfig { CatalogUrl = "https://updates.example.com/catalog.json" }, http,
+            (stage, message, _) => { if (stage == CatalogResolver.BusyWaitStage) waits.Add(message); },
+            watchdog.Token, timeProvider: clock, retryUnavailable: true);
+        for (var retry = 0; retry < Math.Min(busyResponses, 3); retry++)
+        {
+            var minimum = TimeSpan.FromSeconds(1 << retry);
+            var maximum = minimum + TimeSpan.FromMilliseconds(400);
+            while (clock.ActiveTimer(minimum, maximum) is null) await Task.Delay(1, watchdog.Token);
+            clock.Advance(maximum);
+        }
+        if (busyResponses == 4)
+        {
+            var error = await Assert.ThrowsAsync<HttpStatusFailureException>(() => pending);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, error.StatusCode);
+        }
+        else Assert.NotNull(await pending);
+        Assert.Equal(Math.Min(busyResponses + 1, 4), requests);
+        Assert.Equal(Math.Min(busyResponses, 3), waits.Count);
+    }
+
+    [Theory]
+    [InlineData(6, false)]
+    [InlineData(6, true)]
+    [InlineData(30, false)]
+    public async Task BusyCatalogHonorsRetryAfterWithinBudgetAndCancelsDuringWait(int seconds, bool cancel)
+    {
+        var clock = new ControlledTimerClock();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var requests = 0;
+        using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(++requests == 1
+            ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            {
+                Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds)) }
+            }
+            : new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new DistributionCatalog(), JsonFiles.Options))
+            })));
+        var pending = CatalogResolver.DownloadCatalogAsync(
+            new LauncherConfig { CatalogUrl = "https://updates.example.com/catalog.json" }, http,
+            cancellationToken: stop.Token, timeProvider: clock, retryUnavailable: true);
+        if (seconds > 15)
+        {
+            var error = await Assert.ThrowsAsync<HttpStatusFailureException>(() => pending);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, error.StatusCode);
+            Assert.Equal(1, requests);
+        }
+        else if (cancel)
+        {
+            Assert.NotNull(clock.ActiveTimer(TimeSpan.FromSeconds(seconds), TimeSpan.FromMilliseconds(seconds * 1000 + 400)));
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.Equal(1, requests);
+        }
+        else
+        {
+            clock.Advance(TimeSpan.FromSeconds(seconds - 1));
+            Assert.Equal(1, requests);
+            Assert.NotNull(clock.ActiveTimer(TimeSpan.FromSeconds(seconds), TimeSpan.FromMilliseconds(seconds * 1000 + 400)));
+            clock.Advance(TimeSpan.FromMilliseconds(1400));
+            Assert.NotNull(await pending);
+            Assert.Equal(2, requests);
+        }
+    }
+
+    [Fact]
+    public async Task CatalogServerOneSecondMinimumStillSpreadsIncreasingRetryDelays()
+    {
+        var delays = new[] { new HashSet<TimeSpan>(), new HashSet<TimeSpan>(), new HashSet<TimeSpan>() };
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        for (var client = 0; client < 8; client++)
+        {
+            var clock = new ControlledTimerClock();
+            using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(1)) }
+                })));
+            var pending = CatalogResolver.DownloadCatalogAsync(
+                new LauncherConfig { CatalogUrl = "https://updates.example.com/catalog.json" }, http,
+                cancellationToken: watchdog.Token, timeProvider: clock, retryUnavailable: true);
+            for (var retry = 0; retry < delays.Length; retry++)
+            {
+                var minimum = TimeSpan.FromSeconds(1 << retry);
+                var maximum = minimum + TimeSpan.FromMilliseconds(400);
+                TimeSpan? observed;
+                while ((observed = clock.ActiveTimer(minimum, maximum)) is null) await Task.Delay(1, watchdog.Token);
+                delays[retry].Add(observed.Value);
+                clock.Advance(maximum);
+            }
+            await Assert.ThrowsAsync<HttpStatusFailureException>(() => pending);
+        }
+        Assert.All(delays, times => Assert.True(times.Count > 1));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.OK)]
+    public async Task CatalogDoesNotRetryAuthenticationMissingOrMalformedResponses(HttpStatusCode status)
+    {
+        var requests = 0;
+        using var http = new HttpClient(new StubHandler((_, _) =>
+        {
+            requests++;
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("{") });
+        }));
+        var config = new LauncherConfig { CatalogUrl = "https://updates.example.com/catalog.json" };
+        var lookup = CatalogResolver.DownloadCatalogAsync(config, http, retryUnavailable: true);
+        if (status == HttpStatusCode.OK) await Assert.ThrowsAnyAsync<JsonException>(() => lookup);
+        else Assert.Equal(status, (await Assert.ThrowsAsync<HttpRequestException>(() => lookup)).StatusCode);
+        Assert.Equal(1, requests);
+    }
+
+    [Fact]
+    public async Task CatalogDoesNotRetryAnInvalidSignature()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var temp = new TempDirectory();
+        var publicKey = Path.Combine(temp.Path, "public.pem");
+        await File.WriteAllTextAsync(publicKey, key.ExportSubjectPublicKeyInfoPem());
+        var requests = new List<string>();
+        var invalidSignature = Convert.ToBase64String(key.SignData("different content"u8.ToArray(), HashAlgorithmName.SHA256));
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            requests.Add(path);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(path.EndsWith(".sig", StringComparison.Ordinal)
+                    ? invalidSignature : JsonSerializer.Serialize(new DistributionCatalog(), JsonFiles.Options))
+            });
+        }));
+        var config = new LauncherConfig
+        {
+            CatalogUrl = "https://updates.example.com/catalog.json",
+            CatalogSignatureUrl = "https://updates.example.com/catalog.json.sig",
+            CatalogPublicKeyPath = publicKey,
+            RequireSignedManifests = true
+        };
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => CatalogResolver.DownloadCatalogAsync(config, http, retryUnavailable: true));
+        Assert.Equal(new[] { "/catalog.json", "/catalog.json.sig" }, requests);
+    }
+
     [Fact]
     public async Task ManifestDownload_RequiredWithoutSignatureConfig_IsRejected()
     {

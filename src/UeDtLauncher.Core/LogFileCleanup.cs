@@ -25,6 +25,7 @@ internal static partial class LogFileCleanup
         internal string? SharedWriterSids { get; init; }
         internal string? WriteDeleteSids { get; init; }
         internal bool PrivateAppAccess { get; init; }
+        internal string? AppendIdentity { get; init; }
     }
     internal sealed record Preview(Item[] Items, int Kept, int Skipped, string? Guard = null, Func<Preview>? Refresh = null,
         string? ReceiptDirectory = null, string[]? Notices = null)
@@ -290,13 +291,20 @@ internal static partial class LogFileCleanup
                     PrivateAppAccess = HasPrivateAppAccess(appDescriptor, _user)
                 };
             }
-            var acl = new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
-            var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+            var info = new FileInfo(path);
+            var acl = info.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            var security = acl.GetSecurityDescriptorBinaryForm();
+            var descriptor = new RawSecurityDescriptor(security, 0);
             if (!AllowsOwner(descriptor.Owner) || descriptor.DiscretionaryAcl is null ||
                 WindowsPortableStorage.BlockingUpdateGrants(descriptor.DiscretionaryAcl, _user).Any())
                 throw new UnauthorizedAccessException();
             var stamp = WindowsPathLease.ReadFileStamp(file);
-            return new(path, _identity, stamp, stamp.Identity, stamp.Length, DateTimeOffset.FromFileTime(stamp.LastWrite), Generation(path));
+            return new(path, _identity, stamp, stamp.Identity, stamp.Length, DateTimeOffset.FromFileTime(stamp.LastWrite), Generation(path))
+            {
+                AppendIdentity = !_allowTrustedOwner && IsRotationName(info.Name)
+                    ? $"{_identity}/{info.CreationTimeUtc.Ticks}/{info.Attributes}/{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(security))}"
+                    : null
+            };
         }
 
         private bool AllowsOwner(SecurityIdentifier? owner) => _allowTrustedOwner

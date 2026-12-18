@@ -65,11 +65,17 @@ public sealed partial class MainWindow : Window
         var obsoleteImages = false;
         var recoveringCatalog = !IsDeveloper && CatalogFailed;
         var ownsBusy = !_running;
+        var previousCatalogState = _catalogState;
         var history = BeginDeveloperHistory("배포 목록");
-        using var linked = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _projectCardLifetime.Token) : null;
-        var token = linked?.Token ?? _projectCardLifetime.Token;
-        if (ownsBusy) { BeginOperation(LauncherUiOperation.Catalog); _running = true; SetBusy(true); }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _projectCardLifetime.Token);
+        var token = linked.Token;
+        if (ownsBusy)
+        {
+            BeginOperation(LauncherUiOperation.Catalog);
+            _running = true;
+            StartCancellableUiOperation(linked);
+            SetBusy(true);
+        }
         try
         {
             _catalogState = "카탈로그 확인 중...";
@@ -86,6 +92,8 @@ public sealed partial class MainWindow : Window
             _catalog = catalog;
             _presentation.ErrorCode = null; _presentation.SupportId = null;
             _catalogState = _catalog.Status;
+            if (ownsBusy && _presentation.WaitingForServer)
+                _presentation.Complete(_catalogState, showCompletion: false);
             visualsChanged = MergeCatalogProjects(out obsoleteImages);
             if (HasProject && requested != DisplaySelectionContext()) InvalidateDisplayedInstallation();
             UpdateReleaseNotes();
@@ -100,6 +108,14 @@ public sealed partial class MainWindow : Window
         {
             throw;
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            history?.Finish(LauncherHistoryResult.Cancelled);
+            _catalogState = previousCatalogState;
+            _presentation.Stage("Catalog");
+            SetStatus("목록 확인을 중단했습니다.");
+            return false;
+        }
         catch (Exception ex)
         {
             history?.Finish(LauncherHistoryResult.Failed);
@@ -109,13 +125,20 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            if (ownsBusy) { _running = false; SetBusy(false); }
+            var retryShown = ownsBusy && _catalogRetryShown;
+            if (ownsBusy)
+            {
+                _running = false;
+                _catalogRetryShown = false;
+                EndCancellableUiPhase(rebuild: false);
+                SetBusy(false);
+            }
             if (obsoleteImages && (!_releasePresentation || _presentationWindow is not null))
             {
                 PresentationWindow.Content = null;
                 DisposeProjectBitmaps();
             }
-            if (visualsChanged || rebuild || recoveringCatalog || !HasProject || ShowsProjectCards != (_projectCardsView is not null)) Build();
+            if (retryShown || visualsChanged || rebuild || recoveringCatalog || !HasProject || ShowsProjectCards != (_projectCardsView is not null)) Build();
         }
     }
 

@@ -12,6 +12,7 @@ internal sealed record UninstallEntry(string Path, string Reason, long? Bytes, b
     [JsonIgnore] internal int Order { get; init; }
     [JsonIgnore] internal bool NeedsLauncherFileReview { get; init; }
     [JsonIgnore] internal bool OptionalAppFile { get; init; }
+    [JsonIgnore] internal bool AcceptLogAppend { get; init; }
 }
 
 internal sealed record UninstallPlan(string Configuration, string Executable, string PcName, UninstallOptions Options,
@@ -19,6 +20,7 @@ internal sealed record UninstallPlan(string Configuration, string Executable, st
 {
     [JsonIgnore] internal string[] LockPaths { get; init; } = [];
     [JsonIgnore] internal Dictionary<string, LegacyManifestCheck> LegacyChecks { get; init; } = new(SafePath.FileSystemComparer);
+    [JsonIgnore] internal Dictionary<string, UninstallFile> ApprovedLogs { get; init; } = new(SafePath.FileSystemComparer);
     public string ServerRegistration => "서버 등록은 남습니다. 등록 PC 이름을 운영 관리자에게 전달하세요.";
     public string? AppNotice => Options.RemoveApps
         ? "다른 위치에 따로 보관한 설정이나 다른 계정이 이 폴더를 쓰는지는 확인할 수 없습니다. 함께 쓰는 폴더라면 선택하지 마세요."
@@ -54,7 +56,8 @@ internal sealed partial class PortableUninstall(string configuration, string exe
     private LegacyLinuxUpdate? legacyUpdate;
     private readonly Dictionary<string, LegacyManifestCheck> legacyChecks = new(Paths);
 
-    internal UninstallPlan Read(CancellationToken token, LegacyRecheck? legacyRecheck = null)
+    internal UninstallPlan Read(CancellationToken token, LegacyRecheck? legacyRecheck = null,
+        IReadOnlyDictionary<string, UninstallFile>? approvedLogs = null)
     {
         using (var input = UninstallRegistrations.Open(configuration))
             config = UninstallRegistrations.ReadConfiguration(input);
@@ -153,11 +156,23 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             });
         }
         var sorted = entries.Values.OrderBy(entry => entry.Order).ThenBy(entry => entry.Path, Paths).ToArray();
+        var logProofs = new Dictionary<string, UninstallFile>(Paths);
+        foreach (var entry in sorted)
+        {
+            if (!entry.AcceptLogAppend || entry.File is not { AppendIdentity: not null } log) continue;
+            logProofs[entry.Path] = approvedLogs is not null && approvedLogs.TryGetValue(entry.Path, out var prior) &&
+                LogFileCleanup.IsUninstallLogAppend(prior, log) ? prior : log;
+        }
         var recorded = new
         {
             Configuration = configuration, Executable = executable, Options = options,
             Files = sorted.Where(entry => entry.Kind != "lock").Select(entry =>
-                new { entry.Path, entry.Kind, entry.Reason, entry.Bytes, entry.Remove, entry.File, entry.Order }),
+            {
+                // Bind approval to the original log prefix, keeping the fresh proof for preflight and deletion.
+                var logProof = logProofs.GetValueOrDefault(entry.Path);
+                return new { entry.Path, entry.Kind, entry.Reason, Bytes = logProof?.Bytes ?? entry.Bytes,
+                    entry.Remove, File = logProof ?? entry.File, entry.Order };
+            }),
             Blocks = blocks.ToArray(), Locks = lockPaths.Order(Paths),
             LegacyModes = OperatingSystem.IsLinux() ? legacyUpdate?.ConfirmationEvidence() : null,
             Directories = cleanupIdentities.OrderBy(pair => pair.Key, Paths)
@@ -166,7 +181,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         var confirmation = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(recorded, JsonFiles.Options)));
         return new(configuration, executable, pcName ?? config.Security.CredentialName ?? Environment.MachineName,
             options, sorted, blocks.ToArray(), confirmation)
-        { LockPaths = lockPaths.Order(Paths).ToArray(), LegacyChecks = new(legacyChecks, Paths) };
+        { LockPaths = lockPaths.Order(Paths).ToArray(), LegacyChecks = new(legacyChecks, Paths), ApprovedLogs = logProofs };
     }
 
     private void ReadApplications(CancellationToken token, LegacyRecheck? legacyRecheck)

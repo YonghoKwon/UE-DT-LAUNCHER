@@ -159,7 +159,8 @@ internal static class LauncherUiOperations
         {
             using var http=SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
                 progress(DistributionReadRetry.WaitProgress(seconds))));
-            await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
+            await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token,
+                forLocationEdit: false, retryUnavailable: true);
             var document=await ManifestDownloader.DownloadAsync(config,http,cancellationToken:token);
             var status=await ManagedProjectStatusInspector.InspectAsync(config,document.Manifest,token);
             var directManifest = string.IsNullOrWhiteSpace(config.CatalogUrl) && document.SignatureVerified
@@ -195,7 +196,8 @@ internal static class LauncherUiOperations
         {
             using var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
                 progress?.Invoke(DistributionReadRetry.WaitProgress(seconds))));
-            await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
+            await CatalogResolver.ResolveAsync(config, http, (s, m, p) => progress?.Invoke(new(s, m, p)), token,
+                forLocationEdit: false, retryUnavailable: true);
             if (!config.CatalogAuthenticated || config.SelectedRelease != selection)
                 throw new InvalidDataException("The runtime release is not authorized by the signed catalog.");
             return RuntimeStore.Observe(config);
@@ -286,7 +288,8 @@ internal static class LauncherUiOperations
             var readRetry = new DistributionReadRetry(seconds =>
                 progress(DistributionReadRetry.WaitProgress(seconds)));
             using var http=SecureHttpClientFactory.Create(config, readRetry);
-            await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
+            await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token,
+                forLocationEdit: false, retryUnavailable: true);
             var registry=new OperationRegistry(Path.Combine(config.StateRootDir,"operations"));
             using var operation=registry.Begin(Guid.NewGuid().ToString("N"),RuntimeIdentities.Current(),config.SelectedRelease,token,repair?"repair":"update");
             LauncherEngine? running=null;

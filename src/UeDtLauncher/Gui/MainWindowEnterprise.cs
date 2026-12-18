@@ -132,7 +132,8 @@ public sealed partial class MainWindow
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
             var content=new StackPanel { Spacing=LauncherVisualTokens.SpaceLg };
-            var showActionBar = !registrationDeferred && (!ShowsProjectCards || _cardOperation) &&
+            var catalogCheck = _running && _catalogRetryShown;
+            var showActionBar = !registrationDeferred && (!ShowsProjectCards || _cardOperation || catalogCheck) &&
                 (IsDeveloper || _running || !CatalogFailed && (!_hasAuthorizedCatalog || HasProject));
             if (showActionBar && !ShowsProjectCards && CompactStatusToolbar)
             {
@@ -593,7 +594,8 @@ public sealed partial class MainWindow
         if (!IsDeveloper && _running && _presentation.Committing)
             detailsPanel.Children.Add(Identify(Muted("설치 마무리 중에는 멈출 수 없습니다.", 14), "commit-guidance", "설치 마무리 안내"));
         _downloadCancellationGuidance = null;
-        if (!IsDeveloper && _running && _operationCancellation is not null && !_presentation.Committing)
+        if (!IsDeveloper && _running && _operationCancellation is not null && !_presentation.Committing &&
+            _presentation.Kind != LauncherUiOperation.Catalog)
         {
             _downloadCancellationGuidance = Identify(Muted("중단하면 다음 시도에서 다운로드를 처음부터 받을 수 있습니다.", 14), "cancel-guidance", "다운로드 중단 안내");
             detailsPanel.Children.Add(_downloadCancellationGuidance);

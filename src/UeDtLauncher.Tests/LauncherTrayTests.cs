@@ -455,35 +455,39 @@ public sealed class LauncherTrayTests
         finally { await window.ExitFromTrayAsync(); }
     }
 
-    [AvaloniaFact]
-    public async Task TrayCatalogWaitShowsTheDelayUntilTheCheckFinishes()
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TrayCatalogWaitShowsTheDelayUntilTheCheckFinishes(bool busy)
     {
         using var fixture = new Fixture(managed: false);
         var window = fixture.CreateWindow(new(), startServices: false);
         var clock = new ControlledTimerClock();
         var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wait = TimeSpan.FromSeconds(busy ? 2 : 60);
         window.EnableTrayWithProgress(async (_, _, progress, token) =>
         {
-            progress(DistributionReadRetry.WaitProgress(60));
-            await Task.Delay(TimeSpan.FromSeconds(60), clock, token);
+            progress(busy ? new(CatalogResolver.BusyWaitStage, "목록 자동 재시도 중") : DistributionReadRetry.WaitProgress(60));
+            await Task.Delay(wait, clock, token);
             return new CatalogSnapshot();
         }, clock);
         window.TrayStatusChanged += () =>
         {
-            if (window.TrayStatus.RetryAfterSeconds == 60) announced.TrySetResult();
+            if (busy ? window.TrayStatus.CatalogBusy : window.TrayStatus.RetryAfterSeconds == 60) announced.TrySetResult();
         };
         try
         {
             var check = window.CheckTrayUpdatesAsync();
             await announced.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal("서버 대기 (429) · 약 60초", window.TrayStatus.UpdateLabel);
-            Assert.False(clock.HasActiveTimer(TimeSpan.FromSeconds(30)));
-            Assert.True(clock.HasActiveTimer(TimeSpan.FromSeconds(90)));
+            Assert.Equal(busy ? "서버가 잠시 바쁩니다 · 목록 다시 확인 중" : "서버 대기 (429) · 약 60초", window.TrayStatus.UpdateLabel);
+            Assert.Equal(busy, clock.HasActiveTimer(TimeSpan.FromSeconds(30)));
+            Assert.Equal(!busy, clock.HasActiveTimer(TimeSpan.FromSeconds(90)));
             using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await clock.FireNextAsync(TimeSpan.FromSeconds(60), watchdog.Token);
+            await clock.FireNextAsync(wait, watchdog.Token);
             await check.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Null(window.TrayStatus.RetryAfterSeconds);
             Assert.False(window.TrayStatus.Checking);
+            Assert.False(window.TrayStatus.CatalogBusy);
             Assert.False(clock.HasActiveTimer(TimeSpan.FromSeconds(90)));
         }
         finally

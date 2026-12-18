@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using UeDtLauncher.Gui;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -265,6 +266,113 @@ public sealed class PortableUninstallTests
         Assert.False(File.Exists(fixture.Configuration));
         Assert.All(plan.Entries.Where(entry => entry.Remove && entry.Kind == "file"), entry => Assert.False(File.Exists(entry.Path)));
         Assert.False(File.Exists(fixture.Configuration + ".enrollment.lock"));
+    }
+
+    [Theory]
+    [InlineData("general")]
+    [InlineData("developer")]
+    public async Task FirstGuiConfirmationRemovesLauncherAfterItsLogsGrow(string profile)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture(profile, baseDirectory: System.IO.Path.GetTempPath());
+        await fixture.Register();
+        var log = new FileLogger(fixture.Settings().LogDir);
+        log.Log("Test", "Before confirmation");
+        Fixture.SetCurrentOwner(fixture.Settings().LogDir, log.CurrentLogPath);
+        Fixture.SetCurrentOwner(fixture.Settings().LogDir, log.CurrentJsonLogPath);
+
+        UninstallPlanSnapshot Snapshot(UninstallOptions options, CancellationToken token, UninstallPlan? approved = null) =>
+            PortableUninstallSession.ReadSnapshot(fixture.Configuration, fixture.Executable, options, token,
+                fixture.Account, approved: approved);
+        var session = new PortableUninstallSession(
+            (options, token) => Snapshot(options, token),
+            (plan, token) => OperatingSystem.IsWindows()
+                ? PortableUninstall.StartFromGui(plan, token, fixture.Account)
+                : throw new PlatformNotSupportedException(),
+            (plan, token) => Snapshot(plan.Options, token, plan));
+        await session.RecalculateAsync();
+        Assert.True(session.CanRemove, session.Issue?.Reason ?? string.Join(", ", session.CurrentPlan?.Blocks ?? []));
+        Assert.Contains(session.CurrentPlan!.Entries, entry => entry.Path == log.CurrentLogPath && entry.Remove);
+
+        log.Log("Test", "While the confirmation window is open");
+        var humanPath = log.CurrentLogPath;
+        var jsonPath = log.CurrentJsonLogPath;
+        var result = await session.ConfirmAndExecuteAsync();
+        Assert.NotNull(result);
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(File.Exists(fixture.Executable));
+        Assert.False(File.Exists(humanPath));
+        Assert.False(File.Exists(jsonPath));
+    }
+
+    [Theory]
+    [InlineData("general", "new")]
+    [InlineData("general", "missing")]
+    [InlineData("general", "link")]
+    [InlineData("general", "renamed")]
+    [InlineData("general", "rewrite")]
+    [InlineData("general", "keep")]
+    [InlineData("general", "non-log")]
+    [InlineData("developer", "new")]
+    [InlineData("developer", "missing")]
+    [InlineData("developer", "link")]
+    [InlineData("developer", "renamed")]
+    [InlineData("developer", "rewrite")]
+    [InlineData("developer", "keep")]
+    [InlineData("developer", "non-log")]
+    public async Task GuiConfirmationStillStopsWhenTheRemovalScopeChanges(string profile, string change)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture(profile, baseDirectory: System.IO.Path.GetTempPath());
+        await fixture.Register();
+        var logger = new FileLogger(fixture.Settings().LogDir);
+        logger.Log("Test", "Initial record");
+        var log = logger.CurrentLogPath;
+        Fixture.SetCurrentOwner(fixture.Settings().LogDir, log);
+        Fixture.SetCurrentOwner(fixture.Settings().LogDir, logger.CurrentJsonLogPath);
+
+        UninstallPlanSnapshot Snapshot(UninstallOptions options, CancellationToken token, UninstallPlan? approved = null) =>
+            PortableUninstallSession.ReadSnapshot(fixture.Configuration, fixture.Executable, options, token,
+                fixture.Account, approved: approved);
+        var session = new PortableUninstallSession(
+            (options, token) => Snapshot(options, token),
+            (_, _) => throw new InvalidOperationException("Changed plan reached execution."),
+            (plan, token) => Snapshot(plan.Options, token, plan));
+        await session.RecalculateAsync();
+        Assert.True(session.CanRemove);
+        Assert.Contains(session.CurrentPlan!.Entries, entry => entry.Path == log && entry.Remove);
+
+        var anotherLog = Path.Combine(fixture.Settings().LogDir, "launcher-20000101.log");
+        switch (change)
+        {
+            case "new":
+                File.Copy(log, anotherLog);
+                Fixture.SetCurrentOwner(fixture.Settings().LogDir, anotherLog);
+                break;
+            case "missing":
+                File.Delete(log);
+                break;
+            case "link":
+                var outside = Path.Combine(fixture.Path, "other.txt");
+                File.Move(log, outside);
+                Assert.True(CreateHardLink(log, outside, IntPtr.Zero));
+                break;
+            case "renamed":
+                File.Move(log, anotherLog);
+                break;
+            case "rewrite":
+                File.WriteAllText(log, new string('x', (int)new FileInfo(log).Length) + "more");
+                break;
+            case "keep":
+                File.AppendAllText(log, "pcName=another-pc\n");
+                break;
+            case "non-log":
+                File.AppendAllText(fixture.Executable, "changed");
+                break;
+        }
+        Assert.Null(await session.ConfirmAndExecuteAsync());
+        Assert.Contains("새로 계산된 계획", session.Notice);
+        Assert.True(File.Exists(fixture.Executable));
     }
 
     [Fact]
@@ -821,9 +929,9 @@ public sealed class PortableUninstallTests
         internal string Metadata => System.IO.Path.Combine(Path, "state", "fixture", "prod", "stable", "1.0.0", "windows-x64");
         internal WindowsUninstallAccount Account { get; }
 
-        internal Fixture(string profile = "general", string pathSuffix = "")
+        internal Fixture(string profile = "general", string pathSuffix = "", string? baseDirectory = null)
         {
-            Path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Path = System.IO.Path.Combine(baseDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "uedt-r12-4a-" + Guid.NewGuid().ToString("N") + pathSuffix);
             var data = Directory.CreateDirectory(System.IO.Path.Combine(Path, "data")).FullName;
             var receipts = System.IO.Path.Combine(Path, "receipts");

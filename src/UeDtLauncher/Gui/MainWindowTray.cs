@@ -15,8 +15,10 @@ internal sealed record LauncherTrayStatus(IReadOnlyList<TrayProjectStatus> Proje
     internal DateTimeOffset? LastCheckedAt { get; init; }
     internal bool Checking { get; init; }
     internal int? RetryAfterSeconds { get; init; }
+    internal bool CatalogBusy { get; init; }
     internal string LastCheckLabel => LastCheckedAt is not null && CheckFailed ? "최근 확인 시도" : "최근 확인";
     internal string UpdateLabel => Checking && RetryAfterSeconds is { } seconds ? $"서버 대기 (429) · 약 {seconds}초"
+        : Checking && CatalogBusy ? "서버가 잠시 바쁩니다 · 목록 다시 확인 중"
         : HasUpdate ? "새 버전 있음"
         : Checking ? "확인 중"
         : CheckFailed || ConnectionFailed ? "확인 필요"
@@ -89,6 +91,7 @@ public sealed partial class MainWindow
     private void HideToTrayOnClose(object? sender, WindowClosingEventArgs args)
     {
         if (_exitingFromTray || args.CloseReason != WindowCloseReason.WindowClosing) return;
+        if (_presentation.Kind == LauncherUiOperation.Catalog) _operationCancellation?.Cancel();
         if (_trayCatalogLoader is null || !_preferences.KeepInTray)
         {
             if (_trayWork is null && !_trayExitPending) return;
@@ -354,13 +357,15 @@ public sealed partial class MainWindow
 
         Action<LauncherProgress> WaitProgress(CancellationToken queryToken, Func<int, bool> honorWait) => progress =>
         {
-            if (progress is { Stage: "RateLimitWait", RetryAfterSeconds: { } seconds } && honorWait(seconds))
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (ReferenceEquals(_trayCheck, check) && TrayStatus.Checking &&
-                        !token.IsCancellationRequested && !queryToken.IsCancellationRequested && MatchesTrayContext())
-                        SetTrayStatus(TrayStatus with { RetryAfterSeconds = seconds });
-                });
+            var busy = progress.Stage == CatalogResolver.BusyWaitStage;
+            var rateWait = progress.Stage == "RateLimitWait" ? progress.RetryAfterSeconds : null;
+            if (!busy && !(rateWait is { } seconds && honorWait(seconds))) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(_trayCheck, check) && TrayStatus.Checking &&
+                    !token.IsCancellationRequested && !queryToken.IsCancellationRequested && MatchesTrayContext())
+                    SetTrayStatus(TrayStatus with { RetryAfterSeconds = rateWait, CatalogBusy = busy });
+            });
         };
 
         void Publish()
@@ -521,7 +526,7 @@ public sealed partial class MainWindow
         status = status with { Projects = status.Projects.Select(PresentTrayRuntime).ToArray() };
         if (status.ConnectionFailed == TrayStatus.ConnectionFailed && status.CheckFailed == TrayStatus.CheckFailed &&
             status.LastCheckedAt == TrayStatus.LastCheckedAt && status.Checking == TrayStatus.Checking &&
-            status.RetryAfterSeconds == TrayStatus.RetryAfterSeconds &&
+            status.RetryAfterSeconds == TrayStatus.RetryAfterSeconds && status.CatalogBusy == TrayStatus.CatalogBusy &&
             status.Projects.SequenceEqual(TrayStatus.Projects))
             return;
         TrayStatus = status;
