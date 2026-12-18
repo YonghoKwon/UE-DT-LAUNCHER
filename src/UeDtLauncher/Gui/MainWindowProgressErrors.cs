@@ -18,7 +18,7 @@ public sealed partial class MainWindow : Window
 {
     private void EngineProgress(LauncherProgress p)
     {
-        if (p.Stage == "RateLimitWait")
+        if (p.Stage is "RateLimitWait" or CatalogResolver.BusyWaitStage)
         {
             _downloadRate.Reset();
             _presentation.DownloadDetails = null;

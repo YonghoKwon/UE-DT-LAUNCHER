@@ -421,6 +421,8 @@ internal sealed partial class PortableUninstall
                 }
                 FileEntry(path, support ? "확인·지원 로그" : "일반 런처 로그", digest: snapshot.Sha256,
                     currentOwnerOnly: true, launcherFiles: false);
+                if (!support && entries.TryGetValue(path, out var log) && log.Remove && log.File?.AppendIdentity is not null)
+                    entries[path] = log with { AcceptLogAppend = true };
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(path, Unverified); }
         }

@@ -9,6 +9,9 @@ internal sealed partial class AuthorityStore
     internal const int PriorGenerationsToKeep = 8;
     internal static readonly AsyncLocal<Action<long>?> AfterReadHead = new();
     internal static readonly AsyncLocal<Action?> BeforeAcquireWriter = new();
+    private const string WriterContention = "AuthorityWriterContention";
+
+    internal static bool IsWriterContention(Exception error) => error.Data[WriterContention] is true;
 
     private readonly AuthorityAreaCache cache = new();
     private readonly AuthorityAreaCache catalogCache = new(catalog: true);
@@ -525,6 +528,14 @@ internal sealed partial class AuthorityStore
         {
             try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException) when (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(30)) { Thread.Sleep(20); }
+            catch (IOException error)
+            {
+                // Recognize lock-specific native errors only at the writer lock acquisition site.
+                if (OperatingSystem.IsWindows() && error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021) ||
+                    OperatingSystem.IsLinux() && error.HResult == 11)
+                    error.Data[WriterContention] = true;
+                throw;
+            }
         }
     }
 

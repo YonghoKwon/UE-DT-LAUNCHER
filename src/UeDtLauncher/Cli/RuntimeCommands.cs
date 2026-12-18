@@ -82,7 +82,7 @@ public static partial class Program
             {
                 var catalogResponse = await new ManagedAgentClient().SendStreamingAsync("catalog", config.ProjectId, progress =>
                 {
-                    if (progress.Stage == "RateLimitWait") Console.WriteLine(progress.Message);
+                    if (progress.Stage is "RateLimitWait" or CatalogResolver.BusyWaitStage) Console.WriteLine(progress.Message);
                 }, cancellationToken: cancellationToken);
                 catalogResponse.ThrowIfFailed();
                 if (catalogResponse.Catalog is null) throw new InvalidOperationException("업데이트 서비스에서 배포 목록을 가져오지 못했습니다.");
@@ -419,7 +419,7 @@ public static partial class Program
             Console.WriteLine(percent.HasValue ? $"[{stage}] {message} ({percent:0}%)" : $"[{stage}] {message}");
         using var httpClient = SecureHttpClientFactory.Create(config, readRetry ??
             new DistributionReadRetry(seconds => log("RateLimitWait", DistributionReadRetry.WaitMessage(seconds), null)));
-        await CatalogResolver.ResolveAsync(config, httpClient, log, token);
+        await CatalogResolver.ResolveAsync(config, httpClient, log, token, forLocationEdit: false, retryUnavailable: true);
     }
 
 }

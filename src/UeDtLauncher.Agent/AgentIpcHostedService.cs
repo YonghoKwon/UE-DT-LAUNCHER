@@ -430,7 +430,9 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     using (var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
                         AddProgress(DistributionReadRetry.WaitProgress(seconds)))))
                     {
-                        var catalog = await CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: cancellationToken);
+                        var catalog = await CatalogResolver.DownloadCatalogAsync(config, http,
+                            (stage, message, percent) => AddProgress(new LauncherProgress(stage, message, percent)),
+                            cancellationToken, retryUnavailable: true);
                         return new ManagedAgentResponse { CorrelationId = request.CorrelationId, Success = true, Catalog = catalog,
                             CatalogAuthenticated = config.CatalogAuthenticated, AgentVersion = AgentVersion() };
                     }
@@ -439,7 +441,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                             AddProgress(DistributionReadRetry.WaitProgress(seconds)))))
                         {
                         await CatalogResolver.ResolveAsync(config, http, (stage, message, percent) =>
-                            AddProgress(new LauncherProgress(stage, message, percent)), cancellationToken);
+                            AddProgress(new LauncherProgress(stage, message, percent)), cancellationToken,
+                            forLocationEdit: false, retryUnavailable: true);
                         var document = await ManifestDownloader.DownloadAsync(config, http, (stage, message, percent) =>
                             AddProgress(new LauncherProgress(stage, message, percent)), cancellationToken);
                         var projectStatus = await ManagedProjectStatusInspector.InspectAsync(config, document.Manifest, cancellationToken);
@@ -464,7 +467,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     using (var http = SecureHttpClientFactory.Create(config, readRetry))
                     {
                         await CatalogResolver.ResolveAsync(config, http, (stage, message, percent) =>
-                            AddProgress(new LauncherProgress(stage, message, percent)), operation.Token);
+                            AddProgress(new LauncherProgress(stage, message, percent)), operation.Token,
+                            forLocationEdit: false, retryUnavailable: true);
                         operation.Bind(config.SelectedRelease);
                         using var engine = new LauncherEngine(config, value =>
                         {

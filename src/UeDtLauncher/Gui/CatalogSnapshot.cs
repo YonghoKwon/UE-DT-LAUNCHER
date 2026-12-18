@@ -115,7 +115,9 @@ public static class CatalogSnapshotService
         }
         using var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
             progress?.Invoke(DistributionReadRetry.WaitProgress(seconds))));
-        var catalog = await CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: token);
+        var catalog = await CatalogResolver.DownloadCatalogAsync(config, http,
+            (stage, message, percent) => progress?.Invoke(new LauncherProgress(stage, message, percent)),
+            token, retryUnavailable: true);
         if (requireSigned && !config.CatalogAuthenticated)
             throw new System.Security.Cryptography.CryptographicException("A signed Catalog is required.");
         return catalog;
