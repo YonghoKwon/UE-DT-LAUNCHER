@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/launcher-icon.png" width="76" height="76" alt=""></p>
 <h1 align="center">UE-DT Launcher</h1>
 <p align="center"><strong>Unreal Engine 디지털 트윈 앱을 사내에서 배포하고 실행합니다.</strong></p>
-<p align="center"><code>1.3.1 준비 중</code> · <code>Windows x64</code> · <code>Linux x86-64</code></p>
+<p align="center"><code>1.3.1</code> · <code>Windows x64</code> · <code>Linux x86-64</code></p>
 <p align="center"><img width="800" src="docs/images/windows-my-apps.png" alt="Windows 런처의 내 프로그램 화면. 프로그램 카드에 업데이트 가능 여부, 설치 용량, 업데이트와 실행 버튼이 표시됩니다."></p>
 <p align="center">내 프로그램에서 설치 상태와 용량을 보고 업데이트하거나 실행합니다.</p>
 
@@ -108,7 +108,7 @@
 
 Windows 1.2.3~1.3.0에서 1.3.1로 처음 올릴 때는 **런처 업데이트 준비됨**이 표시되면 **완전 종료**한 뒤 같은 바로가기로 다시 엽니다. **업데이트 확인**에서 버전과 연결을 확인합니다.
 
-1.3.1에서 시작하는 다음 업데이트부터는 창과 알림 영역에서 **런처 새 버전 받는 중**과 진행률을 볼 수 있습니다. 검증이 끝나면 **다시 시작해서 업데이트**를 누릅니다. 다시 열린 창에서 **업데이트 확인**이 한 번 실행됩니다. 자동 적용을 켜고 창을 닫아 두면 유휴 상태에서 갱신하고 알림 영역에 **런처 업데이트 완료**를 표시합니다. [Windows 업데이트](docs/clients/windows.md#런처-업데이트)
+1.3.1에서 시작하는 다음 업데이트부터는 창과 알림 영역에서 **런처 새 버전 받는 중**과 진행률을 볼 수 있습니다. 검증이 끝나면 **다시 시작해서 업데이트**를 누릅니다. 다시 열린 창에서 **업데이트 확인**이 한 번 실행됩니다. 자동 적용을 켜고 창을 닫아 두면 앱과 작업이 없을 때 갱신하고 알림 영역에 **런처 업데이트 완료**를 표시합니다. [Windows 업데이트](docs/clients/windows.md#런처-업데이트)
 
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/launcher-update-phone-dark.png">
