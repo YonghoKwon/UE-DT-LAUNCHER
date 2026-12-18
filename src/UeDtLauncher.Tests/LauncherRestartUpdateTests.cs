@@ -112,18 +112,24 @@ public sealed class LauncherRestartUpdateTests
     }
 
     [AvaloniaTheory]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    public async Task AppliedUpdateChecksOnceAndPreservesManualRetry(bool inTray, bool success)
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    public async Task AppliedUpdateChecksOnceAndPreservesManualRetry(bool developer, bool inTray, bool success)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new PortableUninstallTests.Fixture();
         var called = 0;
         var preferences = Path.Combine(fixture.Path, "ui.json");
+        var edition = developer ? LauncherEdition.Developer : LauncherEdition.General;
+        var model = new LauncherDashboardViewModel(edition);
         var window = new MainWindow(new(Path.Combine(fixture.Path, "registration.json"),
-            LauncherConfigSource.Explicit, true), null, new(), false, preferencesPath: preferences)
+            LauncherConfigSource.Explicit, true), model, new(), false, preferencesPath: preferences)
         {
             VerifyUpdateForTest = (_, _) =>
             {
@@ -139,7 +145,7 @@ public sealed class LauncherRestartUpdateTests
             await window.CheckAppliedLauncherUpdateAsync(inTray);
             await automatic;
             await Until(() => Volatile.Read(ref called) == 1);
-            if (success) await Until(() => LauncherUiPreferences.Load(preferences).VerifiedGeneralLauncherVersion is not null);
+            if (success) await Until(() => VerifiedVersion() is not null);
             if (inTray) Assert.Empty(window.OwnedWindows);
             else
             {
@@ -150,7 +156,7 @@ public sealed class LauncherRestartUpdateTests
             }
             if (!success)
             {
-                Assert.Null(LauncherUiPreferences.Load(preferences).VerifiedGeneralLauncherVersion);
+                Assert.Null(VerifiedVersion());
                 if (inTray) window.Show();
                 window.ShowLauncherUpdateCheck();
                 await Until(() => Volatile.Read(ref called) == 2);
@@ -160,6 +166,12 @@ public sealed class LauncherRestartUpdateTests
         {
             foreach (var child in window.OwnedWindows.ToArray()) child.Close();
             window.Close();
+        }
+
+        string? VerifiedVersion()
+        {
+            var persisted = LauncherUiPreferences.Load(preferences);
+            return developer ? persisted.VerifiedDeveloperLauncherVersion : persisted.VerifiedGeneralLauncherVersion;
         }
 
         static async Task Until(Func<bool> condition)
