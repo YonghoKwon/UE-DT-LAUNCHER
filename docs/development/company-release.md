@@ -54,10 +54,10 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
 . {
     # 이 PC에 맞게 바꿀 값
     $approvedCommit = '<승인된-전체-SHA>'
-    $version = '1.3.0'
-    $tag = 'v1.3.0'
-    $checkout = 'D:\DT\source-1.3.0-candidate-01'
-    $candidate = 'D:\Private\release-1.3.0-candidate-01'
+    $version = '1.3.1'
+    $tag = 'v1.3.1'
+    $checkout = 'D:\DT\source-1.3.1-candidate-01'
+    $candidate = 'D:\Private\release-1.3.1-candidate-01'
     $wslDistribution = 'Ubuntu'
     $siteValuesPath = ''
 
@@ -139,13 +139,13 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
 2. 가이드가 링크하는 해당 커밋의 `Convert-CompanyRollout.ps1`을 공개 가이드와 같은 폴더에 내려받습니다. 그 폴더에서 Windows PowerShell로 실행합니다.
 
 ```powershell
-powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GUIDE-1.3.0.md
+powershell -NoP -EP Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GUIDE-1.3.1.md
 ```
 
-- **정상 결과** — `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout`에 `COMPANY-UPDATE-1.3.0.md`와 다음 판에서 재사용할 `site-values.json`이 생성됩니다. 승인된 사내 위치에 보관합니다.
+- **정상 결과** — `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout`에 `COMPANY-UPDATE-1.3.1.md`와 다음 판에서 재사용할 `site-values.json`이 생성됩니다. 승인된 사내 위치에 보관합니다.
 - **안 되면** — 파일명과 가이드 제목의 버전, 원본의 마지막 확인 줄과 표 입력을 대조합니다. 회사 값 열 외의 내용이 바뀌었다면 승인된 공개 원본에서 다시 시작합니다.
 
-1.3.0의 `site-values.json`은 평면 JSON이며 [공통 회사 값 네 개](#130-회사-값-json)를 사용합니다. 장비의 로그인 계정, 설치 위치 및 PC 이름은 각 장비에서 설치할 때 확인합니다. 이미 저장된 옛 키는 변환기가 보존합니다. 이전 버전을 변환할 때는 해당 버전의 공개 가이드와 변환 파일을 사용하세요.
+1.3.0부터 `site-values.json`은 평면 JSON이며 [공통 회사 값 네 개](#130-회사-값-json)를 사용합니다. 장비의 로그인 계정, 설치 위치 및 PC 이름은 각 장비에서 설치할 때 확인합니다. 이미 저장된 옛 키는 변환기가 보존합니다. 이전 버전을 변환할 때는 해당 버전의 공개 가이드와 변환 파일을 사용하세요.
 
 <details>
 <summary>1.2.3·1.2.4 공개 가이드의 회사 값 예시</summary>
@@ -276,7 +276,7 @@ Invoke-CompanyReleaseStage Latest
 
 ```bash
 # 이 PC에 맞게 바꿀 값
-received=/mnt/d/DT/received-1.3.0
+received=/mnt/d/DT/received-1.3.1
 
 cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 ```
