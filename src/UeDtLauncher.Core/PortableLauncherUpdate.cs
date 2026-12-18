@@ -212,7 +212,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         return rejected;
     }
 
-    internal sealed record AutoApplyReceipt(string ConfigPath, string Shortcut, int Pid, string CreationId, bool Dispatched = false);
+    internal sealed record AutoApplyReceipt(string ConfigPath, string Shortcut, int Pid, string CreationId,
+        bool Dispatched = false, string? RestartId = null, bool OpenWindow = false);
 
     internal LauncherUpdateSlot? AutoApplyPending(LauncherUpdateState state)
     {

@@ -88,8 +88,9 @@ public sealed partial class MainWindow
 
     private void HideToTrayOnClose(object? sender, WindowClosingEventArgs args)
     {
-        if (_exitingFromTray || args.CloseReason != WindowCloseReason.WindowClosing) return;
-        if (_trayCatalogLoader is null || !_preferences.KeepInTray)
+        if (_exitingFromTray || _startingInTray || args.CloseReason != WindowCloseReason.WindowClosing) return;
+        if (_trayCatalogLoader is null || (!_preferences.KeepInTray &&
+            !(AutoApplyInTray && LauncherUpdateStartup.UpdatePresentation?.Ready == true)))
         {
             if (_trayWork is null && !_trayExitPending) return;
             args.Cancel = true;
@@ -207,7 +208,8 @@ public sealed partial class MainWindow
         _agentStatusTimer.Stop();
         _agentStatusTimer.Interval = _config.IsManagedDeployment
             ? TimeSpan.FromSeconds(3)
-            : TimeSpan.FromSeconds(Math.Max(3, AutoApplyInTray ? Math.Min(5, TimeUntilTrayCheck().TotalSeconds)
+            : TimeSpan.FromSeconds(Math.Max(3, AutoApplyInTray || LauncherUpdateStartup.UpdatePresentation?.Ready == true
+                ? Math.Min(5, TimeUntilTrayCheck().TotalSeconds)
                 : TimeUntilTrayCheck().TotalSeconds));
         _agentStatusTimer.Start();
     }
@@ -218,6 +220,7 @@ public sealed partial class MainWindow
 
     internal async Task PollStatusAsync()
     {
+        await RefreshLauncherRestartRuntimeAsync();
         if (!_config.IsManagedDeployment && !_windowClosed) StartStatusPolling();
         if (_windowClosed || _running || _agentStatusRefreshing || _runtimeReadInProgress || _trayCheck is not null) return;
         if (_config.IsManagedDeployment && !await RefreshAgentStatusAsync())

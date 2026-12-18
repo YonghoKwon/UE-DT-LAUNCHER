@@ -128,7 +128,10 @@ public sealed partial class MainWindow
                     args.Handled = true;
                 }
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-            root.Children.Add(EnterpriseHeader(registrationDeferred));
+            var header = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
+            header.Children.Add(EnterpriseHeader(registrationDeferred));
+            if (OperatingSystem.IsWindows()) header.Children.Add(CreateLauncherUpdatePanel());
+            root.Children.Add(header);
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
             var content=new StackPanel { Spacing=LauncherVisualTokens.SpaceLg };

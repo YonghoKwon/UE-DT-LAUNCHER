@@ -106,7 +106,8 @@ public static partial class Program
     }
 
     internal static async Task<UpdateCheckResult> VerifyCurrentUpdateAsync(string configPath, string? version = null, string? commit = null,
-        bool slotOnly = false, CancellationToken cancellationToken = default, bool normalizeLegacyRegistration = false)
+        bool slotOnly = false, CancellationToken cancellationToken = default, bool normalizeLegacyRegistration = false,
+        bool waitForStartupLock = false)
     {
         // The UI has no operator-supplied expectation. Signed slot data and the
         // Windows placement receipt are checked independently by the verifier.
@@ -142,7 +143,7 @@ public static partial class Program
                     slotOnly, cancellationToken: cancellationToken,
                     slotStatus: state => slotState = state, doctorStatus: (state, next) => (online, action) = (state, next),
                     normalizeLegacyRegistration: normalizeLegacyRegistration,
-                    linuxFailureMessage: message => linuxFailureMessage = message)
+                    linuxFailureMessage: message => linuxFailureMessage = message, waitForStartupLock: waitForStartupLock)
                 : 5;
             if (slot is null && rc == 5 && slotState != "absent")
                 await log.WriteLineAsync("확인된 활성 슬롯에서 실행하세요.");
@@ -196,7 +197,7 @@ public static partial class Program
         string commit, bool verify, TextWriter diagnostics, string? invokedExecutable = null, bool slotOnly = false,
         CancellationToken cancellationToken = default, Action<string>? slotStatus = null,
         Action<string, string?>? doctorStatus = null, bool normalizeLegacyRegistration = false,
-        Action<string>? linuxFailureMessage = null)
+        Action<string>? linuxFailureMessage = null, bool waitForStartupLock = false)
     {
         var stage = 3;
         try
@@ -239,11 +240,17 @@ public static partial class Program
             using var paths = update.BindProtectedPaths(config, configPath);
             if (!verify) return 0;
             stage = 5;
-            if (!update.TryLock(out var lease))
+            var lockWait = System.Diagnostics.Stopwatch.StartNew();
+            SingleInstanceLock? lease;
+            while (!update.TryLock(out lease))
             {
-                diagnostics.WriteLine("런처 갱신을 다른 프로세스가 확인 중입니다.");
-                linuxFailureMessage?.Invoke("다른 런처 업데이트가 진행 중입니다. 끝난 뒤 같은 명령을 다시 실행하세요.");
-                return stage;
+                if (!waitForStartupLock || lockWait.Elapsed >= TimeSpan.FromSeconds(5))
+                {
+                    diagnostics.WriteLine("런처 갱신을 다른 프로세스가 확인 중입니다.");
+                    linuxFailureMessage?.Invoke("다른 런처 업데이트가 진행 중입니다. 끝난 뒤 같은 명령을 다시 실행하세요.");
+                    return stage;
+                }
+                await Task.Delay(75, cancellationToken);
             }
             using (lease)
             {

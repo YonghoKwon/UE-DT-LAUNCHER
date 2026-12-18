@@ -798,8 +798,10 @@ public sealed class PortableLauncherUpdateTests
         Assert.Null(fixture.Update.ReadState().Pending);
     }
 
-    [Fact]
-    public async Task AutomaticApplyClaimsAValidatedPendingCandidateOnlyOnce()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LauncherRestartClaimsAValidatedPendingCandidateOnlyOnce(bool openWindow)
     {
         using var fixture = new Fixture();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -811,12 +813,16 @@ public sealed class PortableLauncherUpdateTests
         Assert.Null(fixture.Update.AutoApplyPending(state with { Trial = pending }));
         Assert.Null(fixture.Update.AutoApplyPending(state with { Failures = [new(pending, "candidate-exited")] }));
 
-        var receipt = new PortableLauncherUpdate.AutoApplyReceipt("profile.json", "DT Launcher.lnk", 7, "1234");
+        var receipt = new PortableLauncherUpdate.AutoApplyReceipt("profile.json", "DT Launcher.lnk", 7, "1234",
+            RestartId: "user-restart", OpenWindow: openWindow);
         fixture.Update.RecordAutoApply(pending, receipt);
         var reopened = new PortableLauncherUpdate(fixture.Root, Platform, "general");
         Assert.Null(reopened.AutoApplyPending(reopened.ReadState()));
+        Assert.Equal(receipt, reopened.ReadAutoApply(pending));
+        Assert.ThrowsAny<IOException>(() => reopened.RecordAutoApply(pending, receipt with { OpenWindow = !openWindow }));
         Assert.True(reopened.TryDispatchAutoApply(pending, receipt));
         Assert.False(reopened.TryDispatchAutoApply(pending, receipt));
+        Assert.Equal(receipt with { Dispatched = true }, reopened.ReadAutoApply(pending));
         Assert.Equal(pending, reopened.ReadState().Pending);
     }
 

@@ -13,6 +13,9 @@ internal static class WindowsTrayNotification
     internal static void TryShowLauncherFailure(string message, Action<string> recordFailure, Action open)
         => TryShowMessage(message, false, recordFailure, open);
 
+    internal static void TryShowLauncherUpdate(string message, Action<string> recordFailure, Action open)
+        => TryShowMessage(message, true, recordFailure, open);
+
     private static void TryShowMessage(string message, bool completed, Action<string> recordFailure, Action? open = null)
     {
         RunGuarded(() =>

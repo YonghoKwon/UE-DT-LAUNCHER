@@ -8,11 +8,67 @@ public sealed partial class MainWindow
     internal const string UpdateCheckLabel = "업데이트 확인";
     internal Func<string, CancellationToken, Task<Program.UpdateCheckResult>>? VerifyUpdateForTest { get; set; }
     private Window? _launcherUpdateCheck;
+    private (string Path, Task<Program.UpdateCheckResult> Check)? _appliedCheck;
+    private bool _appliedCheckStarted;
     private static string LauncherReleaseVersion => LauncherBuildInfo.Version.Split('+', 2)[0];
     internal bool LauncherUpdateCheckAvailable => OperatingSystem.IsWindows() && !_config.IsManagedDeployment;
     private bool UpdateCheckReminderVisible => LauncherUpdateCheckAvailable &&
         LauncherReleaseVersion != (IsDeveloper ? _preferences.VerifiedDeveloperLauncherVersion :
             _preferences.VerifiedGeneralLauncherVersion);
+
+    internal Task CheckAppliedLauncherUpdateAsync(bool inTray)
+    {
+        if (_appliedCheckStarted || !LauncherUpdateCheckAvailable) return Task.CompletedTask;
+        _appliedCheckStarted = true;
+        var path = ConfigPath;
+        var token = _trayLifetime.Token;
+        var check = VerifyLauncherUpdateAsync(path, token, afterTrial: true);
+        _appliedCheck = (path, check);
+        if (!inTray) ShowLauncherUpdateCheck();
+        return CompleteAppliedCheckAsync(path, check, token);
+    }
+
+    private Task<Program.UpdateCheckResult> VerifyLauncherUpdateAsync(string path, CancellationToken token, bool afterTrial = false)
+    {
+        var verify = VerifyUpdateForTest ?? ((target, cancellation) =>
+            Program.VerifyCurrentUpdateAsync(target, cancellationToken: cancellation, waitForStartupLock: afterTrial));
+        return Task.Run(() => verify(path, token), token);
+    }
+
+    private async Task CompleteAppliedCheckAsync(string path, Task<Program.UpdateCheckResult> check, CancellationToken token)
+    {
+        try
+        {
+            var result = await check;
+            if (_windowClosed || !SafePath.FileSystemComparer.Equals(ConfigPath, path)) return;
+            LogLauncherUpdateCheck(result);
+            if (result.ExitCode == 0 && UpdateCheckReminderVisible)
+                await RememberVerifiedLauncherVersionAsync(LauncherReleaseVersion);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (LauncherUpdateStartup.Expected(error))
+        {
+            AppendLog("런처 업데이트 확인 결과를 저장하지 못했습니다.", true);
+        }
+        finally { _appliedCheck = null; }
+    }
+
+    private void LogLauncherUpdateCheck(Program.UpdateCheckResult result)
+    {
+        if (result.SupportId is { } checkId)
+            AppendLog($"[{checkId}] 런처 업데이트 확인 · {result.Stage}");
+    }
+
+    private async Task RememberVerifiedLauncherVersionAsync(string version)
+    {
+        await LauncherUiPreferences.UpdateAsync(_preferencesPath, latest => IsDeveloper
+            ? latest with { VerifiedDeveloperLauncherVersion = version }
+            : latest with { VerifiedGeneralLauncherVersion = version });
+        _preferences = IsDeveloper
+            ? _preferences with { VerifiedDeveloperLauncherVersion = version }
+            : _preferences with { VerifiedGeneralLauncherVersion = version };
+        if (IsPresentationVisible) Build();
+    }
 
     private Button LauncherUpdateCheckButton()
     {
@@ -40,6 +96,8 @@ public sealed partial class MainWindow
         }
 
         var path = ConfigPath;
+        var applied = _appliedCheck is { } pending && SafePath.FileSystemComparer.Equals(pending.Path, path)
+            ? pending.Check : null;
         var build = LauncherBuildInfo.Version.Split('+', 2);
         var commit = build.Length == 2 ? build[1] : "";
         var summary = Identify(Txt("업데이트 확인 중", 16, true), "launcher-update-check-summary", "업데이트 확인 결과");
@@ -92,12 +150,9 @@ public sealed partial class MainWindow
         {
             try
             {
-                var verify = VerifyUpdateForTest ?? ((target, token) =>
-                    Program.VerifyCurrentUpdateAsync(target, cancellationToken: token));
-                var result = await Task.Run(() => verify(path, cancellation.Token));
+                var result = await (applied?.WaitAsync(cancellation.Token) ?? VerifyLauncherUpdateAsync(path, cancellation.Token));
                 if (cancellation.IsCancellationRequested) return;
-                if (result.SupportId is { } checkId)
-                    AppendLog($"[{checkId}] 런처 업데이트 확인 · {result.Stage}");
+                if (applied is null) LogLauncherUpdateCheck(result);
                 if (!SafePath.FileSystemComparer.Equals(ConfigPath, path))
                 {
                     summary.Text = "등록 설정이 변경됐습니다.";
@@ -182,17 +237,11 @@ public sealed partial class MainWindow
                         _ => "지원 담당자에게 런처 버전과 지원 ID를 알려 주세요."
                     });
                 support.Text = result.SupportId;
-                if (result.ExitCode == 0 && UpdateCheckReminderVisible)
+                if (result.ExitCode == 0 && UpdateCheckReminderVisible && applied is null)
                 {
                     try
                     {
-                        await LauncherUiPreferences.UpdateAsync(_preferencesPath, latest => IsDeveloper
-                            ? latest with { VerifiedDeveloperLauncherVersion = build[0] }
-                            : latest with { VerifiedGeneralLauncherVersion = build[0] });
-                        _preferences = IsDeveloper
-                            ? _preferences with { VerifiedDeveloperLauncherVersion = build[0] }
-                            : _preferences with { VerifiedGeneralLauncherVersion = build[0] };
-                        Build();
+                        await RememberVerifiedLauncherVersionAsync(build[0]);
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                     {
@@ -200,6 +249,7 @@ public sealed partial class MainWindow
                     }
                 }
             }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             finally
             {
                 finished = true;
