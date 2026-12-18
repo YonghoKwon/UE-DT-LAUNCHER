@@ -103,15 +103,15 @@ def test_login_path_offer():
                     assert line in run(command, answer, path=str(home / "bin") + ":/usr/bin:/bin")
                     assert profile.read_text(encoding="utf-8") == ":\n"
                     assert profile.stat().st_mtime_ns == before.st_mtime_ns
-            assert line in run("uedt-linux", "y", show_only=True)
+            assert line in run("uedt-linux", "path", show_only=True)
             assert profile.read_text(encoding="utf-8") == ":\n"
-            accepted = run("uedt-server", "y")
+            accepted = run("uedt-server", "path")
             assert str(profile) in accepted and "PATH 설정 완료" in accepted
             after = profile.stat()
             assert (after.st_mode, after.st_ino) == (before.st_mode, before.st_ino)
             assert profile.read_text(encoding="utf-8").count(line) == 1
-            assert "다시 로그인" in run("uedt-linux", "y")
-            assert run("uedt-linux", "y", path=str(home / "bin") + ":/usr/bin:/bin") == ""
+            assert "다시 로그인" in run("uedt-linux", "path")
+            assert run("uedt-linux", "path", path=str(home / "bin") + ":/usr/bin:/bin") == ""
             assert profile.stat().st_mtime_ns == after.st_mtime_ns
             assert (home / ".profile").read_text(encoding="utf-8") == "# lower priority\n"
             for command in ("uedt-server", "uedt-linux"):
@@ -124,11 +124,11 @@ def test_login_path_offer():
             other = home / ".linked-profile"
             other.write_text(":\n", encoding="utf-8")
             profile.symlink_to(other)
-            assert "링크 또는 소유권" in run("uedt-server", "y")
+            assert "링크 또는 소유권" in run("uedt-server", "path")
             assert profile.is_symlink() and other.read_text(encoding="utf-8") == ":\n"
             profile.unlink()
             (home / ".profile").unlink()
-            assert "PATH 설정 완료" in run("uedt-linux", "y")
+            assert "PATH 설정 완료" in run("uedt-linux", "path")
             if stat.S_IMODE(before.st_mode) == 0o664:
                 assert stat.S_IMODE(profile.stat().st_mode) == 0o600
             else:
@@ -149,7 +149,9 @@ def test_login_path_only_accepts_input_after_prompt():
     import time
 
     offer = runpy.run_path(str(REPO / "scripts/linux-short-command-path.py"))["offer_path"]
-    for pending in ("echo NEXT", "y", None):
+    cases = ((b"y", b"\n", False), (b"", b"path\n", True), (b"", b"y\n", False),
+             (b"", b"\n", False), (b"echo NEXT\n", b"", False), (b"y\n", b"", False))
+    for pending, answer, changed in cases:
         with tempfile.TemporaryDirectory(prefix="uedt-path-input-") as directory:
             home = Path(directory)
             profile = home / ".bash_profile"
@@ -164,7 +166,7 @@ def test_login_path_only_accepts_input_after_prompt():
                     os.close(gate)
                     with patch("pwd.getpwuid", return_value=account):
                         offer("uedt-linux")
-                    if pending is not None:
+                    if pending.endswith(b"\n"):
                         print("NEXT=" + sys.stdin.readline().strip(), flush=True)
                 except Exception:
                     import traceback
@@ -173,11 +175,13 @@ def test_login_path_only_accepts_input_after_prompt():
                 os._exit(0)
             os.close(gate)
             try:
-                if pending is not None:
-                    os.write(terminal, (pending + "\nsentinel\n").encode("ascii"))
+                if pending:
+                    os.write(terminal, pending)
+                    if pending.endswith(b"\n"):
+                        os.write(terminal, b"sentinel\n")
                 os.write(start, b"1")
                 output = b""
-                prompt = "추가할까요?".encode("utf-8")
+                prompts = ("추가할까요?".encode("utf-8"), "추가하려면 path".encode("utf-8"))
                 answered = False
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
@@ -192,16 +196,16 @@ def test_login_path_only_accepts_input_after_prompt():
                     if not data:
                         break
                     output += data
-                    if pending is None and not answered and prompt in output:
-                        os.write(terminal, b"y\n")
+                    if answer and not answered and any(prompt in output for prompt in prompts):
+                        os.write(terminal, answer)
                         answered = True
                 else:
                     raise AssertionError("PATH prompt never completed")
-                if pending is None:
-                    assert answered and b'export PATH="$HOME/bin:$PATH"' in profile.read_bytes(), output
+                if answer:
+                    assert answered, output
                 else:
-                    assert ("NEXT=" + pending).encode("ascii") in output and prompt not in output, output
-                    assert profile.read_text(encoding="utf-8") == ":\n"
+                    assert b"NEXT=" + pending.strip() in output and not any(prompt in output for prompt in prompts), output
+                assert (b'export PATH="$HOME/bin:$PATH"' in profile.read_bytes()) == changed, (pending, answer, output)
             finally:
                 os.close(start)
                 os.close(terminal)

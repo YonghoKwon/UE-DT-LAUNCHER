@@ -139,10 +139,10 @@ def offer_path(command, show_only=False):
         if tty is None or select.select([sys.stdin], [], [], 0)[0]:
             manual(target)
             return
-        say("{}에 이 한 줄을 추가할까요? [y/N]".format(target))
+        say("{}에 이 한 줄을 추가하려면 path를 입력하고 Enter, 건너뛰려면 Enter를 누르세요.".format(target))
         say(PATH_LINE)
         ready, _, _ = select.select([sys.stdin], [], [], 20)
-        if not ready or sys.stdin.readline().strip().lower() != "y":
+        if not ready or sys.stdin.readline().rstrip("\r\n") != "path":
             manual(target)
             return
         if append_profile(directory, name, entry, uid):
