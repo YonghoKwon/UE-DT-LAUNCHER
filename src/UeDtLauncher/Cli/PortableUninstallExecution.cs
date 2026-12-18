@@ -12,7 +12,8 @@ internal sealed partial class PortableUninstall
 {
     private const string HelperCommand = "--portable-uninstall-worker";
     internal sealed record Handoff(string Configuration, string Executable, UninstallOptions Options, string Confirmation,
-        string Report, bool ShowUi = false, string? PcName = null, Dictionary<string, LegacyManifestCheck>? LegacyChecks = null);
+        string Report, bool ShowUi = false, string? PcName = null, Dictionary<string, LegacyManifestCheck>? LegacyChecks = null,
+        Dictionary<string, UninstallFile>? ApprovedLogs = null);
     private sealed record RetainedPath(string Path, ulong Device, ulong Inode, uint Kind);
     private sealed record Receipt(string Status, string Configuration, string Executable, string[] Removed, string[] Remaining,
         string[] Kept, string? HelperDirectory, string? DiagnosisSha256, RetainedPath[]? Retained = null, string? Reason = null,
@@ -111,7 +112,8 @@ internal sealed partial class PortableUninstall
     {
         CleanStaleHelpers(windowsAccount);
         var current = new PortableUninstall(approved.Configuration, approved.Executable, approved.Options, windowsAccount);
-        var plan = current.Recheck(approved.Confirmation, token, new(approved.LegacyChecks, ReuseVerified: legacyRechecked));
+        var plan = current.Recheck(approved.Confirmation, token, new(approved.LegacyChecks, ReuseVerified: legacyRechecked),
+            approved.ApprovedLogs);
         var receiptRoot = AccountReceiptRoot(windowsAccount);
         if (string.IsNullOrEmpty(receiptRoot) ||
             SafePath.IsInside(current.root, receiptRoot, SafePath.FileSystemComparison) || Paths.Equals(current.root, receiptRoot))
@@ -192,9 +194,10 @@ internal sealed partial class PortableUninstall
     private static Refused DirectoryRefused(string path) =>
         new("이 폴더를 열어 둔 터미널·프로그램을 닫거나 다른 폴더로 이동한 뒤 다시 실행하세요. " + path);
 
-    private UninstallPlan Recheck(string confirmation, CancellationToken token, LegacyRecheck legacyRecheck)
+    private UninstallPlan Recheck(string confirmation, CancellationToken token, LegacyRecheck legacyRecheck,
+        IReadOnlyDictionary<string, UninstallFile>? approvedLogs = null)
     {
-        var plan = Read(token, legacyRecheck);
+        var plan = Read(token, legacyRecheck, approvedLogs);
         if (plan.Blocks.Length != 0 || !string.Equals(plan.Confirmation, confirmation, StringComparison.Ordinal))
             throw new Refused("제거 계획이 바뀌었거나 작업이 진행 중입니다. --plan을 다시 실행하세요. " + configuration);
         return plan;
@@ -665,7 +668,7 @@ internal sealed partial class PortableUninstall
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var caller) || caller != child.Id)
             throw new IOException("임시 런처의 연결을 확인하지 못했습니다.");
         var handoff = new Handoff(plan.Configuration, plan.Executable, plan.Options, plan.Confirmation, report, showUi, plan.PcName,
-            plan.LegacyChecks.Count == 0 ? null : plan.LegacyChecks);
+            plan.LegacyChecks.Count == 0 ? null : plan.LegacyChecks, showUi ? plan.ApprovedLogs : null);
         using var output = new StreamWriter(pipe, leaveOpen: true);
         output.WriteLine(JsonSerializer.Serialize(handoff));
         output.Flush();
@@ -768,7 +771,8 @@ internal sealed partial class PortableUninstall
             }
             var execution = new PortableUninstall(handoff.Configuration, handoff.Executable, handoff.Options);
             var legacyChecks = handoff.LegacyChecks is { } verified ? new Dictionary<string, LegacyManifestCheck>(verified, Paths) : new(Paths);
-            var approved = execution.Recheck(handoff.Confirmation, timeout.Token, new(legacyChecks, ReuseVerified: true));
+            var approvedLogs = handoff.ApprovedLogs is { } logs ? new Dictionary<string, UninstallFile>(logs, Paths) : null;
+            var approved = execution.Recheck(handoff.Confirmation, timeout.Token, new(legacyChecks, ReuseVerified: true), approvedLogs);
             pcName = approved.PcName;
             if (!approved.Entries.Any(entry => entry.Remove && Paths.Equals(entry.Path, source)))
                 throw new Refused("인계한 실행 파일을 확인할 수 없습니다.");

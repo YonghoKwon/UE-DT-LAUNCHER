@@ -22,6 +22,7 @@
     <EmbeddedResource Include="../../scripts/prepare-launcher-folder.ps1;../../scripts/uedt-update.ps1;../../scripts/uninstall-launcher.cmd;../../scripts/WindowsLauncherFolderAcl.cs"
                       LogicalName="UeDtLauncher.PortableSupport.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../scripts/uedt-linux" LogicalName="UeDtLauncher.LinuxCli.uedt-linux" />
+    <EmbeddedResource Include="../../scripts/linux-short-command-path.py" LogicalName="UeDtLauncher.LinuxCli.ShortCommandPath" />
   </ItemGroup>
 
   <ItemGroup>

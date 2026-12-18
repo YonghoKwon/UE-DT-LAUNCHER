@@ -239,7 +239,7 @@ public static class DistributionHttp
                 return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { store.Catalog.InvalidateRequestSnapshot(); AuthorityUnavailable(context); return; }
+            { store.Catalog.InvalidateRequestSnapshot(); AuthorityUnavailable(context, "request-snapshot", ex); return; }
             finally { CredentialAuthority.RequestSnapshot.Value = previous; }
             if (clientId is null) { context.Response.StatusCode = 401; return; }
             bool ConsumeProof()
@@ -256,7 +256,7 @@ public static class DistributionHttp
             catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or JsonException or UnauthorizedAccessException)
             {
                 DistributionPerformance.RecordPolicyUnavailable();
-                context.Response.StatusCode = 503;
+                AuthorityUnavailable(context, "access-policy", ex, countAuthorityFailure: false);
                 return;
             }
 
@@ -352,16 +352,16 @@ public static class DistributionHttp
                 {
                     try { store.Audit("download-denied", clientId); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    { AuthorityUnavailable(context); return; }
+                    { AuthorityUnavailable(context, "denial-audit", ex); return; }
                     context.Response.StatusCode = 403; return;
                 }
                 context.Items["release"] = release;
                 await next();
             }
-            catch (AuthorityStoreException) { AuthorityUnavailable(context); }
+            catch (AuthorityStoreException error) { AuthorityUnavailable(context, "release-snapshot", error); }
             catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or JsonException or UnauthorizedAccessException)
             {
-                context.Response.StatusCode = 503;
+                AuthorityUnavailable(context, "request-storage", ex, countAuthorityFailure: false);
             }
         });
 
@@ -380,7 +380,7 @@ public static class DistributionHttp
             try { sequence = await sequences.NextAsync(context.RequestAborted); }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
             {
-                DistributionPerformance.RecordAuthorityUnavailable();
+                AuthorityUnavailable(context, "catalog-sequence", ex);
                 return Results.StatusCode(503);
             }
             var now = DateTimeOffset.UtcNow;
@@ -428,10 +428,16 @@ public static class DistributionHttp
         }
     }
 
-    private static void AuthorityUnavailable(HttpContext context)
+    private static void AuthorityUnavailable(HttpContext context, string stage, Exception error, bool countAuthorityFailure = true)
     {
-        DistributionPerformance.RecordAuthorityUnavailable();
-        context.Response.StatusCode = 503;
+        if (countAuthorityFailure) DistributionPerformance.RecordAuthorityUnavailable();
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        var busy = AuthorityStore.IsWriterContention(error);
+        if (busy) context.Response.Headers.RetryAfter = "1";
+        var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("UeDtLauncher.Distribution.Authority");
+        logger.LogWarning(new EventId(4102, "DistributionStorageUnavailable"),
+            "Distribution storage unavailable ({Stage}, {Reason}, {ErrorType}, {HResult})",
+            stage, busy ? "writer-contention" : "storage-error", error.GetType().Name, error.HResult);
     }
 
     public static bool TryGetReleaseId(string path, out string releaseId)

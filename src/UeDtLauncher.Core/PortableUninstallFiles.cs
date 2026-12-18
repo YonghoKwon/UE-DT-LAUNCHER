@@ -23,6 +23,8 @@ internal sealed record UninstallFile(string Path, long Bytes, string Identity, s
     public string? WriteDeleteSids { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool PrivateAppAccess { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AppendIdentity { get; init; }
 }
 
 internal static partial class LogFileCleanup
@@ -42,6 +44,25 @@ internal static partial class LogFileCleanup
     internal static bool CanDeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: false);
 
     internal static bool DeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: true);
+
+    internal static bool IsUninstallLogAppend(UninstallFile approved, UninstallFile current)
+    {
+        if (approved.AppendIdentity is null || current.Bytes < approved.Bytes ||
+            (current with { Identity = approved.Identity, Sha256 = approved.Sha256, Bytes = approved.Bytes }) != approved)
+            return false;
+        if (current.Bytes == approved.Bytes) return current.Sha256 == approved.Sha256;
+
+        try
+        {
+            CheckUninstallMount(current.MountRoot, current.Path);
+            using var directory = OpenUninstallDirectory(Path.GetDirectoryName(current.Path)!, currentOwnerOnly: true);
+            using var file = directory.Open(current.Path, delete: false);
+            var before = directory.Read(current.Path, file);
+            return Identity(before) == current.Identity && before.AppendIdentity == current.AppendIdentity &&
+                HashUninstallFile(file, approved.Bytes) == approved.Sha256 && directory.Read(current.Path, file) == before;
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return false; }
+    }
 
     internal static (T Value, UninstallFile Proof) ReadAppRemovalDocument<T>(string path, int limit, string? appDataRoot)
     {
@@ -163,14 +184,26 @@ internal static partial class LogFileCleanup
         proof ??= directory.Read;
         var before = proof(path, file);
         if (before.Bytes > limit) throw new InvalidDataException("앱 설치 기록의 크기를 확인해 주세요.");
+        var digest = HashUninstallFile(file, before.Bytes, capture);
+        if (proof(path, file) != before) throw new IOException("파일이 바뀌었습니다.");
+        return new(path, before.Bytes, Identity(before), digest, verifiedSlot, mountRoot, currentOwnerOnly, before.FileId)
+        {
+            SharedWrite = before.SharedWrite, ProtectedPermissions = !before.PlainInheritance,
+            SharedWriterSids = before.SharedWrite ? before.SharedWriterSids : null, WriteDeleteSids = before.WriteDeleteSids,
+            PrivateAppAccess = bindPrivateAppAccess && before.PrivateAppAccess, AppendIdentity = before.AppendIdentity
+        };
+    }
+
+    private static string HashUninstallFile(SafeFileHandle file, long bytes, Stream? capture = null)
+    {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
         {
             long offset = 0;
-            while (offset < before.Bytes)
+            while (offset < bytes)
             {
-                var length = (int)Math.Min(buffer.Length, before.Bytes - offset);
+                var length = (int)Math.Min(buffer.Length, bytes - offset);
                 var read = RandomAccess.Read(file, buffer.AsSpan(0, length), offset);
                 if (read == 0) throw new IOException("파일이 바뀌었습니다.");
                 hash.AppendData(buffer, 0, read);
@@ -179,14 +212,7 @@ internal static partial class LogFileCleanup
             }
         }
         finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
-        var digest = Convert.ToHexString(hash.GetHashAndReset());
-        if (proof(path, file) != before) throw new IOException("파일이 바뀌었습니다.");
-        return new(path, before.Bytes, Identity(before), digest, verifiedSlot, mountRoot, currentOwnerOnly, before.FileId)
-        {
-            SharedWrite = before.SharedWrite, ProtectedPermissions = !before.PlainInheritance,
-            SharedWriterSids = before.SharedWrite ? before.SharedWriterSids : null, WriteDeleteSids = before.WriteDeleteSids,
-            PrivateAppAccess = bindPrivateAppAccess && before.PrivateAppAccess
-        };
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     private static string Identity(Item item) => $"{item.Directory}/{item.File}";

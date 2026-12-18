@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace UeDtLauncher;
@@ -6,11 +7,15 @@ internal enum CatalogReadPhase { Authenticate, SelectionPolicy, Freshness }
 
 public static class CatalogResolver
 {
+    internal const string BusyWaitStage = "CatalogBusyWait";
+    private const int BusyRetries = 3;
+    private static readonly TimeSpan BusyRetryBudget = TimeSpan.FromSeconds(15);
+
     public static Task ResolveAsync(LauncherConfig config, HttpClient httpClient, Action<string, string, double?>? log = null, CancellationToken cancellationToken = default) =>
         ResolveAsync(config, httpClient, log, cancellationToken, forLocationEdit: false);
 
     internal static async Task ResolveAsync(LauncherConfig config, HttpClient httpClient, Action<string, string, double?>? log,
-        CancellationToken cancellationToken, bool forLocationEdit)
+        CancellationToken cancellationToken, bool forLocationEdit, bool retryUnavailable = false)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -23,7 +28,7 @@ public static class CatalogResolver
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl)) ValidateClientSelection(config);
 
         log?.Invoke("Catalog", "Downloading release catalog...", 2);
-        var catalog = await DownloadCatalogAsync(config, httpClient, log, cancellationToken);
+        var catalog = await DownloadCatalogAsync(config, httpClient, log, cancellationToken, retryUnavailable: retryUnavailable);
         DistributionRelease release;
         try { release = SelectRelease(catalog, config); }
         catch { config.CatalogAuthenticated = false; throw; }
@@ -47,7 +52,8 @@ public static class CatalogResolver
         CancellationToken cancellationToken = default,
         Action<CatalogReadPhase>? onPhase = null,
         TimeProvider? timeProvider = null,
-        bool recordTrust = true)
+        bool recordTrust = true,
+        bool retryUnavailable = false)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -67,7 +73,7 @@ public static class CatalogResolver
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            return await ReadCatalogAsync(config, httpClient, trustPath, log, onPhase, clock, linked.Token, recordTrust);
+            return await ReadCatalogAsync(config, httpClient, trustPath, log, onPhase, clock, linked.Token, recordTrust, retryUnavailable);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -78,10 +84,13 @@ public static class CatalogResolver
 
     private static async Task<DistributionCatalog> ReadCatalogAsync(LauncherConfig config, HttpClient httpClient,
         string? trustPath, Action<string, string, double?>? log, Action<CatalogReadPhase>? onPhase, TimeProvider clock,
-        CancellationToken cancellationToken, bool recordTrust)
+        CancellationToken cancellationToken, bool recordTrust, bool retryUnavailable)
     {
         var bodyTimeout = SecureHttpClientFactory.RequestTimeout(config);
-        using var response = await httpClient.GetAsync(CatalogRecommendation.RequestUrl(config), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var catalogUrl = CatalogRecommendation.RequestUrl(config);
+        using var response = retryUnavailable
+            ? await GetCatalogWithBusyRetryAsync(httpClient, catalogUrl, log, clock, cancellationToken)
+            : await httpClient.GetAsync(catalogUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         HttpFailures.EnsureSuccess(response);
         var catalogJson = await ReadBodyAsync(response, config.Security.MaxCatalogBytes, bodyTimeout, clock, cancellationToken);
 
@@ -135,6 +144,40 @@ public static class CatalogResolver
         config.CatalogAuthenticated = signatureVerified;
         config.AuthenticatedCatalog = signatureVerified ? catalog : null;
         return catalog;
+    }
+
+    private static async Task<HttpResponseMessage> GetCatalogWithBusyRetryAsync(HttpClient http, string url,
+        Action<string, string, double?>? log, TimeProvider clock, CancellationToken token)
+    {
+        var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+        if (response.StatusCode != HttpStatusCode.ServiceUnavailable) return response;
+
+        var started = clock.GetTimestamp();
+        using var budget = new CancellationTokenSource(BusyRetryBudget, clock);
+        using var retryToken = CancellationTokenSource.CreateLinkedTokenSource(token, budget.Token);
+        try
+        {
+            for (var retry = 0; retry < BusyRetries; retry++)
+            {
+                using (response)
+                {
+                    var baseline = TimeSpan.FromSeconds(1 << retry);
+                    var serverDelay = DistributionReadRetry.ReadDelay(response, clock.GetUtcNow());
+                    if (serverDelay is { } minimum && minimum > baseline) baseline = minimum;
+                    var delay = baseline + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 401));
+                    if (delay >= BusyRetryBudget - clock.GetElapsedTime(started)) break;
+                    token.ThrowIfCancellationRequested();
+                    log?.Invoke(BusyWaitStage, $"서버가 잠시 바쁩니다. 약 {Math.Ceiling(delay.TotalSeconds):0}초 뒤 목록을 다시 확인합니다.", null);
+                    await Task.Delay(delay, clock, retryToken.Token);
+                }
+                response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, retryToken.Token);
+                if (response.StatusCode != HttpStatusCode.ServiceUnavailable) return response;
+            }
+            response.Dispose();
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested) { }
+        token.ThrowIfCancellationRequested();
+        throw new HttpStatusFailureException("server-unavailable", HttpStatusCode.ServiceUnavailable);
     }
 
     private static async Task<string> ReadBodyAsync(HttpResponseMessage response, int maxBytes, TimeSpan timeout,

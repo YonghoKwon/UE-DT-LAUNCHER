@@ -23,6 +23,8 @@ internal sealed class ControlledTimerClock : TimeProvider
     }
 
     internal bool HasActiveTimer(TimeSpan duration) => observations.Any(timer => timer.Due == duration && timer.Active);
+    internal TimeSpan? ActiveTimer(TimeSpan minimum, TimeSpan maximum) =>
+        observations.FirstOrDefault(timer => timer.Due >= minimum && timer.Due <= maximum && timer.Active)?.Due;
 
     internal void Advance(TimeSpan duration)
     {

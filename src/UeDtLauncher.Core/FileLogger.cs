@@ -101,9 +101,11 @@ public sealed class FileLogger
     public static string Timestamp(DateTimeOffset instant) => FormattableString.Invariant(
         $"{instant.ToLocalTime():O} UTC={instant.ToUniversalTime():O}");
 
+    internal static string CurrentRotationStem => $"launcher-{DateTime.Now:yyyyMMdd}";
+
     private string ResolveCurrentPath(string extension)
     {
-        var stem = $"launcher-{DateTime.Now:yyyyMMdd}";
+        var stem = CurrentRotationStem;
         var primary = Path.Combine(_logDir, $"{stem}.{extension}");
         if (!File.Exists(primary) || new FileInfo(primary).Length < MaxFileBytes) return primary;
         for (var index = 1; index < 100; index++)

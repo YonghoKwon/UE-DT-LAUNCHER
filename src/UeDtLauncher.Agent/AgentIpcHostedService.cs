@@ -181,6 +181,10 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
             {
                 response = await HandleProjectAssetAsync(stream, request, identity, cancellationToken);
             }
+            else if (request.Command.Equals("catalog", StringComparison.OrdinalIgnoreCase))
+            {
+                response = await HandleCatalogConnectionAsync(stream, request, peer, cancellationToken);
+            }
             else if (request.StreamProgress)
             {
                 response = await HandleStreamingRequestAsync(stream, request, peer, cancellationToken);
@@ -197,6 +201,36 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
 
         response.AgentCapabilities = [ManagedAgentProtocol.RuntimeCapability, RollbackPreviewService.Capability, ManagedAgentProtocol.RollbackListCapability, RuntimeDataPolicy.Capability, DoctorPresentation.Capability, OperationRegistry.Capability, ManagedOperationCoordinator.Capability,ManagedClientPresentation.Capability];
         await ManagedAgentFrameCodec.WriteAsync(stream, response, cancellationToken);
+    }
+
+    private async Task<ManagedAgentResponse> HandleCatalogConnectionAsync(
+        Stream stream, ManagedAgentRequest request, RuntimeIdentity? peer, CancellationToken serviceToken)
+    {
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(serviceToken);
+        var disconnect = WatchCatalogDisconnectAsync(stream, read);
+        try
+        {
+            return request.StreamProgress
+                ? await HandleStreamingRequestAsync(stream, request, peer, read.Token)
+                : await HandleValidatedRequestAsync(request, peer, read.Token);
+        }
+        finally
+        {
+            read.Cancel();
+            await disconnect;
+        }
+    }
+
+    private static async Task WatchCatalogDisconnectAsync(Stream stream, CancellationTokenSource read)
+    {
+        try
+        {
+            // An IPC connection carries one request. EOF or further input ends this read-only request.
+            await stream.ReadAsync(new byte[1], read.Token);
+        }
+        catch (OperationCanceledException) when (read.IsCancellationRequested) { return; }
+        catch (Exception error) when (error is IOException or SocketException) { }
+        read.Cancel();
     }
 
     private async Task<ManagedAgentResponse> HandleProjectAssetAsync(Stream stream, ManagedAgentRequest request, string? identity, CancellationToken cancellationToken)
@@ -340,7 +374,9 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
             if (peer is null || request.ClientCapabilities?.Contains(ManagedAgentProtocol.RuntimeCapability) != true)
                 return Error(request, "client-upgrade-required", "런처와 업데이트 서비스를 함께 업데이트해 주세요.", identity);
         }
-        if (!await _commandGate.WaitAsync(0, cancellationToken))
+        var catalogRequest = request.Command.Equals("catalog", StringComparison.OrdinalIgnoreCase);
+        // A reconnect can arrive before the previous catalog connection's EOF is handled.
+        if (!await _commandGate.WaitAsync(catalogRequest ? 250 : 0, cancellationToken))
             return Error(request, "busy", "Another managed Agent operation is already running.", identity);
         try
         {
@@ -430,7 +466,9 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     using (var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
                         AddProgress(DistributionReadRetry.WaitProgress(seconds)))))
                     {
-                        var catalog = await CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: cancellationToken);
+                        var catalog = await CatalogResolver.DownloadCatalogAsync(config, http,
+                            (stage, message, percent) => AddProgress(new LauncherProgress(stage, message, percent)),
+                            cancellationToken, retryUnavailable: true);
                         return new ManagedAgentResponse { CorrelationId = request.CorrelationId, Success = true, Catalog = catalog,
                             CatalogAuthenticated = config.CatalogAuthenticated, AgentVersion = AgentVersion() };
                     }
@@ -439,7 +477,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                             AddProgress(DistributionReadRetry.WaitProgress(seconds)))))
                         {
                         await CatalogResolver.ResolveAsync(config, http, (stage, message, percent) =>
-                            AddProgress(new LauncherProgress(stage, message, percent)), cancellationToken);
+                            AddProgress(new LauncherProgress(stage, message, percent)), cancellationToken,
+                            forLocationEdit: false, retryUnavailable: true);
                         var document = await ManifestDownloader.DownloadAsync(config, http, (stage, message, percent) =>
                             AddProgress(new LauncherProgress(stage, message, percent)), cancellationToken);
                         var projectStatus = await ManagedProjectStatusInspector.InspectAsync(config, document.Manifest, cancellationToken);
@@ -464,7 +503,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     using (var http = SecureHttpClientFactory.Create(config, readRetry))
                     {
                         await CatalogResolver.ResolveAsync(config, http, (stage, message, percent) =>
-                            AddProgress(new LauncherProgress(stage, message, percent)), operation.Token);
+                            AddProgress(new LauncherProgress(stage, message, percent)), operation.Token,
+                            forLocationEdit: false, retryUnavailable: true);
                         operation.Bind(config.SelectedRelease);
                         using var engine = new LauncherEngine(config, value =>
                         {
@@ -589,6 +629,10 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
         catch (RuntimeBlockedException ex)
         {
             return new() { CorrelationId=request.CorrelationId, Success=false, Status=ex.Observation.Code, Message=ex.Observation.Message, Runtime=ex.Observation, AgentVersion=AgentVersion() };
+        }
+        catch (OperationCanceledException) when (catalogRequest && cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

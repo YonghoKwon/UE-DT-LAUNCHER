@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -184,14 +186,34 @@ public static partial class Program
         {
             Console.Out.WriteLine($"설치 완료 · {target} ({LauncherBuildInfo.Version})");
         }
-        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
-        var pathEntries = pathEnv.Split(':', StringSplitOptions.RemoveEmptyEntries);
-        var hasBin = pathEntries.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(binDir), StringComparison.Ordinal));
-        if (!hasBin && (!autoInstall || !unchanged))
-        {
-            Console.Out.WriteLine($"안내 · PATH에 {binDir}이 없습니다. 바로 실행하려면 다음을 적용하세요: export PATH=\"$HOME/bin:$PATH\"");
-        }
+        if (homeOverride is null && (!autoInstall || !unchanged && Console.IsInputRedirected))
+            OfferLinuxCliPath(autoInstall);
         return 0;
+    }
+
+    private static void OfferLinuxCliPath(bool showOnly)
+    {
+        try
+        {
+            using var source = typeof(Program).Assembly.GetManifestResourceStream("UeDtLauncher.LinuxCli.ShortCommandPath");
+            if (source is not null)
+            {
+                using var reader = new StreamReader(source, Encoding.UTF8);
+                var start = new ProcessStartInfo("/usr/bin/python3") { UseShellExecute = false };
+                start.ArgumentList.Add("-I");
+                start.ArgumentList.Add("-B");
+                start.ArgumentList.Add("-c");
+                start.ArgumentList.Add(reader.ReadToEnd().Replace("\r\n", "\n"));
+                start.ArgumentList.Add("uedt-linux");
+                if (showOnly) start.ArgumentList.Add("--show-only");
+                using var process = Process.Start(start);
+                process?.WaitForExit();
+                if (process?.ExitCode == 0) return;
+            }
+        }
+        catch (Exception error) when (error is Win32Exception or IOException) { }
+        Console.Out.WriteLine("안내 · 로그인 시작 파일에 export PATH=\"$HOME/bin:$PATH\"를 한 번 넣고 같은 계정으로 다시 로그인하세요.");
+        Console.Out.WriteLine("열려 있는 셸에서는 ~/bin/uedt-linux로 같은 명령을 실행할 수 있습니다.");
     }
 
     [SupportedOSPlatform("linux")]

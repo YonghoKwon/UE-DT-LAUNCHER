@@ -45,7 +45,13 @@ public static partial class Program
             throw new CliArgumentException("배포 서버가 등록된 설정 또는 관리형 화면 설정을 사용하세요.");
         if (command == "status") ValidateStatusSelection(config);
 
-        var catalog = await CatalogSnapshotService.LoadAsync(config, platform, token, includeImages: false);
+        void ReportWait(LauncherProgress progress)
+        {
+            if (format == "text" && progress.Stage is CatalogResolver.BusyWaitStage or "RateLimitWait")
+                Console.Error.WriteLine(progress.Message);
+        }
+
+        var catalog = await CatalogSnapshotService.LoadAsync(config, platform, token, includeImages: false, progress: ReportWait);
         if (!config.IsManagedDeployment && !config.CatalogAuthenticated)
             throw new System.Security.Cryptography.CryptographicException("A signed Catalog is required.");
         if (command == "list")
@@ -69,7 +75,7 @@ public static partial class Program
         var selected = track.AvailableVersions.Contains(requested, StringComparer.Ordinal) ? requested : null;
         var inspection = selected ?? track.AvailableVersions.FirstOrDefault();
         var installation = inspection is null ? new ClientQueryInstallation("unverified", ErrorCode: "no-authorized-release") :
-            await InspectClientInstallationAsync(config, track, inspection, token);
+            await InspectClientInstallationAsync(config, track, inspection, ReportWait, token);
         var operation = selected is null ? "list" :
             installation.State == "needs-repair" || installation.ErrorCode == "installation-record-missing" ? "run --repair --no-launch" :
             installation.ErrorCode is not null ? "status" : "run";
@@ -103,14 +109,14 @@ public static partial class Program
     }
 
     private static async Task<ClientQueryInstallation> InspectClientInstallationAsync(LauncherConfig config,
-        ClientQueryTrack track, string version, CancellationToken token)
+        ClientQueryTrack track, string version, Action<LauncherProgress> progress, CancellationToken token)
     {
         var selection = new ReleaseSelection(config.ProjectId!, track.Environment, track.Channel, track.Platform, version);
         var context = new LauncherUiOperationContext(config.IsManagedDeployment, selection.ProjectId, selection.Environment,
             selection.Channel, selection.Platform, "exact", version, selection);
         try
         {
-            var checkedRelease = await LauncherUiOperations.CheckAsync(context, config, _ => { }, token);
+            var checkedRelease = await LauncherUiOperations.CheckAsync(context, config, progress, token);
             context.Validate(checkedRelease);
             if (!context.Managed && !config.CatalogAuthenticated)
                 throw new System.Security.Cryptography.CryptographicException("A signed Catalog is required.");

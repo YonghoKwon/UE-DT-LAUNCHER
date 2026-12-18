@@ -210,7 +210,8 @@ internal sealed class PortableUninstallSession(
                 "선택한 등록은 관리형 배포입니다.", "제거가 필요하면 PC 관리자에게 문의하세요.", fullConfig));
 
         var legacyRecheck = approved is null ? null : new LegacyRecheck(approved.LegacyChecks);
-        var plan = new PortableUninstall(fullConfig, fullExecutable, options, windowsAccount).Read(token, legacyRecheck);
+        var plan = new PortableUninstall(fullConfig, fullExecutable, options, windowsAccount)
+            .Read(token, legacyRecheck, approved?.ApprovedLogs);
         var apps = InstalledAppInventory.Read(fullConfig, token);
 
         var blocks = plan.Blocks.ToList();
