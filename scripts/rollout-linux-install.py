@@ -831,7 +831,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None, *
                 message("공개 등록 요청 · {}".format(requests[0]))
                 message("이 파일만 Linux 패키징 배포 서버의 ~/uedt-enroll 로 보내세요.")
                 message("등록 세션 · {} · 이 장비에 두세요.".format(session))
-                message("설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요.")
+                message("설치 완료 · 승인 후 'uedt-linux enroll-finish'를 실행하세요.")
                 return 0
             if not continuing:
                 message("설치 완료 · 등록 요청을 운영자에게 전달하고 승인 후 같은 명령을 다시 실행하세요.")

@@ -1023,6 +1023,10 @@ def cmd_update(argv):
                                   ref.stdout.decode("utf-8", errors="replace").strip() or
                                   "install-cli 종료 코드 {}".format(ref.returncode))
                         followup_warning(refresh_warning, detail)
+                    else:
+                        for line in ref.stdout.decode("utf-8", errors="replace").splitlines():
+                            if line and not line.startswith("설치 완료 · "):
+                                oprint(line)
                 else:
                     followup_warning(refresh_warning, "활성 런처가 install-cli를 지원하지 않습니다.")
             except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:

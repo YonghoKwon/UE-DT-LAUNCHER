@@ -27,6 +27,8 @@ command -v uedt-server
 
 ## 배치 방식과 파일시스템
 
+운영 계정에서 `uedt-server`를 실행합니다. 새 로그인 셸의 PATH를 확인하는 방법은 [명령 경로](../../packaging/company-rollout.md#선택-도움말과-명령-경로)를 참고하세요.
+
 번들은 Linux x86-64 RHEL 8.4 계열의 로컬 XFS를 대상으로 합니다. `/dt`는 쓰기와 실행이 가능해야 합니다. nginx는 외부 요청을 loopback의 Linux 패키징 배포 서버로 전달합니다.
 
 별도 수동 설치는 전용 로컬 XFS 또는 ext4와 OS 잠금·원자 교체를 실제 배치에서 검증합니다. [저장소 플랫폼 조건](../../tools/AuthorityHarness/PLATFORM.md)

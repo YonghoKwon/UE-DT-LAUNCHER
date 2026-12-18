@@ -50,6 +50,7 @@ def normalized_scripts(stage):
         if executable:
             executables.add(dest.relative_to(stage).as_posix())
     for name in ("dt-setup.sh", "dt-setup.py", "dt-setup-cron.py", "dt_setup_guard.py", "site_values.py",
+                 "linux-short-command-path.py",
                  "operator_error.py", "operator-error.sh", "rollout-guide.py", "rollout-package.py", "rollout-app.py",
                  "prepare-server-bundle.sh", "prepare-server-store.sh", "server-disk-usage.sh"):
         dest = stage / name

@@ -1295,13 +1295,10 @@ class SiteUpdate:
                 status = "런처 권한 추가 확인"
             print("등록 PC {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(status))))
         print("로그 · " + clean(self.logs))
-        print("원복 · ~/bin/uedt-server rollback")
+        print("원복 · uedt-server rollback")
         print("로그 도구 · " + clean(self.home / "bin/uedt-clean-logs"))
         if exists(self.home / "bin/uedt-server"):
-            print("서버 명령 · " + clean(self.home / "bin/uedt-server"))
-            path_entries = [p.rstrip("/") for p in os.environ.get("PATH", "").split(":") if p]
-            if str(self.home / "bin").rstrip("/") not in path_entries:
-                print('안내: 현재 PATH에 ~/bin 이 없습니다. ~/.bash_profile 에 export PATH="$HOME/bin:$PATH" 를 추가하거나 ~/bin/uedt-server 로 실행하세요.')
+            print("서버 명령 · uedt-server")
         if self.state.get("cleanup_backup"):
             print("기존 로그 도구 백업 · " + clean(self.state["cleanup_backup"]))
         print("암호화한 키 백업은 서버 밖의 승인된 저장소에도 보관하세요.")
@@ -1899,6 +1896,8 @@ def main():
                             update.step("결과 확인", update.verify, show=True, progress=False)
                         else:
                             update.apply()
+        if args.operation == "apply":
+            offer_server_command_path()
     except (Exception, KeyboardInterrupt) as error:
         path = None
         try:
@@ -1912,6 +1911,18 @@ def main():
             reason += " · " + str(error.filename)
         return report_error(STEPS[0], 130 if isinstance(error, KeyboardInterrupt) else 1, path, reason, error)
     return 0
+
+
+def offer_server_command_path():
+    path_helper = Path(__file__).resolve().with_name("linux-short-command-path.py")
+    try:
+        if not path_helper.is_file():
+            return
+        if subprocess.call([sys.executable, "-I", "-B", str(path_helper), "uedt-server"]) == 0:
+            return
+    except (OSError, KeyboardInterrupt):
+        pass
+    print('안내 · 로그인 시작 파일에 export PATH="$HOME/bin:$PATH"를 한 번 넣고 같은 계정으로 다시 로그인하세요.')
 
 
 def run_site_values(args):
@@ -1937,7 +1948,9 @@ def run_site_values(args):
                     update.step("서버 원복과 확인", update.rollback)
                 else:
                     update.step(args.operation, update.preflight if args.operation == "preflight" else update.verify)
-            print("✅ {} · 로그 {}".format(args.operation, clean(str(update.log_dir))))
+        if args.operation == "apply":
+            offer_server_command_path()
+        print("✅ {} · 로그 {}".format(args.operation, clean(str(update.log_dir))))
     except (Exception, KeyboardInterrupt) as error:
         message = str(error) if isinstance(error, UpdateError) else "현재 폴더, 권한과 중복 실행을 확인하세요."
         path = None
