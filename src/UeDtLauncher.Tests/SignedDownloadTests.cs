@@ -38,7 +38,7 @@ public class SignedDownloadTests
         {
             var minimum = TimeSpan.FromSeconds(1 << retry);
             var maximum = minimum + TimeSpan.FromMilliseconds(400);
-            while (!clock.HasActiveTimer(minimum, maximum)) await Task.Delay(1, watchdog.Token);
+            while (clock.ActiveTimer(minimum, maximum) is null) await Task.Delay(1, watchdog.Token);
             clock.Advance(maximum);
         }
         if (busyResponses == 4)
@@ -80,7 +80,7 @@ public class SignedDownloadTests
         }
         else if (cancel)
         {
-            Assert.True(clock.HasActiveTimer(TimeSpan.FromSeconds(seconds)));
+            Assert.NotNull(clock.ActiveTimer(TimeSpan.FromSeconds(seconds), TimeSpan.FromMilliseconds(seconds * 1000 + 400)));
             stop.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
             Assert.Equal(1, requests);
@@ -89,10 +89,41 @@ public class SignedDownloadTests
         {
             clock.Advance(TimeSpan.FromSeconds(seconds - 1));
             Assert.Equal(1, requests);
-            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.NotNull(clock.ActiveTimer(TimeSpan.FromSeconds(seconds), TimeSpan.FromMilliseconds(seconds * 1000 + 400)));
+            clock.Advance(TimeSpan.FromMilliseconds(1400));
             Assert.NotNull(await pending);
             Assert.Equal(2, requests);
         }
+    }
+
+    [Fact]
+    public async Task CatalogServerOneSecondMinimumStillSpreadsIncreasingRetryDelays()
+    {
+        var delays = new[] { new HashSet<TimeSpan>(), new HashSet<TimeSpan>(), new HashSet<TimeSpan>() };
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        for (var client = 0; client < 8; client++)
+        {
+            var clock = new ControlledTimerClock();
+            using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(1)) }
+                })));
+            var pending = CatalogResolver.DownloadCatalogAsync(
+                new LauncherConfig { CatalogUrl = "https://updates.example.com/catalog.json" }, http,
+                cancellationToken: watchdog.Token, timeProvider: clock, retryUnavailable: true);
+            for (var retry = 0; retry < delays.Length; retry++)
+            {
+                var minimum = TimeSpan.FromSeconds(1 << retry);
+                var maximum = minimum + TimeSpan.FromMilliseconds(400);
+                TimeSpan? observed;
+                while ((observed = clock.ActiveTimer(minimum, maximum)) is null) await Task.Delay(1, watchdog.Token);
+                delays[retry].Add(observed.Value);
+                clock.Advance(maximum);
+            }
+            await Assert.ThrowsAsync<HttpStatusFailureException>(() => pending);
+        }
+        Assert.All(delays, times => Assert.True(times.Count > 1));
     }
 
     [Theory]

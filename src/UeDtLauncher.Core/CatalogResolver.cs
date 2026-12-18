@@ -161,9 +161,10 @@ public static class CatalogResolver
             {
                 using (response)
                 {
-                    // A server delay sets the earliest retry. Spread client-selected delays separately.
-                    var delay = DistributionReadRetry.ReadDelay(response, clock.GetUtcNow()) ??
-                        TimeSpan.FromMilliseconds((1000 << retry) + Random.Shared.Next(0, 401));
+                    var baseline = TimeSpan.FromSeconds(1 << retry);
+                    var serverDelay = DistributionReadRetry.ReadDelay(response, clock.GetUtcNow());
+                    if (serverDelay is { } minimum && minimum > baseline) baseline = minimum;
+                    var delay = baseline + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 401));
                     if (delay >= BusyRetryBudget - clock.GetElapsedTime(started)) break;
                     token.ThrowIfCancellationRequested();
                     log?.Invoke(BusyWaitStage, $"서버가 잠시 바쁩니다. 약 {Math.Ceiling(delay.TotalSeconds):0}초 뒤 목록을 다시 확인합니다.", null);

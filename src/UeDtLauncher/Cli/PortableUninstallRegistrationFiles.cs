@@ -359,7 +359,8 @@ internal sealed partial class PortableUninstall
             Enumerate(directory, 0, path =>
             {
                 if (LogFileCleanup.IsProductLogName(Path.GetFileName(path)))
-                    AddLog(path, support: false, attributable: false, allowAppend: Paths.Equals(directory, logRoot));
+                    AddLog(path, support: false, attributable: false, allowAppend: Paths.Equals(directory, logRoot) &&
+                        Path.GetFileName(path).StartsWith(FileLogger.CurrentRotationStem, StringComparison.Ordinal));
                 else Keep(path, "등록의 일반 로그로 확인되지 않습니다.");
             });
         var home = OperatingSystem.IsLinux() ? LinuxFileAccess.AccountHome() :
