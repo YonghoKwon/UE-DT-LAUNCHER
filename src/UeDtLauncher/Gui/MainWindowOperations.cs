@@ -8,6 +8,7 @@ public sealed partial class MainWindow
     private RecommendationChange? _resumeRecommendation;
     private bool? _retainedPartialDownload;
     private bool _pauseAvailable;
+    private bool _catalogRetryShown;
     private long _uiProgressGeneration;
     private bool _readOnlyRecoveryFollowUp;
 
@@ -16,6 +17,7 @@ public sealed partial class MainWindow
         _operationCancellation=cancellation;
         _pauseAvailable=false;
         _downloadRate.Reset();
+        if (_presentation.Kind == LauncherUiOperation.Catalog) return;
         _viewModel.GeneralState=GeneralLauncherState.Working;
         Build();
     }
@@ -135,11 +137,11 @@ public sealed partial class MainWindow
         _installState="확인 필요";_installDetail="배포 선택이 변경되었습니다. 설치 상태를 확인하고 있습니다.";
         _presentation.Retry=null;
     }
-    private void EndCancellableUiPhase()
+    private void EndCancellableUiPhase(bool rebuild = true)
     {
         Interlocked.Increment(ref _uiProgressGeneration);
         _operationCancellation=null;
-        Build();
+        if (rebuild) Build();
     }
     private void BeginReadOnlyFollowUp(string completedTitle)
     {
@@ -154,7 +156,9 @@ public sealed partial class MainWindow
         if (_operationCancellation is null || _operationCancellation.IsCancellationRequested ||
             (!IsDeveloper && (_presentation.Committing || _trayWork?.Applying == true))) return;
         _presentation.DownloadDetails = null;
-        SetStatus("중단 요청 중 · 파일 작업과 안전한 복구가 끝날 때까지 기다려 주세요.");
+        SetStatus(_presentation.Kind == LauncherUiOperation.Catalog
+            ? "목록 확인을 중단하는 중입니다."
+            : "중단 요청 중 · 파일 작업과 안전한 복구가 끝날 때까지 기다려 주세요.");
         _operationCancellation.Cancel(); Build();
     }
     private LauncherUiOperationContext CaptureUiOperation(ReleaseSelection? expected=null)

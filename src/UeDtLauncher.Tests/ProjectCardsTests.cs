@@ -383,6 +383,43 @@ public sealed class ProjectCardsTests
     }
 
     [AvaloniaTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CatalogRefreshCanBeCancelledOrClosedWhileItWaits(bool cached, bool close)
+    {
+        using var fixture = new Fixture();
+        if (cached) await fixture.Refresh();
+        var loading = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.BeforeCatalogLoad = token =>
+        {
+            loading.SetResult(token);
+            return Task.Delay(Timeout.Infinite, token);
+        };
+        var refresh = fixture.Refresh();
+        var catalogToken = await loading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        const string retryMessage = "서버가 잠시 바쁩니다. 약 2초 뒤 목록을 다시 확인합니다.";
+        typeof(MainWindow).GetMethod("EngineProgress", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(fixture.Window, [new LauncherProgress(CatalogResolver.BusyWaitStage, retryMessage)]);
+        Assert.Equal(retryMessage, fixture.Find<TextBlock>("operation-status").Text);
+        if (close) fixture.Window.Close();
+        else
+        {
+            var cancel = fixture.Find<Button>("cancel-operation");
+            Assert.True(cancel.IsEffectivelyVisible && cancel.IsEnabled);
+            Click(cancel);
+        }
+        await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(catalogToken.IsCancellationRequested);
+        if (!close)
+        {
+            Assert.Equal(cached ? 3 : 0, fixture.Cards().Length);
+            Assert.DoesNotContain(fixture.Controls(), control => Id(control) == "cancel-operation" && control.IsEffectivelyVisible);
+        }
+        Assert.Equal(0, fixture.Backend.Executions);
+    }
+
+    [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task CatalogFailureOffersReadOnlyRecoveryAndOnlyRetainsPreviouslyAuthorizedResults(bool cached)

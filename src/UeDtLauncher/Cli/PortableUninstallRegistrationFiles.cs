@@ -359,7 +359,7 @@ internal sealed partial class PortableUninstall
             Enumerate(directory, 0, path =>
             {
                 if (LogFileCleanup.IsProductLogName(Path.GetFileName(path)))
-                    AddLog(path, support: false, attributable: false);
+                    AddLog(path, support: false, attributable: false, allowAppend: Paths.Equals(directory, logRoot));
                 else Keep(path, "등록의 일반 로그로 확인되지 않습니다.");
             });
         var home = OperatingSystem.IsLinux() ? LinuxFileAccess.AccountHome() :
@@ -382,7 +382,7 @@ internal sealed partial class PortableUninstall
         }
     }
 
-    private void AddLog(string path, bool support, bool attributable, bool requireRegistration = false)
+    private void AddLog(string path, bool support, bool attributable, bool requireRegistration = false, bool allowAppend = false)
     {
         if (!File.Exists(path) && new FileInfo(path).LinkTarget is null) return;
         if (support && !options.RemoveSupportLogs)
@@ -421,7 +421,7 @@ internal sealed partial class PortableUninstall
                 }
                 FileEntry(path, support ? "확인·지원 로그" : "일반 런처 로그", digest: snapshot.Sha256,
                     currentOwnerOnly: true, launcherFiles: false);
-                if (!support && entries.TryGetValue(path, out var log) && log.Remove && log.File?.AppendIdentity is not null)
+                if (allowAppend && entries.TryGetValue(path, out var log) && log.Remove && log.File?.AppendIdentity is not null)
                     entries[path] = log with { AcceptLogAppend = true };
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(path, Unverified); }

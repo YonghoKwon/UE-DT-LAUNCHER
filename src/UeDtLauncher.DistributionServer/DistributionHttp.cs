@@ -256,7 +256,7 @@ public static class DistributionHttp
             catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or JsonException or UnauthorizedAccessException)
             {
                 DistributionPerformance.RecordPolicyUnavailable();
-                AuthorityUnavailable(context, "access-policy", ex);
+                AuthorityUnavailable(context, "access-policy", ex, countAuthorityFailure: false);
                 return;
             }
 
@@ -361,7 +361,7 @@ public static class DistributionHttp
             catch (AuthorityStoreException error) { AuthorityUnavailable(context, "release-snapshot", error); }
             catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or JsonException or UnauthorizedAccessException)
             {
-                AuthorityUnavailable(context, "request-storage", ex);
+                AuthorityUnavailable(context, "request-storage", ex, countAuthorityFailure: false);
             }
         });
 
@@ -428,9 +428,9 @@ public static class DistributionHttp
         }
     }
 
-    private static void AuthorityUnavailable(HttpContext context, string stage, Exception error)
+    private static void AuthorityUnavailable(HttpContext context, string stage, Exception error, bool countAuthorityFailure = true)
     {
-        DistributionPerformance.RecordAuthorityUnavailable();
+        if (countAuthorityFailure) DistributionPerformance.RecordAuthorityUnavailable();
         context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
         var busy = AuthorityStore.IsWriterContention(error);
         if (busy) context.Response.Headers.RetryAfter = "1";

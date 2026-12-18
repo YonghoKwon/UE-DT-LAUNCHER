@@ -26,6 +26,11 @@ public sealed partial class MainWindow : Window
             var notice = p.RetryAfterSeconds is { } seconds ? $"서버 대기 (429) · 약 {seconds}초 뒤 다시 확인합니다." : p.Message;
             SetStatus(notice);
             AppendLog(notice);
+            if (p.Stage == CatalogResolver.BusyWaitStage && _presentation.Kind == LauncherUiOperation.Catalog && !_catalogRetryShown)
+            {
+                _catalogRetryShown = true;
+                Build();
+            }
             return;
         }
         var canPause = p.Stage == "DownloadProgress" && p.PauseAvailable == true && !_presentation.Committing;

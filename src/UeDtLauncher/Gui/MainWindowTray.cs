@@ -89,6 +89,7 @@ public sealed partial class MainWindow
     private void HideToTrayOnClose(object? sender, WindowClosingEventArgs args)
     {
         if (_exitingFromTray || args.CloseReason != WindowCloseReason.WindowClosing) return;
+        if (_presentation.Kind == LauncherUiOperation.Catalog) _operationCancellation?.Cancel();
         if (_trayCatalogLoader is null || !_preferences.KeepInTray)
         {
             if (_trayWork is null && !_trayExitPending) return;
