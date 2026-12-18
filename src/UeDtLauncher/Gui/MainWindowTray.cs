@@ -166,7 +166,11 @@ public sealed partial class MainWindow
         if (!window.IsVisible) window.Show();
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
-        return window.IsVisible && window.WindowState != WindowState.Minimized;
+        var opened = window.IsVisible && window.WindowState != WindowState.Minimized;
+        if (opened && LauncherUpdateCheckAvailable && _appliedTrayFailure is { } failure &&
+            SafePath.FileSystemComparer.Equals(failure.Path, ConfigPath))
+            ShowLauncherUpdateCheck();
+        return opened;
     }
 
     internal void ForceExitForUninstall()

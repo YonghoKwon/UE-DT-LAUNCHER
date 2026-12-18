@@ -78,7 +78,7 @@ public sealed partial class MainWindow
         RenderLauncherUpdate();
         try
         {
-            var pending = await Task.Run(() => LauncherUpdateStartup.VerifyAutoApplyAsync(configPath, token), token);
+            var pending = await Task.Run(() => LauncherUpdateStartup.VerifyAutoApplyAsync(configPath, token, openWindow), token);
             if (pending is null || !CanRequestLauncherRestart(openWindow) ||
                 !SafePath.FileSystemComparer.Equals(ConfigPath, configPath) ||
                 !LauncherUpdateStartup.ScheduleAutoApply(configPath, pending, openWindow))

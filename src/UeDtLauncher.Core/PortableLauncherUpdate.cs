@@ -213,24 +213,53 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     }
 
     internal sealed record AutoApplyReceipt(string ConfigPath, string Shortcut, int Pid, string CreationId,
-        bool Dispatched = false, string? RestartId = null, bool OpenWindow = false);
+        bool Dispatched = false, string? RestartId = null, bool OpenWindow = false, RuntimePayloadStart? Dispatcher = null);
 
-    internal LauncherUpdateSlot? AutoApplyPending(LauncherUpdateState state)
+    internal LauncherUpdateSlot? AutoApplyPending(LauncherUpdateState state, string? manualConfigPath = null)
     {
         if (state.Trial is not null || state.Pending is not { } pending ||
-            state.Failures?.Any(failure => failure.Slot == pending) == true ||
-            File.Exists(AutoApplyPath(pending)))
+            state.Failures?.Any(failure => failure.Slot == pending) == true)
             return null;
-        return pending;
+        if (!File.Exists(AutoApplyPath(pending))) return pending;
+        return manualConfigPath is not null && CanRetryDispatched(pending, manualConfigPath) ? pending : null;
     }
 
+    // Reservation and dispatch are performed under the update lock. Keep a
+    // durable receipt throughout replacement so automatic apply stays blocked.
     internal void RecordAutoApply(LauncherUpdateSlot slot, AutoApplyReceipt receipt)
     {
         var path = AutoApplyPath(slot);
         using var guard = BindWriteParent(path);
+        if (File.Exists(path))
+        {
+            if (!receipt.OpenWindow || !CanRetryDispatched(slot, receipt.ConfigPath))
+                throw new IOException("A launcher restart has already been requested.");
+            RuntimeStatePersistence.WriteSnapshot(path, receipt);
+            return;
+        }
         if (Directory.EnumerateFiles(StateDirectory, profile + "-*.auto-apply.json").Take(1024).Count() >= 1024)
             throw new IOException("Launcher automatic update attempt history is full.");
         RuntimeStatePersistence.Write(path, receipt, overwrite: false);
+    }
+
+    private bool CanRetryDispatched(LauncherUpdateSlot slot, string configPath) =>
+        ReadAutoApply(slot) is { Dispatched: true, Dispatcher: { } dispatcher } receipt &&
+        SafePath.FileSystemComparer.Equals(configPath, receipt.ConfigPath) &&
+        RestartProcessHasExited(receipt.Pid, receipt.CreationId) &&
+        RestartProcessHasExited(dispatcher.Pid, dispatcher.CreationId);
+
+    private static bool RestartProcessHasExited(int pid, string? creationId)
+    {
+        if (pid <= 0 || string.IsNullOrEmpty(creationId)) return false;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return process.HasExited ||
+                RuntimeIdentities.CapturePayloadStart(pid).CreationId is { } current && current != creationId;
+        }
+        catch (ArgumentException) { return true; }
+        catch (InvalidOperationException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
     }
 
     internal AutoApplyReceipt? ReadAutoApply(LauncherUpdateSlot slot)
@@ -240,12 +269,12 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         return JsonSerializer.Deserialize<AutoApplyReceipt>(ReadBounded(path, 8192), JsonFiles.Options);
     }
 
-    internal bool TryDispatchAutoApply(LauncherUpdateSlot slot, AutoApplyReceipt receipt)
+    internal bool TryDispatchAutoApply(LauncherUpdateSlot slot, AutoApplyReceipt receipt, RuntimePayloadStart? dispatcher = null)
     {
         if (receipt.Dispatched || ReadAutoApply(slot) != receipt) return false;
         var path = AutoApplyPath(slot);
         using var guard = BindWriteParent(path);
-        RuntimeStatePersistence.WriteSnapshot(path, receipt with { Dispatched = true });
+        RuntimeStatePersistence.WriteSnapshot(path, receipt with { Dispatched = true, Dispatcher = dispatcher });
         return true;
     }
 

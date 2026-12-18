@@ -132,6 +132,7 @@ public sealed class LauncherRestartUpdateTests
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new PortableUninstallTests.Fixture();
         var called = 0;
+        var supportId = Guid.NewGuid().ToString("N");
         var preferences = Path.Combine(fixture.Path, "ui.json");
         var edition = developer ? LauncherEdition.Developer : LauncherEdition.General;
         var model = new LauncherDashboardViewModel(edition);
@@ -142,7 +143,7 @@ public sealed class LauncherRestartUpdateTests
             {
                 Interlocked.Increment(ref called);
                 return Task.FromResult(new Program.UpdateCheckResult(success ? 0 : 6, "verified",
-                    success ? "ok" : "failed"));
+                    success ? "ok" : "failed", SupportId: success ? null : supportId));
             }
         };
         try
@@ -164,7 +165,14 @@ public sealed class LauncherRestartUpdateTests
             if (!success)
             {
                 Assert.Null(VerifiedVersion());
-                if (inTray) window.Show();
+                if (inTray)
+                {
+                    Assert.True(window.OpenFromTray());
+                    var dialog = Assert.Single(window.OwnedWindows);
+                    await Until(() => dialog.GetVisualDescendants().OfType<TextBox>().Any(box => box.Text == supportId));
+                    Assert.Equal(1, Volatile.Read(ref called));
+                    dialog.Close();
+                }
                 window.ShowLauncherUpdateCheck();
                 await Until(() => Volatile.Read(ref called) == 2);
             }

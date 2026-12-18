@@ -9,6 +9,7 @@ public sealed partial class MainWindow
     internal Func<string, CancellationToken, Task<Program.UpdateCheckResult>>? VerifyUpdateForTest { get; set; }
     private Window? _launcherUpdateCheck;
     private (string Path, Task<Program.UpdateCheckResult> Check)? _appliedCheck;
+    private (string Path, Program.UpdateCheckResult Result)? _appliedTrayFailure;
     private bool _appliedCheckStarted;
     private static string LauncherReleaseVersion => LauncherBuildInfo.Version.Split('+', 2)[0];
     internal bool LauncherUpdateCheckAvailable => OperatingSystem.IsWindows() && !_config.IsManagedDeployment;
@@ -25,7 +26,7 @@ public sealed partial class MainWindow
         var check = VerifyLauncherUpdateAsync(path, token, afterTrial: true);
         _appliedCheck = (path, check);
         if (!inTray) ShowLauncherUpdateCheck();
-        return CompleteAppliedCheckAsync(path, check, token);
+        return CompleteAppliedCheckAsync(path, check, token, inTray);
     }
 
     private Task<Program.UpdateCheckResult> VerifyLauncherUpdateAsync(string path, CancellationToken token, bool afterTrial = false)
@@ -35,7 +36,8 @@ public sealed partial class MainWindow
         return Task.Run(() => verify(path, token), token);
     }
 
-    private async Task CompleteAppliedCheckAsync(string path, Task<Program.UpdateCheckResult> check, CancellationToken token)
+    private async Task CompleteAppliedCheckAsync(string path, Task<Program.UpdateCheckResult> check, CancellationToken token,
+        bool inTray)
     {
         try
         {
@@ -44,6 +46,8 @@ public sealed partial class MainWindow
             LogLauncherUpdateCheck(result);
             if (result.ExitCode == 0 && UpdateCheckReminderVisible)
                 await RememberVerifiedLauncherVersionAsync(LauncherReleaseVersion);
+            else if (result.ExitCode != 0 && inTray && _launcherUpdateCheck is null)
+                _appliedTrayFailure = (path, result);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error))
@@ -98,6 +102,11 @@ public sealed partial class MainWindow
         var path = ConfigPath;
         var applied = _appliedCheck is { } pending && SafePath.FileSystemComparer.Equals(pending.Path, path)
             ? pending.Check : null;
+        if (!requireFirstLaunchBase && _appliedTrayFailure is { } failure)
+        {
+            _appliedTrayFailure = null;
+            if (SafePath.FileSystemComparer.Equals(failure.Path, path)) applied = Task.FromResult(failure.Result);
+        }
         var build = LauncherBuildInfo.Version.Split('+', 2);
         var commit = build.Length == 2 ? build[1] : "";
         var summary = Identify(Txt("업데이트 확인 중", 16, true), "launcher-update-check-summary", "업데이트 확인 결과");

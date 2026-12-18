@@ -26,7 +26,8 @@ internal static partial class LauncherUpdateStartup
         catch (Exception error) when (Expected(error)) { return (false, false); }
     }
 
-    internal static async Task<LauncherUpdateSlot?> VerifyAutoApplyAsync(string configPath, CancellationToken token)
+    internal static async Task<LauncherUpdateSlot?> VerifyAutoApplyAsync(string configPath, CancellationToken token,
+        bool openWindow = false)
     {
         token.ThrowIfCancellationRequested();
         if (!OperatingSystem.IsWindows() || !CanAutoApply || IsStaging || _restartScheduled ||
@@ -41,7 +42,8 @@ internal static partial class LauncherUpdateStartup
             using (lease)
             {
                 var state = update.ReadState();
-                if (update.AutoApplyPending(state) is not { } pending || pending != verified || !CanDispatchLauncherRestart(config))
+                if (update.AutoApplyPending(state, openWindow ? configPath : null) is not { } pending ||
+                    pending != verified || !CanDispatchLauncherRestart(config))
                     return null;
                 using var paths = update.BindProtectedPaths(config, configPath);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -86,7 +88,8 @@ internal static partial class LauncherUpdateStartup
             if (!update.TryLock(out var lease)) return false;
             using (lease)
             {
-                if (update.AutoApplyPending(update.ReadState()) != pending || !CanDispatchLauncherRestart(config)) return false;
+                if (update.AutoApplyPending(update.ReadState(), openWindow ? configPath : null) != pending ||
+                    !CanDispatchLauncherRestart(config)) return false;
                 return WindowsIntegration.WithRegisteredLauncherShortcut(bootstrap, configPath, shortcut =>
                 {
                     var current = RuntimeIdentities.Current();
@@ -145,8 +148,10 @@ internal static partial class LauncherUpdateStartup
                     var state = update.ReadState();
                     if (state.Trial is not null || state.Pending != pending ||
                         state.Failures?.Any(failure => failure.Slot == pending) == true ||
-                        !CanDispatchLauncherRestart(config) || !update.TryDispatchAutoApply(pending, receipt))
+                        !CanDispatchLauncherRestart(config))
                         return 1;
+                    var dispatcher = RuntimeIdentities.Current();
+                    if (!update.TryDispatchAutoApply(pending, receipt, new(dispatcher.Pid, dispatcher.CreationId))) return 1;
                 }
             }
             return WindowsIntegration.WithRegisteredLauncherShortcut(bootstrap, configPath, shortcut =>

@@ -820,10 +820,67 @@ public sealed class PortableLauncherUpdateTests
         Assert.Null(reopened.AutoApplyPending(reopened.ReadState()));
         Assert.Equal(receipt, reopened.ReadAutoApply(pending));
         Assert.ThrowsAny<IOException>(() => reopened.RecordAutoApply(pending, receipt with { OpenWindow = !openWindow }));
-        Assert.True(reopened.TryDispatchAutoApply(pending, receipt));
+        var current = RuntimeIdentities.Current();
+        var dispatcher = new RuntimePayloadStart(current.Pid, current.CreationId);
+        Assert.True(reopened.TryDispatchAutoApply(pending, receipt, dispatcher));
         Assert.False(reopened.TryDispatchAutoApply(pending, receipt));
-        Assert.Equal(receipt with { Dispatched = true }, reopened.ReadAutoApply(pending));
+        Assert.Null(reopened.AutoApplyPending(reopened.ReadState(), receipt.ConfigPath));
+        Assert.ThrowsAny<IOException>(() => reopened.RecordAutoApply(pending, receipt with { OpenWindow = true }));
+        Assert.Equal(receipt with { Dispatched = true, Dispatcher = dispatcher }, reopened.ReadAutoApply(pending));
         Assert.Equal(pending, reopened.ReadState().Pending);
+    }
+
+    [Fact]
+    public async Task RestartButtonRetriesTheSameCandidateAfterAnOfflineStartupWithoutAutoDispatch()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var update = fixture.Update;
+        using var previousRelease = fixture.Client(null, deadline, "1.3.1");
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await update.StageAsync(fixture.Config, "1.3.0", deadline.Token, previousRelease));
+        var previousState = update.ReadState();
+        var active = Assert.IsType<LauncherUpdateSlot>(previousState.Pending);
+        var attempt = Guid.NewGuid().ToString("N");
+        update.Save(previousState with { Trial = active, TrialAttempt = attempt });
+        fixture.WriteCandidateProof(active, attempt);
+        fixture.ConfirmAndCommit(active, attempt);
+
+        var configPath = Path.Combine(fixture.Root, "profile.json");
+        using var restored = fixture.Client(null, deadline, "1.3.2");
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await update.StageAsync(fixture.Config, "1.3.1", deadline.Token, restored));
+        var pending = Assert.IsType<LauncherUpdateSlot>(update.ReadState().Pending);
+        var receipt = new PortableLauncherUpdate.AutoApplyReceipt(configPath, "DT Launcher.lnk",
+            int.MaxValue, "previous-parent", RestartId: "first-request", OpenWindow: true);
+        update.RecordAutoApply(pending, receipt);
+        Assert.Null(update.AutoApplyPending(update.ReadState(), configPath));
+        Assert.True(update.TryDispatchAutoApply(pending, receipt, new(int.MaxValue - 4, "previous-dispatcher")));
+        using var offline = new HttpClient(new ResponseHttp(_ => throw new HttpRequestException("Offline fixture.")));
+        await Assert.ThrowsAsync<HttpRequestException>(() => update.AuthorizeAsync(fixture.Config, pending, deadline.Token, offline));
+        Assert.Equal(active, update.RecoverStartupState().Active);
+
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await update.StageAsync(fixture.Config, "1.3.1", deadline.Token, restored));
+        var readyAgain = update.ReadState();
+        Assert.Equal(pending, readyAgain.Pending);
+        Assert.Null(update.AutoApplyPending(readyAgain));
+        Assert.Null(update.AutoApplyPending(readyAgain, Path.Combine(fixture.Root, "other.json")));
+        Assert.Equal(pending, update.AutoApplyPending(readyAgain, configPath));
+        var retry = receipt with { Pid = Environment.ProcessId, RestartId = "manual-retry" };
+        update.RecordAutoApply(pending, retry);
+        Assert.ThrowsAny<IOException>(() => update.RecordAutoApply(pending, retry with { RestartId = "double-click" }));
+        Assert.Null(update.AutoApplyPending(readyAgain));
+        Assert.False(update.TryDispatchAutoApply(pending, receipt));
+        Assert.True(update.TryDispatchAutoApply(pending, retry));
+        Assert.False(update.TryDispatchAutoApply(pending, retry));
+        Assert.True(await update.AuthorizeAsync(fixture.Config, pending, deadline.Token, restored));
+
+        attempt = Guid.NewGuid().ToString("N");
+        update.Save(update.ReadState() with { Trial = pending, TrialAttempt = attempt });
+        fixture.WriteCandidateProof(pending, attempt);
+        fixture.ConfirmAndCommit(pending, attempt);
+        Assert.Equal(pending, update.ReadState().Active);
     }
 
     [Fact]
