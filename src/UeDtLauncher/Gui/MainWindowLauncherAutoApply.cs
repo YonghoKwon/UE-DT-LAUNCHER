@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
 
 namespace UeDtLauncher.Gui;
 
@@ -157,6 +158,8 @@ public sealed partial class MainWindow
         _launcherUpdateRestart!.IsVisible = status.Ready;
         _launcherUpdateRestart.IsEnabled = status.Ready && !work && !runtime && !_checkingLauncherAutoApply &&
             !_exitingFromTray && !_trayExitPending;
+        if (_launcherUpdateRestart.Content is TextBlock restartLabel)
+            restartLabel.Foreground = _launcherUpdateRestart.IsEnabled ? Brushes.White : Fg();
         _launcherUpdateBlockReason!.Text = work ? RestartWorkBlocked : runtime ? RestartRuntimeBlocked : _launcherRestartFeedback;
         _launcherUpdateBlockReason.IsVisible = status.Ready && !string.IsNullOrEmpty(_launcherUpdateBlockReason.Text);
     }

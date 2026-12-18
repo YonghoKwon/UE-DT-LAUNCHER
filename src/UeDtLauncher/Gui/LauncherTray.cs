@@ -114,7 +114,7 @@ internal sealed class LauncherTray : IDisposable
             !_window.AutoApplyLauncherUpdateEnabled)
         {
             _lastNotifiedCandidate = candidate;
-            NotifyLauncherUpdate(LauncherUpdateStartup.PreparedNotice);
+            NotifyLauncherUpdate(updatePresentation.Text);
         }
         var edition = LauncherBuildInfo.Edition == LauncherEdition.Developer ? "DT Launcher 개발자" : "DT Launcher";
         (_icon.Icon, _icon.ToolTipText) = status.ConnectionFailed ? (_disconnected, $"{edition} · 서비스 연결 안 됨")

@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -80,13 +81,19 @@ public sealed class LauncherRestartUpdateTests
             Assert.True(progress.IsIndeterminate);
             Assert.False(restart.IsVisible);
 
-            var ready = new LauncherUpdateStartup.StageNotice(LauncherUpdateStartup.PreparedNotice, Ready: true);
+            Assert.Equal(LauncherUpdateStartup.PreparedNotice, LauncherUpdateStartup.PreparedPresentation(null).Text);
+            var ready = LauncherUpdateStartup.PreparedPresentation(new("1.3.2", "test-hash", "test-origin"));
             window.RenderLauncherUpdate(ready, runtime: false, work: false);
+            Assert.Equal("런처 업데이트 준비됨 · 1.3.2", status.Text);
             Assert.True(restart.IsVisible);
             Assert.True(restart.IsEnabled);
+            var label = Assert.IsType<TextBlock>(restart.Content);
+            Assert.Equal(Colors.White, Assert.IsAssignableFrom<ISolidColorBrush>(label.Foreground).Color);
             Capture("ready");
             window.RenderLauncherUpdate(ready, runtime: true, work: false);
             Assert.False(restart.IsEnabled);
+            Assert.Equal(LauncherVisualTokens.TextColor(developer, false),
+                Assert.IsAssignableFrom<ISolidColorBrush>(label.Foreground).Color);
             Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), block =>
                 block.IsEffectivelyVisible && block.Text == MainWindow.RestartRuntimeBlocked);
             Capture("runtime-blocked");

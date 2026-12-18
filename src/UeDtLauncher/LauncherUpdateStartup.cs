@@ -691,7 +691,7 @@ internal static partial class LauncherUpdateStartup
         LauncherUpdateDiagnostics.Write(BaseDirectory, path, recorded, error is null ? recordedReason : phase, error, _config);
         var notice = CheckNotice(result);
         SetStageNotice(OperatingSystem.IsWindows() && reason == LauncherUpdateReason.Ready
-            ? new(PreparedNotice, Ready: true, Candidate: Volatile.Read(ref _verifiedForAutoApply)) : new(notice));
+            ? PreparedPresentation(Volatile.Read(ref _verifiedForAutoApply)) : new(notice));
         if (announceStartupFailure && NeedsStartupNotice(result)) StartupCheckFailed?.Invoke(RecoveryFailureNotice() ?? notice);
         if (OperatingSystem.IsLinux()) Console.Error.WriteLine(notice);
     }
@@ -714,6 +714,9 @@ internal static partial class LauncherUpdateStartup
     internal const string CheckingNotice = "런처 새 버전 확인 중";
     internal const string VerifyingNotice = "런처 새 버전 검증 중";
     internal const string PreparedNotice = "런처 업데이트 준비됨";
+    internal static StageNotice PreparedPresentation(LauncherUpdateSlot? candidate) =>
+        new(candidate?.Version is { Length: > 0 } version ? $"{PreparedNotice} · {version}" : PreparedNotice,
+            Ready: true, Candidate: candidate);
     internal static string DownloadNotice(int percent) => $"런처 새 버전 받는 중 · {percent}%";
     internal static StageNotice DownloadPresentation(int? percent) => percent switch
     {
