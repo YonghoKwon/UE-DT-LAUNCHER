@@ -1011,6 +1011,12 @@ def check_next_release_version(base, commit):
         assert "인증키 권한 오류" not in future and "chmod -v go-w ~/.local ~/.local/share" not in future
         assert "1.2.3의 첫 `uedt-linux update`" not in future
         assert "[제거] Windows 3D 앱" in future
+        assert "\nuedt-server enroll\n" in future and "\n~/bin/uedt-server enroll\n" not in future
+        assert "\nuedt-server init verify --version " in future
+        assert '[[ $(command -v uedt-linux) == "$HOME/bin/uedt-linux" ]]' in future
+        assert future.count('"$HOME/bin/uedt-linux" enroll-finish') == 1
+        assert "다시 시작해서 업데이트" in future and "런처 업데이트 완료" in future
+        assert future.count("`command not found`") == 1
     shutil.copyfile(staging / name, private / name)
     write_json(root / "environment.json", {})
     checksums.write_manifest(public)

@@ -532,6 +532,9 @@ def cmd_init(args):
             if res.returncode != 0:
                 return finish_fail("init " + phase, "dt-setup.sh {} 실패(종료 코드 {})".format(op, res.returncode),
                                    rc=res.returncode, log_path=log_path)
+    path_helper = bundle / "linux-short-command-path.py"
+    if phase == "apply" and path_helper.is_file():
+        subprocess.call([sys.executable, "-I", "-B", str(path_helper), "uedt-server"])
     return finish_ok("init " + phase, log_path)
 
 

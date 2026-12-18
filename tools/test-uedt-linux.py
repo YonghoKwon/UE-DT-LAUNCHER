@@ -57,6 +57,87 @@ def test_device_banner():
     print("PASS terminal device headers and redirected output")
 
 
+def test_login_path_offer():
+    if platform.system() != "Linux" or os.geteuid() == 0:
+        return
+    module = runpy.run_path(str(REPO / "scripts/linux-short-command-path.py"))
+    offer = module["offer_path"]
+    line = module["PATH_LINE"] + "\n"
+    real_open = open
+
+    class CapturedTerminal(io.StringIO):
+        def close(self):
+            pass
+
+    with tempfile.TemporaryDirectory(prefix="uedt-path-") as directory:
+        home = Path(directory)
+        account = SimpleNamespace(pw_dir=directory, pw_name="path-fixture", pw_shell="/bin/bash")
+        profile = home / ".bash_profile"
+        (home / "bin").mkdir()
+        for command in ("uedt-server", "uedt-linux"):
+            executable = home / "bin" / command
+            executable.write_text("#!/bin/bash\nprintf '%s\\n' fixture-command\n", encoding="utf-8")
+            executable.chmod(0o700)
+
+        def run(command, answer=None, path="/usr/bin:/bin", show_only=False):
+            stdout = io.StringIO()
+            tty = CapturedTerminal()
+            stdin = io.StringIO((answer or "") + "\n")
+            stdin.isatty = lambda: answer is not None
+            with patch("pwd.getpwuid", return_value=account), patch("select.select", return_value=([stdin], [], [])), \
+                    patch.dict(offer.__globals__, {"open": lambda name, *a, **kw:
+                                                  tty if name == "/dev/tty" else real_open(name, *a, **kw)}), \
+                    patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(stdout), \
+                    patch.dict(os.environ, {"PATH": path}):
+                offer(command, show_only=show_only)
+            return stdout.getvalue() + tty.getvalue()
+
+        old_mask = os.umask(0o002)
+        try:
+            profile.write_text(":\n", encoding="utf-8")
+            (home / ".profile").write_text("# lower priority\n", encoding="utf-8")
+            before = profile.stat()
+            for command in ("uedt-server", "uedt-linux"):
+                for answer in ("n", None):
+                    assert line in run(command, answer, path=str(home / "bin") + ":/usr/bin:/bin")
+                    assert profile.read_text(encoding="utf-8") == ":\n"
+                    assert profile.stat().st_mtime_ns == before.st_mtime_ns
+            assert line in run("uedt-linux", "y", show_only=True)
+            assert profile.read_text(encoding="utf-8") == ":\n"
+            accepted = run("uedt-server", "y")
+            assert str(profile) in accepted and "PATH 설정 완료" in accepted
+            after = profile.stat()
+            assert (after.st_mode, after.st_ino) == (before.st_mode, before.st_ino)
+            assert profile.read_text(encoding="utf-8").count(line) == 1
+            assert "다시 로그인" in run("uedt-linux", "y")
+            assert run("uedt-linux", "y", path=str(home / "bin") + ":/usr/bin:/bin") == ""
+            assert profile.stat().st_mtime_ns == after.st_mtime_ns
+            assert (home / ".profile").read_text(encoding="utf-8") == "# lower priority\n"
+            for command in ("uedt-server", "uedt-linux"):
+                result = subprocess.run([account.pw_shell, "--login", "-c", command],
+                                        env=dict(os.environ, HOME=directory, PATH="/usr/bin:/bin"),
+                                        stdout=subprocess.PIPE, check=True, timeout=5)
+                assert result.stdout == b"fixture-command\n"
+
+            profile.unlink()
+            other = home / ".linked-profile"
+            other.write_text(":\n", encoding="utf-8")
+            profile.symlink_to(other)
+            assert "링크 또는 소유권" in run("uedt-server", "y")
+            assert profile.is_symlink() and other.read_text(encoding="utf-8") == ":\n"
+            profile.unlink()
+            (home / ".profile").unlink()
+            assert "PATH 설정 완료" in run("uedt-linux", "y")
+            if stat.S_IMODE(before.st_mode) == 0o664:
+                assert stat.S_IMODE(profile.stat().st_mode) == 0o600
+            else:
+                print("SKIP startup file mode on filesystem without expected umask 0002 behavior")
+            assert profile.read_text(encoding="utf-8").count(line) == 1
+        finally:
+            os.umask(old_mask)
+    print("PASS login PATH, consent, decline, unattended mode, idempotence and linked startup file")
+
+
 def test_confirm_discovered_update():
     if platform.system() != "Linux":
         return
@@ -139,6 +220,9 @@ def test_syntax_and_py36_compat():
     with tempfile.TemporaryDirectory() as pyc_dir:
         py_compile.compile(str(SCRIPT), cfile=os.path.join(pyc_dir, "uedt-linux.pyc"), doraise=True)
     tree = ast.parse(text, filename=str(SCRIPT))
+    helper = REPO / "scripts" / "linux-short-command-path.py"
+    if sys.version_info >= (3, 8):
+        ast.parse(helper.read_text(encoding="utf-8"), filename=str(helper), feature_version=(3, 6))
     for node in ast.walk(tree):
         assert not isinstance(node, getattr(ast, "NamedExpr", ())), "Avoid walrus operator for Python 3.6 compatibility"
     print("PASS syntax and Python 3.6 compatibility")
@@ -858,6 +942,7 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", type=Path, help="Published Linux launcher for forwarded options")
     options = parser.parse_args()
     test_device_banner()
+    test_login_path_offer()
     test_confirm_discovered_update()
     test_update_selects_from_saved_registrations()
     test_successful_update_postprocessing()

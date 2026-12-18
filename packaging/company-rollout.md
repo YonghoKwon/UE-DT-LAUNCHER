@@ -93,7 +93,7 @@ uedt-server update --code {{CODE}}
 
 정상 화면 · `✅ update 완료 · 로그 ...`
 
-암호화한 키 백업은 승인된 별도 저장소에 보관합니다. 중단되면 같은 명령을 다시 실행합니다. 명령이 PATH에 없으면 `~/bin/uedt-server`로 실행합니다.
+암호화한 키 백업은 승인된 별도 저장소에 보관합니다. 중단되면 같은 명령을 다시 실행합니다.
 
 여기까지 하면 이 장은 끝입니다.
 
@@ -157,6 +157,8 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 정상 화면 · `✅ init apply 완료 · 로그 ...`
 
+같은 셸에 새 명령이 아직 보이지 않을 수 있어 이 단계는 방금 설치한 파일의 경로로 실행합니다. PATH 추가 질문이 나오면 표시된 파일과 한 줄을 확인하고 `y`를 입력할 수 있습니다.
+
 ### 3/5 nginx 적용
 
 [장비 · 계정] Linux 패키징 배포 서버 · nginx 관리자
@@ -173,7 +175,7 @@ chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 
 ```bash
 # [Linux 패키징 배포 서버] demo-server-user
-~/bin/uedt-server init verify --version {{VERSION}}
+uedt-server init verify --version {{VERSION}}
 ```
 
 정상 화면 · `✅ init verify 완료 · 로그 ...`. nginx 적용 뒤 이 검증의 로그에서 공개·루프백 Catalog는 HTTP 401, `legacyProbe`는 `cutover`일 때 404 또는 `coexist`일 때 200인지 확인합니다.
@@ -233,7 +235,6 @@ uedt-linux update
 
 - 자동 탐색에 기존 등록이 없으면 `uedt-linux setup --launcher <실행 파일> --config <설정 파일>`에 두 절대 경로를 지정합니다. 서버 등록부터 해야 하는 장비는 [4장](#4-linux-런처-클라이언트-처음-설치)을 사용합니다.
 - **다른 런처 업데이트가 진행 중입니다**가 나오거나 작업을 중단했다면, 해당 작업이 끝난 뒤 같은 명령을 실행하고 대상을 다시 확인합니다.
-- 명령을 찾을 수 없으면 `~/bin/uedt-linux update`를 사용합니다.
 
 여기까지 하면 이 장은 끝입니다.
 
@@ -304,7 +305,7 @@ mkdir -p -m 0700 -- "$HOME/uedt-upload"
 
 ```bash
 # [Linux 패키징 배포 서버] demo-server-user
-~/bin/uedt-server enroll
+uedt-server enroll
 ```
 
 정상 화면 · `등록 프로필 저장 · .../company-enrollment-<PC-이름>.json` 뒤에 `✅ enroll 완료`
@@ -330,7 +331,7 @@ Linux 패키징 배포 서버의 **등록 프로필 저장**에 방금 표시된
 {{LINUX_NEW_INSTALL_COMMAND}}
 ```
 
-정상 화면 · `공개 등록 요청 · <절대 경로>.enroll.json`과 `설치 완료 · 승인 후 '~/bin/uedt-linux enroll-finish'를 실행하세요.`가 표시됩니다.
+정상 화면 · `공개 등록 요청 · <절대 경로>.enroll.json`과 `설치 완료 · 승인 후 'uedt-linux enroll-finish'를 실행하세요.`가 표시됩니다. PATH 추가 질문이 나오면 표시된 파일과 한 줄을 확인하고 `y`를 입력할 수 있습니다.
 
 | 오류 | Linux 담당자가 할 일 |
 |---|---|
@@ -358,7 +359,7 @@ Linux 패키징 배포 서버의 **등록 프로필 저장**에 방금 표시된
 
 ```bash
 # [Linux 패키징 배포 서버] demo-server-user
-~/bin/uedt-server enroll
+uedt-server enroll
 ```
 
 정상 화면 · `신규 PC 등록 완료` 뒤에 `✅ enroll 완료`. 승인 결과는 Linux 패키징 배포 서버에 저장되고 다음 단계에서 온라인으로 확인합니다.
@@ -369,12 +370,20 @@ Linux 패키징 배포 서버의 **등록 프로필 저장**에 방금 표시된
 
 승인 통보를 받고 Linux의 등록 계정으로 돌아옵니다. Linux 요청 폴더의 `enrollment-session.json`을 사용해 온라인으로 확인합니다. 정상 승인 경로에는 Linux로 옮길 응답 파일이 없습니다.
 
+설치한 터미널을 계속 쓰는 경우 PATH가 이전 상태일 수 있어, 이 단계는 짧은 이름을 확인한 뒤 필요하면 전체 경로로 실행합니다.
+
 ```bash
 # [Linux 런처 클라이언트] 실제 등록 계정
-~/bin/uedt-linux enroll-finish
+if [[ $(command -v uedt-linux) == "$HOME/bin/uedt-linux" ]]; then
+  uedt-linux enroll-finish
+else
+  "$HOME/bin/uedt-linux" enroll-finish
+fi
 ```
 
 정상 화면 · `등록 완료 · 온라인 점검 통과 · 이제 'uedt-linux run'으로 3D 앱을 실행할 수 있습니다.` 승인 대기 메시지가 나오면 운영자에게 요청과 허용 주소를 확인한 뒤 다시 실행합니다.
+
+PATH를 추가했다면 다음 단계 전에 로그아웃한 뒤 같은 등록 계정으로 다시 로그인합니다. 짧은 이름이 보이지 않으면 [9장 명령 경로](#선택-도움말과-명령-경로)를 확인합니다.
 
 ### [선택] 3D 앱을 다른 위치에 설치
 
@@ -387,7 +396,7 @@ Linux 패키징 배포 서버의 **등록 프로필 저장**에 방금 표시된
 # [Linux 런처 클라이언트] 실제 등록 계정
 app_dir='/data/demo-app'
 # 여기부터는 그대로
-~/bin/uedt-linux location set "$app_dir" --layout simple
+uedt-linux location set "$app_dir" --layout simple
 ```
 
 정상 화면 · `설치 구조와 위치를 저장했습니다. /data/demo-app`
@@ -400,7 +409,7 @@ app_dir='/data/demo-app'
 
 ```bash
 # [Linux 런처 클라이언트] 실제 등록 계정
-~/bin/uedt-linux run --no-launch
+uedt-linux run --no-launch
 ```
 
 정상 화면 · `OK ... 업데이트 확인을 마쳤습니다. 프로그램 실행을 건너뛰었습니다. log=...` 뒤에 런처 버전 안내가 이어질 수 있습니다.
@@ -409,13 +418,13 @@ app_dir='/data/demo-app'
 
 ```bash
 # [Linux 런처 클라이언트] 실제 등록 계정
-~/bin/uedt-linux location show
+uedt-linux location show
 ```
 
 정상 화면 · 설치 구조와 현재 경로가 표시됩니다.
 
 - 단순·짧은 구조는 `단순 폴더` 또는 `짧은 폴더`의 현재 경로를 확인합니다. 예시 `단순 폴더 /data/demo-city`
-- 버전별 구조는 `선택한 배포 경로`나 `~/bin/uedt-linux disk status`에 나온 설치 버전의 경로를 확인합니다. 예시 `/data/apps/demo-city/prod/stable/1.0.0/linux-x64`
+- 버전별 구조는 `선택한 배포 경로`나 `uedt-linux disk status`에 나온 설치 버전의 경로를 확인합니다. 예시 `/data/apps/demo-city/prod/stable/1.0.0/linux-x64`
 
 가동 중인 Linux 런처 클라이언트는 여기서 끝내고 PC 이름, 현재 설치 경로, 마지막 `OK` 줄과 로그 경로를 기록합니다.
 
@@ -429,7 +438,7 @@ app_dir='/data/demo-app'
 
 ```bash
 # [Linux 런처 클라이언트] 실제 등록 계정
-~/bin/uedt-linux run
+uedt-linux run
 ```
 
 정상 화면 · `OK ... 프로그램 시작 확인을 마쳤습니다. log=...`
@@ -479,12 +488,11 @@ app_dir='/data/demo-app'
 [장비 · 계정] Windows 런처 클라이언트 · 기존 런처를 사용한 계정
 
 1. 1장이 끝나면 기존 바로가기로 런처를 엽니다.
-2. **런처 업데이트 준비됨 — 완전 종료 후 다시 열면 적용** 안내가 나오면 진행 중인 작업을 마치고 알림 영역에서 **완전 종료**를 누릅니다.
-3. 같은 바로가기로 런처를 다시 엽니다.
-4. 메인 창에서 **새 버전 · 업데이트 확인**을 누릅니다. 버튼이 **업데이트 확인**으로 표시되면 그 버튼을 누릅니다.
-5. 창의 **런처 버전**과 **커밋**을 `{{VERSION}}`, `{{COMMIT}}`과 대조합니다.
+2. **런처 새 버전 검증 중**이 표시되면 기다립니다. **런처 업데이트 준비됨**이 표시되면 **다시 시작해서 업데이트**를 누릅니다.
+3. **3D 앱을 닫으면 업데이트할 수 있습니다**가 나오면 앱을 닫습니다. **3D 앱 설치 또는 업데이트가 끝나면 다시 시작할 수 있습니다**가 나오면 그 작업을 마친 뒤 재시작 버튼을 누릅니다.
+4. 다시 열린 창의 **런처 업데이트 완료**와 온라인 확인 결과를 봅니다. **업데이트 확인**에서 **런처 버전**과 **커밋**을 `{{VERSION}}`, `{{COMMIT}}`과 대조합니다.
 
-기존 런처가 이미 열려 있거나 준비 안내가 나오지 않으면 알림 영역의 **새 버전 확인**에서 다운로드 확인을 다시 시작합니다. **런처 업데이트 준비됨**으로만 표시될 수 있습니다. 메인 창과 알림 영역의 **업데이트 확인**은 실행 중인 런처와 온라인 연결을 점검합니다.
+이전 런처에서 **런처 업데이트 준비됨 — 완전 종료 후 다시 열면 적용**이 표시되면 작업을 마치고 알림 영역에서 **완전 종료**를 누른 뒤 같은 바로가기로 다시 엽니다. 준비 안내가 없으면 알림 영역의 **새 버전 확인**을 사용합니다.
 
 처음 설정 안내가 나오면 그 화면부터 마칩니다. 업데이트에 실패하면 지원 ID를 기록하고 [7장 Windows 업데이트 복구](#선택-windows-업데이트에-실패한-경우)를 확인합니다.
 
@@ -577,7 +585,7 @@ app_dir='/data/demo-app'
 
 ```bash
 # [Linux 패키징 배포 서버] demo-server-user
-~/bin/uedt-server enroll
+uedt-server enroll
 ```
 
 정상 화면 · `✅ enroll 완료`
@@ -952,8 +960,8 @@ uedt-server app grants --track "$track"
 [장비 · 계정] Linux 패키징 배포 서버 Bash · `demo-server-user` / Linux 런처 클라이언트 Bash · `실제 등록 계정`
 
 서버 운영자는 `su - demo-server-user`, Linux 런처 클라이언트는 해당 장비의 등록 계정으로 전환합니다.
-`command not found`가 나오면 `~/bin/uedt-server help` 또는 `~/bin/uedt-linux help`로 호출합니다.
-이후에도 이름만 쓰려면 `~/.bash_profile`에 `export PATH="$HOME/bin:$PATH"`를 한 번 넣고 다시 로그인합니다.
+`command not found`가 나오면 명령 이름 앞에 `~/bin/`을 붙여 실행할 수 있습니다. 예를 들어 `~/bin/uedt-server enroll`은 `uedt-server enroll`과 같은 명령이며 실행 파일의 위치까지 적은 것입니다. `uedt-linux`에도 같은 방법을 쓸 수 있습니다.
+다음 로그인부터 이름만 쓰려면 설치·갱신 화면에 나온 본인 소유의 Bash 로그인 시작 파일에 `export PATH="$HOME/bin:$PATH"`를 한 번 넣습니다. 열린 셸에는 적용되지 않으므로 로그아웃하고 같은 계정으로 다시 로그인합니다.
 {{HELP_ALIASES}}
 
 정상 화면 · 마지막 도움말 줄에서 `help` 설명을 확인합니다.
@@ -1057,7 +1065,7 @@ uedt-server app grants --track "$track"
 
 ```bash
 # [Linux 런처 클라이언트] 실제 등록 계정
-~/bin/uedt-linux uninstall
+uedt-linux uninstall
 ```
 
 정상 화면 · `완료 · 제거 기록 ...` 뒤에 마지막 등록의 원본 짧은 명령을 지웠다면 `지움 · .../bin/uedt-linux · 마지막 등록 제거 후 짧은 명령 삭제`가 나옵니다. 다른 등록이나 변경된 파일을 보존하면 `남김`이 표시될 수 있습니다.
@@ -1114,8 +1122,6 @@ uedt-server rollback
 ```
 
 정상 화면 · `✅ rollback 완료 · 로그 ...`
-
-명령이 PATH에 없으면 `~/bin/uedt-server rollback`으로 실행합니다.
 
 ### [복구] 3D 앱 권장판
 

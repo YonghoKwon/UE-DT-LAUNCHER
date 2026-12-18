@@ -106,6 +106,8 @@
 
 새 런처가 시작되지 않으면 이전 정상판으로 열고, Windows에서는 복구할 수 있는 업데이트를 다시 적용할 수 있습니다.
 
+Windows에서 **런처 새 버전 검증 중** 표시가 끝나고 **런처 업데이트 준비됨**이 나오면 **다시 시작해서 업데이트**를 누릅니다. **3D 앱을 닫으면 업데이트할 수 있습니다** 또는 **3D 앱 설치 또는 업데이트가 끝나면 다시 시작할 수 있습니다**가 나오면 표시된 작업을 마친 뒤 누릅니다. 다시 열린 창에서 **런처 업데이트 완료**와 온라인 확인 결과를 확인합니다.
+
 <picture>
   <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/diagrams/launcher-update-phone-dark.png">
   <source media="(max-width: 560px)" srcset="docs/diagrams/launcher-update-phone.png">
