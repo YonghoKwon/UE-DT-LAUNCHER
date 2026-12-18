@@ -33,7 +33,8 @@ internal static partial class LauncherUpdateStartup
     private static readonly TimeSpan StagingShutdownGrace = TimeSpan.FromSeconds(2);
     private static Task? _staging;
     private static LauncherUpdateSlot? _verifiedForAutoApply;
-    private sealed record StageNotice(string Text, bool Downloading = false);
+    internal sealed record StageNotice(string Text, bool Downloading = false, int? Percent = null,
+        bool Verifying = false, bool Ready = false, LauncherUpdateSlot? Candidate = null);
     private static StageNotice? _stageNotice;
     private static LauncherUpdateFolderFailure[] _folderFailures = [];
     private static bool _applied;
@@ -64,6 +65,8 @@ internal static partial class LauncherUpdateStartup
     }
 
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
+    internal static StageNotice? UpdatePresentation => Volatile.Read(ref _stageNotice) is
+        { } status && (status.Downloading || status.Verifying || status.Ready) ? status : null;
     internal static bool Applied => Volatile.Read(ref _applied);
     internal static bool IsFirstLaunchPending => Volatile.Read(ref _firstLaunchPending);
     internal static HttpClient? StagingClientForTest { get; set; }
@@ -256,6 +259,7 @@ internal static partial class LauncherUpdateStartup
                     !SafePath.FileSystemComparer.Equals(executable, update.Executable(_trialSlot)))
                     throw new InvalidDataException("Launcher process does not match the staged trial.");
                 _attempt = pipe;
+                if (OperatingSystem.IsWindows()) ReadTrialRestart(update, trialState, _trialSlot, configPath);
                 _trial = new NamedPipeClientStream(".", "ue-dt-launcher-update-" + pipe, PipeDirection.InOut,
                     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 _trial.Connect(5000);
@@ -650,13 +654,26 @@ internal static partial class LauncherUpdateStartup
         if (_config is not null && _update is not null)
         {
             error = null;
+            int? downloaded = null;
             try
             {
                 reason = await _update.StageAsync(_config, StagingVersionForTest ?? LauncherBuildInfo.Version, timeout.Token,
                     testClient: StagingClientForTest,
-                    onPhase: current => phase = current,
+                    onPhase: current =>
+                    {
+                        phase = current;
+                        if (!OperatingSystem.IsWindows()) return;
+                        if (current == LauncherUpdateReason.PayloadVerification)
+                            SetStageNotice(new(VerifyingNotice, Verifying: true));
+                        else if (current == LauncherUpdateReason.Download)
+                            SetStageNotice(DownloadPresentation(downloaded));
+                    },
                     onProgress: OperatingSystem.IsWindows()
-                        ? percent => SetStageNotice(new(DownloadNotice(percent), Downloading: true))
+                        ? percent =>
+                        {
+                            downloaded = percent;
+                            SetStageNotice(DownloadPresentation(percent));
+                        }
                         : null, configPath: path, onReady: slot => Volatile.Write(ref _verifiedForAutoApply, slot),
                     retryAuthentication: retryAuthentication).ConfigureAwait(false);
             }
@@ -673,7 +690,8 @@ internal static partial class LauncherUpdateStartup
         var recorded = recordedReason == reason ? result : LauncherUpdateDiagnostics.Result(recordedReason, error);
         LauncherUpdateDiagnostics.Write(BaseDirectory, path, recorded, error is null ? recordedReason : phase, error, _config);
         var notice = CheckNotice(result);
-        SetStageNotice(new(notice));
+        SetStageNotice(OperatingSystem.IsWindows() && reason == LauncherUpdateReason.Ready
+            ? PreparedPresentation(Volatile.Read(ref _verifiedForAutoApply)) : new(notice));
         if (announceStartupFailure && NeedsStartupNotice(result)) StartupCheckFailed?.Invoke(RecoveryFailureNotice() ?? notice);
         if (OperatingSystem.IsLinux()) Console.Error.WriteLine(notice);
     }
@@ -690,12 +708,22 @@ internal static partial class LauncherUpdateStartup
 
     private static void SetStageNotice(StageNotice notice)
     {
-        Volatile.Write(ref _stageNotice, notice);
-        StatusChanged?.Invoke();
+        if (Interlocked.Exchange(ref _stageNotice, notice) != notice) StatusChanged?.Invoke();
     }
 
     internal const string CheckingNotice = "런처 새 버전 확인 중";
+    internal const string VerifyingNotice = "런처 새 버전 검증 중";
+    internal const string PreparedNotice = "런처 업데이트 준비됨";
+    internal static StageNotice PreparedPresentation(LauncherUpdateSlot? candidate) =>
+        new(candidate?.Version is { Length: > 0 } version ? $"{PreparedNotice} · {version}" : PreparedNotice,
+            Ready: true, Candidate: candidate);
     internal static string DownloadNotice(int percent) => $"런처 새 버전 받는 중 · {percent}%";
+    internal static StageNotice DownloadPresentation(int? percent) => percent switch
+    {
+        >= 100 => new(VerifyingNotice, Verifying: true),
+        int value => new(DownloadNotice(value), Downloading: true, Percent: value),
+        _ => new("런처 새 버전 받는 중", Downloading: true)
+    };
 
     internal static string CheckNotice(LauncherUpdateCheck check) => check.Reason switch
     {
@@ -762,7 +790,7 @@ internal static partial class LauncherUpdateStartup
             ProbeAsync(executable, build, timeout.Token).GetAwaiter().GetResult();
             channel = new NamedPipeServerStream("ue-dt-launcher-update-" + name, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            candidate = Start(executable, args, "trial", name, redirectOutput: !gui);
+            candidate = Start(executable, args, "trial", name, redirectOutput: !gui, recovery: recoveryAttempt is not null);
             using var untilExit = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
             candidate.EnableRaisingEvents = true;
             candidate.Exited += (_, _) =>
@@ -916,7 +944,7 @@ internal static partial class LauncherUpdateStartup
     }
 
     private static Process Start(string executable, string[] args, string mode, string? attempt = null,
-        bool redirectOutput = false, bool powershell = false)
+        bool redirectOutput = false, bool powershell = false, bool recovery = false)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -930,6 +958,9 @@ internal static partial class LauncherUpdateStartup
         start.ArgumentList.Add(attempt ?? Guid.NewGuid().ToString("N"));
         if (mode == "active" && _slotInventoryRejected) start.Environment[SlotFallbackEnvironment] = "1";
         else start.Environment.Remove(SlotFallbackEnvironment);
+        if (recovery) start.Environment[RecoveryTrialEnvironment] = attempt;
+        else start.Environment.Remove(RecoveryTrialEnvironment);
+        if (mode != "trial" || recovery) start.Environment.Remove(RestartEnvironment);
         foreach (var arg in args) start.ArgumentList.Add(arg);
         return Process.Start(start) ?? throw new IOException("The launcher slot could not start.");
     }

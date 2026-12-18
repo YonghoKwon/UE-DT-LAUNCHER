@@ -8,12 +8,26 @@ namespace UeDtLauncher;
 internal static partial class LauncherUpdateStartup
 {
     internal const string AutoApplyCommand = "--launcher-restart-after-exit";
+    private const string RestartEnvironment = "UE_DT_LAUNCHER_RESTART_ID";
+    private const string RecoveryTrialEnvironment = "UE_DT_LAUNCHER_RECOVERY_TRIAL";
     private static bool _restartScheduled;
+    internal static bool TrialStartsInTray { get; private set; }
+    internal static bool TrialIsRecovery { get; private set; }
 
     internal static bool CanAutoApply => OperatingSystem.IsWindows() && !_managed && _update is not null && _config is not null;
     internal static bool IsStaging => _staging?.IsCompleted == false;
+    internal static bool CanRestartFor(string configPath) =>
+        CanAutoApply && SafePath.FileSystemComparer.Equals(configPath, _diagnosticConfigPath);
 
-    internal static async Task<LauncherUpdateSlot?> VerifyAutoApplyAsync(string configPath, CancellationToken token)
+    internal static (bool RuntimeClear, bool InstallationWork) ObserveLauncherRestart(string configPath)
+    {
+        if (_config is not { } config || !SafePath.FileSystemComparer.Equals(configPath, _diagnosticConfigPath)) return (false, false);
+        try { return (CanRestartWithLocalRuntime(config), HasLocalInstallationWork(config)); }
+        catch (Exception error) when (Expected(error)) { return (false, false); }
+    }
+
+    internal static async Task<LauncherUpdateSlot?> VerifyAutoApplyAsync(string configPath, CancellationToken token,
+        bool openWindow = false)
     {
         token.ThrowIfCancellationRequested();
         if (!OperatingSystem.IsWindows() || !CanAutoApply || IsStaging || _restartScheduled ||
@@ -28,7 +42,8 @@ internal static partial class LauncherUpdateStartup
             using (lease)
             {
                 var state = update.ReadState();
-                if (update.AutoApplyPending(state) is not { } pending || pending != verified || !CanRestartWithLocalRuntime(config))
+                if (update.AutoApplyPending(state, openWindow ? configPath : null) is not { } pending ||
+                    pending != verified || !CanDispatchLauncherRestart(config))
                     return null;
                 using var paths = update.BindProtectedPaths(config, configPath);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -59,7 +74,7 @@ internal static partial class LauncherUpdateStartup
     }
 
     [SupportedOSPlatform("windows")]
-    internal static bool ScheduleAutoApply(string configPath, LauncherUpdateSlot pending)
+    internal static bool ScheduleAutoApply(string configPath, LauncherUpdateSlot pending, bool openWindow = false)
     {
         if (!CanAutoApply || IsStaging || _restartScheduled || Environment.ProcessPath is not { } executable ||
             Volatile.Read(ref _verifiedForAutoApply) != pending ||
@@ -73,11 +88,13 @@ internal static partial class LauncherUpdateStartup
             if (!update.TryLock(out var lease)) return false;
             using (lease)
             {
-                if (update.AutoApplyPending(update.ReadState()) != pending || !CanRestartWithLocalRuntime(config)) return false;
+                if (update.AutoApplyPending(update.ReadState(), openWindow ? configPath : null) != pending ||
+                    !CanDispatchLauncherRestart(config)) return false;
                 return WindowsIntegration.WithRegisteredLauncherShortcut(bootstrap, configPath, shortcut =>
                 {
                     var current = RuntimeIdentities.Current();
-                    update.RecordAutoApply(pending, new(configPath, shortcut, current.Pid, current.CreationId));
+                    update.RecordAutoApply(pending, new(configPath, shortcut, current.Pid, current.CreationId,
+                        RestartId: Guid.NewGuid().ToString("N"), OpenWindow: openWindow));
                     var start = new ProcessStartInfo(executable);
                     foreach (var argument in new[] { AutoApplyCommand, configPath,
                                  current.Pid.ToString(CultureInfo.InvariantCulture), current.CreationId })
@@ -124,24 +141,101 @@ internal static partial class LauncherUpdateStartup
             }
             using (session)
             {
-                if (!LauncherUiPreferences.Load().AutoApplyLauncherUpdate || !update.TryLock(out var lease)) return 1;
+                if ((!receipt.OpenWindow && !LauncherUiPreferences.Load().AutoApplyLauncherUpdate) ||
+                    !update.TryLock(out var lease)) return 1;
                 using (lease)
                 {
                     var state = update.ReadState();
                     if (state.Trial is not null || state.Pending != pending ||
                         state.Failures?.Any(failure => failure.Slot == pending) == true ||
-                        !CanRestartWithLocalRuntime(config) || !update.TryDispatchAutoApply(pending, receipt))
+                        !CanDispatchLauncherRestart(config))
                         return 1;
+                    var dispatcher = RuntimeIdentities.Current();
+                    if (!update.TryDispatchAutoApply(pending, receipt, new(dispatcher.Pid, dispatcher.CreationId))) return 1;
                 }
             }
             return WindowsIntegration.WithRegisteredLauncherShortcut(bootstrap, configPath, shortcut =>
             {
                 if (!SafePath.FileSystemComparer.Equals(shortcut, receipt.Shortcut)) return false;
-                using var process = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true });
+                // Run the same target, registration arguments, and working directory
+                // while the registered link is pinned. The old bootstrap forwards
+                // the process environment when it starts the trial executable.
+                var start = new ProcessStartInfo(bootstrap)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(configPath)!,
+                    UseShellExecute = false
+                };
+                start.ArgumentList.Add(WindowsIntegration.ShortcutGuiCommand);
+                start.ArgumentList.Add("--config");
+                start.ArgumentList.Add(configPath);
+                if (receipt.RestartId is { } id) start.Environment[RestartEnvironment] = id;
+                else start.Environment.Remove(RestartEnvironment);
+                using var process = Process.Start(start);
                 return process is not null;
             }) ? 0 : 1;
         }
         catch (Exception error) when (Expected(error)) { return 1; }
+    }
+
+    internal static bool StartsInTray(PortableLauncherUpdate.AutoApplyReceipt? receipt, string configPath,
+        string? restartId, bool recovery) =>
+        !recovery && receipt is { Dispatched: true, OpenWindow: false } &&
+        SafePath.FileSystemComparer.Equals(receipt.ConfigPath, configPath) &&
+        string.Equals(receipt.RestartId, restartId, StringComparison.Ordinal);
+
+    private static void ReadTrialRestart(PortableLauncherUpdate update, LauncherUpdateState state,
+        LauncherUpdateSlot slot, string configPath)
+    {
+        var restartId = Environment.GetEnvironmentVariable(RestartEnvironment);
+        Environment.SetEnvironmentVariable(RestartEnvironment, null);
+        TrialIsRecovery = state.Recovery?.Slot == slot ||
+            state.TrialAttempt is { } attempt && Environment.GetEnvironmentVariable(RecoveryTrialEnvironment) == attempt;
+        Environment.SetEnvironmentVariable(RecoveryTrialEnvironment, null);
+        if (TrialIsRecovery) return;
+        try
+        {
+            TrialStartsInTray = StartsInTray(update.ReadAutoApply(slot), configPath, restartId, recovery: false);
+        }
+        catch (Exception error) when (Expected(error)) { }
+    }
+
+    private static bool CanDispatchLauncherRestart(LauncherConfig config) =>
+        CanRestartWithLocalRuntime(config) && !HasLocalInstallationWork(config);
+
+    internal static bool HasLocalInstallationWork(LauncherConfig config)
+    {
+        static bool LockInUse(string path)
+        {
+            try
+            {
+                SafePath.EnsureNoReparsePoints(Path.GetPathRoot(path)!, path);
+                using var probe = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                return false;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (IOException) { return true; }
+        }
+
+        if (LockInUse(LauncherPaths.UpdateLockPath(config))) return true;
+        foreach (var location in config.PortableInstallLocations?.Values ?? Enumerable.Empty<PortableInstallLocationOverride>())
+            if (LockInUse(SingleInstanceLock.LockPathFor(location.InstallDirectory))) return true;
+
+        var pending = new Stack<string>();
+        if (Directory.Exists(config.StateRootDir)) pending.Push(config.StateRootDir);
+        var remaining = 8192;
+        while (pending.TryPop(out var directory))
+        {
+            if (--remaining < 0 || SafePath.IsReparsePoint(directory) || LockInUse(Path.Combine(directory, "update.lock")))
+                return true;
+            foreach (var child in Directory.EnumerateDirectories(directory))
+            {
+                if (Path.GetFileName(child) is "staging" or "backups" or "work" or "resume-cache") continue;
+                if (pending.Count >= remaining) return true;
+                pending.Push(child);
+            }
+        }
+        return false;
     }
 
     private static bool WaitForRestartParent(int pid, string creationId)

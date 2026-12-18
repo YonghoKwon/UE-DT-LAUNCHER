@@ -98,13 +98,13 @@ def window_for(executable, *, main_only=False, title=None):
     def inspect(window, _):
         if not user.IsWindowVisible(window) or not user.IsWindowEnabled(window):
             return True
-        if main_only and user.GetWindow(window, 4):  # GW_OWNER: skip the update-folder dialog.
+        if main_only and user.GetWindow(window, 4):  # GW_OWNER: skip owned dialogs.
             return True
-        if title is not None:
-            current_title = ctypes.create_unicode_buffer(512)
-            user.GetWindowTextW(window, current_title, len(current_title))
-            if current_title.value != title:
-                return True
+        current_title = ctypes.create_unicode_buffer(512)
+        if not user.GetWindowTextW(window, current_title, len(current_title)):
+            return True
+        if title is not None and current_title.value != title:
+            return True
         pid = wintypes.DWORD()
         user.GetWindowThreadProcessId(window, ctypes.byref(pid))
         process = kernel.OpenProcess(0x1000, False, pid.value)
@@ -123,7 +123,7 @@ def window_for(executable, *, main_only=False, title=None):
     return found[0] if found else None
 
 
-def close_window(executable, *, main_only=False):
+def close_window(executable, *, main_only=True):
     from ctypes import wintypes
     window = wait_for(lambda: window_for(executable, main_only=main_only))
     user = ctypes.WinDLL("user32", use_last_error=True)
@@ -299,7 +299,8 @@ def main():
     private.mkdir(mode=0o700)
     prefs = root / "preferences"
     prefs.mkdir()
-    (prefs / "ui-preferences.json").write_text('{"keepInTray":false,"hasSeenFirstRunGuide":true}', encoding="utf-8")
+    initial_preferences = '{"keepInTray":false,"autoApplyLauncherUpdate":false,"hasSeenFirstRunGuide":true}'
+    (prefs / "ui-preferences.json").write_text(initial_preferences, encoding="utf-8")
     env = dict(os.environ, UE_DT_AGENT_DATA_ROOT=str(private), UE_DT_UI_PREFERENCES_DIR=str(prefs))
     if args.legacy_gui_stall:
         env["UE_DT_TRIAL_FIXTURE_LEGACY"] = "1"
@@ -307,7 +308,8 @@ def main():
 
     def run(binary, *values, expected=0, capture_result=False, directory=portable, process_env=None):
         result = subprocess.run([str(binary), *map(str, values)], cwd=directory, env=env if process_env is None else process_env,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90, encoding="utf-8")
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=90, encoding="utf-8")
         if result.returncode != expected:
             raise RuntimeError(f"Fixture command failed ({values[0]}): {result.stderr} {result.stdout}")
         return result if capture_result else result.stdout
@@ -724,7 +726,8 @@ def main():
                 wait_for(lambda: window_for(active))
                 assert update_diagnostic(active, online=True) == "up-to-date"
                 verify_copied_doctor_command(active)
-                assert window_for(active)
+                wait_for(lambda: window_for(active, title="업데이트 확인"))
+                assert window_for(active, main_only=True)
             close_window(active)
             assert launches[-1].wait(15) == 0
         if rejected is None:
@@ -1106,16 +1109,22 @@ if($s.Count-eq 1-and(Get-FileHash -L $p -EA:0).Hash-eq$h){&$p --powershell $a un
         print("PASS approved 1.1.5 bootstrap preserved, signed 1.1.7 to 1.2.0 applied and verified")
 
     def verify_fresh_update_check_window(executable, fresh_config, version, revision, approved):
-        preference = prefs / "ui-preferences.json"
-        before = preference.read_bytes()
+        # Each fresh launch starts without a verification result inherited
+        # from either the activated slot or a previous substituted build.
+        fresh_prefs = Path(tempfile.mkdtemp(prefix="fresh-ui-", dir=root))
+        fresh_env = dict(env, UE_DT_UI_PREFERENCES_DIR=str(fresh_prefs))
+        preference = fresh_prefs / "ui-preferences.json"
+        preference.write_text(initial_preferences, encoding="utf-8")
         assert read_runtime(preference).get("verifiedGeneralLauncherVersion") is None
 
         def read_stage():
-            output = run(executable, "doctor", "--summary", "--config", fresh_config, "--format", "json")
+            output = run(executable, "doctor", "--summary", "--config", fresh_config, "--format", "json",
+                         process_env=fresh_env)
             return json.loads(output)["launcherUpdate"]
 
         previous_check = read_stage()["checkedUtc"]
-        process = subprocess.Popen([str(executable), "gui", "--config", str(fresh_config)], cwd=executable.parent, env=env)
+        process = subprocess.Popen([str(executable), "gui", "--config", str(fresh_config)],
+                                   cwd=executable.parent, env=fresh_env)
         launches.append(process)
         wait_for(lambda: window_for(executable, main_only=True))
 
@@ -1161,9 +1170,6 @@ exit 82
         close_window(executable, main_only=True)
         assert process.wait(15) == 0
         assert read_runtime(preference).get("verifiedGeneralLauncherVersion") == (version if approved else None)
-        # Give each substituted executable a blank confirmation state, including
-        # one with the same numeric version as the previously approved build.
-        preference.write_bytes(before)
 
     def verify_fresh_windows_base(copy, version, commit):
         directory = root / "approved-fresh-base"

@@ -34,6 +34,7 @@ public sealed partial class MainWindow : Window
             _viewModel.Running = value;
             if (value) _trayCheck?.Cancel();
             else DispatchPendingTrayCheck();
+            RenderLauncherUpdate();
         }
     }
     private string _agentState { get => _viewModel.AgentState; set => _viewModel.AgentState = value; }

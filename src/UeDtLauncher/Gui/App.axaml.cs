@@ -45,6 +45,7 @@ public sealed partial class App : Application
     private void StartDesktop(IClassicDesktopStyleApplicationLifetime desktop, LauncherStartupOptions startup)
     {
         var trial = LauncherUpdateStartup.IsTrial;
+        var startInTray = trial && LauncherUpdateStartup.TrialStartsInTray;
         var window = new MainWindow(startup, null, null, startServices: true, deferServices: trial);
         desktop.MainWindow = window;
         desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
@@ -53,6 +54,7 @@ public sealed partial class App : Application
             window.Opacity = 0;
             window.IsEnabled = false;
             window.ShowActivated = false;
+            if (startInTray) window.ShowInTaskbar = false;
             if (!window.CanConfirmLauncherStartup) throw new InvalidDataException("Launcher window could not load its configuration.");
         }
 
@@ -93,7 +95,7 @@ public sealed partial class App : Application
                     return true;
                 }, () => reserved?.Dispose(), async () => await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    window.Opacity = 1;
+                    if (!startInTray) window.Opacity = 1;
                     return window.IsVisible;
                 }, DispatcherPriority.Background)))
                 {
@@ -105,13 +107,22 @@ public sealed partial class App : Application
                 window.BindActivationConfiguration = reserved!.BindConfigPath;
                 tray!.Activate();
                 window.IsEnabled = true;
-                window.ShowActivated = true;
-                window.Activate();
                 Volatile.Write(ref enabled, 1);
-                LauncherUpdateStartup.BeginStaging(announceStartupFailure: true);
+                if (startInTray)
+                {
+                    window.ReleaseTrialWindowToTray();
+                    tray.NotifyLauncherUpdate("런처 업데이트 완료");
+                }
+                else
+                {
+                    window.ShowActivated = true;
+                    window.Activate();
+                }
                 window.StartDeferredServices();
                 _ = LauncherUpdateStartup.WatchTrialControllerAsync(() =>
                     Dispatcher.UIThread.Post(() => desktop.TryShutdown()));
+                if (!LauncherUpdateStartup.TrialIsRecovery) await window.CheckAppliedLauncherUpdateAsync(startInTray);
+                LauncherUpdateStartup.BeginStaging(announceStartupFailure: true);
             };
         }
         else

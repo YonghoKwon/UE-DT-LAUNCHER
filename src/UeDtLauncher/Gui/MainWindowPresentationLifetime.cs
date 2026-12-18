@@ -9,10 +9,18 @@ public sealed partial class MainWindow
     private Window? _presentationWindow;
     private bool _releasePresentation;
     private bool _closeToTray;
+    private bool _startingInTray;
     private Action<Window?>? _presentationChanged;
     private Action? _sessionEnded;
     private (PixelPoint Position, Size Size, WindowState State)? _windowPlacement;
     private Window PresentationWindow => _presentationWindow ?? this;
+
+    internal void ReleaseTrialWindowToTray()
+    {
+        _startingInTray = true;
+        _closeToTray = true;
+        Close();
+    }
     private bool IsPresentationVisible => (!_releasePresentation || _presentationWindow is not null) &&
         PresentationWindow.IsVisible;
 
@@ -48,7 +56,8 @@ public sealed partial class MainWindow
             if (_closeToTray)
             {
                 _closeToTray = false;
-                BeginTrayNotice();
+                if (!_startingInTray) BeginTrayNotice();
+                _startingInTray = false;
             }
             else EndSession();
         };
@@ -122,6 +131,7 @@ public sealed partial class MainWindow
         _projectCardsView = null;
         _actionButtons.Clear();
         _selectionControls.Clear();
+        ReleaseLauncherUpdatePanel();
         DisposeProjectBitmaps();
         _launcherMark?.Dispose();
         _launcherMark = null;

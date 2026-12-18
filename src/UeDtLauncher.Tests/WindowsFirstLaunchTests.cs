@@ -296,7 +296,7 @@ public sealed class WindowsFirstLaunchTests
             Assert.Contains("launcher-build.json", requestedFiles);
             Assert.Contains("UeDtLauncher.exe", requestedFiles);
             Assert.Equal("9.9.9", fixture.Update.ReadState().Pending?.Version);
-            Assert.Equal(PortableLauncherUpdate.ReadyNotice, LauncherUpdateStartup.Notice());
+            Assert.Equal("런처 업데이트 준비됨 · 9.9.9", LauncherUpdateStartup.Notice());
         }
         finally
         {

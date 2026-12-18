@@ -29,6 +29,7 @@ internal sealed class LauncherTray : IDisposable
     private readonly List<NativeMenuItem> _rows = [];
     private readonly NativeMenuItemSeparator _separator = new();
     private readonly Action<string, bool, bool>? _notify;
+    private LauncherUpdateSlot? _lastNotifiedCandidate;
 
     internal LauncherTray(Application app, MainWindow window, TrayIcon icon, bool activate = true, Action<string, bool, bool>? notify = null)
     {
@@ -100,13 +101,21 @@ internal sealed class LauncherTray : IDisposable
             ? $"{status.LastCheckLabel} · {checkedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
             : $"{status.LastCheckLabel} · 기록 없음";
         _updates.Header = $"3D 프로그램 · {status.UpdateLabel}";
-        var launcherNotice = LauncherUpdateStartup.Notice();
+        var updatePresentation = LauncherUpdateStartup.UpdatePresentation;
+        var launcherNotice = updatePresentation?.Text ?? LauncherUpdateStartup.Notice();
         if (launcherNotice == PortableLauncherUpdate.ReadyNotice && _window.AutoApplyLauncherUpdateEnabled &&
             _window.CanOfferAutoApplyLauncherUpdate)
             launcherNotice = "런처 업데이트 준비됨";
         RenderLauncherUpdateRows(_version, _launcherUpdate, launcherNotice, LauncherUpdateStartup.Applied);
         _autoApply.IsVisible = _window.CanOfferAutoApplyLauncherUpdate;
         _autoApply.IsChecked = _window.AutoApplyLauncherUpdateEnabled;
+        if (_active && updatePresentation is { Ready: true, Candidate: { } candidate } &&
+            candidate != _lastNotifiedCandidate && _window.CanOfferAutoApplyLauncherUpdate &&
+            !_window.AutoApplyLauncherUpdateEnabled)
+        {
+            _lastNotifiedCandidate = candidate;
+            NotifyLauncherUpdate(updatePresentation.Text);
+        }
         var edition = LauncherBuildInfo.Edition == LauncherEdition.Developer ? "DT Launcher 개발자" : "DT Launcher";
         (_icon.Icon, _icon.ToolTipText) = status.ConnectionFailed ? (_disconnected, $"{edition} · 서비스 연결 안 됨")
             : status.HasUpdate ? (_update, $"{edition} · 업데이트 있음")
@@ -152,8 +161,15 @@ internal sealed class LauncherTray : IDisposable
 
     private void QueueRender() => Dispatcher.UIThread.Post(() =>
     {
-        if (!_disposed) Render();
+        if (_disposed) return;
+        Render();
+        _window.RenderLauncherUpdate();
+        _window.OnLauncherUpdateStatusChanged();
     });
+
+    internal void NotifyLauncherUpdate(string text) =>
+        WindowsTrayNotification.TryShowLauncherUpdate(text, _window.TrayNotificationFailureLogger(),
+            () => Dispatcher.UIThread.Post(() => { if (!_disposed && _active) _window.OpenFromTray(); }));
 
     private bool _disposed;
     private bool _active;
